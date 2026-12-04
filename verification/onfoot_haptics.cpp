@@ -1,4 +1,6 @@
 #include "edtrace/onfoot_haptics.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
+#include "edtrace/spatial_cache.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,8 +25,15 @@ void Local(OnFootHaptics& engine, std::uint64_t object, bool first=true) {
   Parameter(engine,object,103566125,1);
   if (first) engine.Accept({OnFootInputKind::Switch,object,0,1979902012,998496889,0,1,0});
 }
-void Post(OnFootHaptics& engine, std::uint64_t object, std::uint32_t id, std::uint64_t now, std::uint32_t playing=1) {
-  engine.Accept({OnFootInputKind::Post,object,now,id,0,playing,0,0});
+void Post(OnFootHaptics& engine, std::uint64_t object, std::uint32_t id, std::uint64_t now, std::uint32_t playing=1,
+          float distance=-1.0f, float azimuth=0.0f) {
+  engine.Accept({OnFootInputKind::Post,object,now,id,0,playing,0,0,{},distance,azimuth});
+}
+void Switch(OnFootHaptics& engine, std::uint64_t object, std::uint32_t group, std::uint32_t state, std::uint64_t now=0, int result=1) {
+  engine.Accept({OnFootInputKind::Switch,object,now,group,state,0,result,0});
+}
+void State(OnFootHaptics& engine, std::uint32_t group, std::uint32_t state, std::uint64_t now=0, int result=1) {
+  engine.Accept({OnFootInputKind::State,0,now,group,state,0,result,0});
 }
 }
 int main() {
@@ -83,7 +92,8 @@ int main() {
     Post(engine,7,63371630,1500); Frame(engine.Sample(1500),{.08f,.06f,0,0},"running retains its contact pulse");
     Frame(engine.Sample(1555),{},"running contact ends at 55 ms");
     Parameter(engine,7,2410709172,6.0f,1600);
-    Post(engine,7,2344147353,1600); Frame(engine.Sample(1600),{.08f,.06f,0,0},"sprinting retains its contact pulse");
+    Post(engine,7,2344147353,1600); Frame(engine.Sample(1600),{.07f,.15f,0,0},"sprinting on gravel produces distinct granular crunch");
+    Frame(engine.Sample(1665),{},"gravel crunch ends at 65 ms");
     Post(engine,7,63371632,3000); Frame(engine.Sample(3000),{.08f,.06f,0,0},"applied native speed persists until changed");
     Parameter(engine,7,2410709172,1.5f,3100);
     Post(engine,7,63371630,3100); Frame(engine.Sample(3100),{},"returning to walking disables new contacts");
@@ -169,5 +179,161 @@ int main() {
   }
   Frame(HapticMaximum({.3f,.1f,.7f,0},{.2f,.4f,0,.8f}),{.3f,.4f,.7f,.8f},"new effects preserve stronger authored channels");
   Frame(HapticScale({std::numeric_limits<float>::quiet_NaN(),2,-1,.5f},.5f),{0,.5f,0,.25f},"invalid amplitudes cannot escape the unit range");
-  std::puts("PASS on-foot actor gates, weapon families, native stops, finite impulses, focus and channel mixing");
+
+  // --- SpatialCache lock-free 3D distance + azimuth unit checks ---
+  {
+    SpatialCache cache;
+    AkTransform listener{{0,0,1},{0,1,0},{10,0,0}};  // facing +Z, up +Y => right = +X
+    cache.UpdateSingle(1, listener);
+    AkTransform right_obj{{0,0,1},{0,1,0},{15,0,0}};  // 5 m to the right
+    cache.UpdateSingle(500, right_obj);
+    const auto s_right = cache.Query(500);
+    Check(s_right.valid && Same(s_right.distance, 5.0f) && Same(s_right.azimuth, 1.0f), "spatial cache computes right distance and +1 azimuth");
+    AkTransform left_obj{{0,0,1},{0,1,0},{7,0,4}};    // (-3,0,4) => d=5, azimuth=-0.6
+    cache.UpdateSingle(501, left_obj);
+    const auto s_left = cache.Query(501);
+    Check(s_left.valid && Same(s_left.distance, 5.0f) && Same(s_left.azimuth, -0.6f), "spatial cache computes angled left azimuth");
+    AkTransform multi[2] = {{{0,0,1},{0,1,0},{100,0,0}}, {{0,0,1},{0,1,0},{12,0,0}}};
+    cache.UpdateMultiple(502, multi, 2);
+    const auto s_multi = cache.Query(502);
+    Check(s_multi.valid && Same(s_multi.distance, 2.0f), "SetMultiplePositions selects nearest emitter to listener 1");
+    cache.Remove(500);
+    Check(!cache.Query(500).valid, "Unregister clears cached emitter position");
+  }
+
+  // --- Terrain surfaces, humanoid_locomotion, Gravity micro-G, Quiet mod & Hard landing ---
+  {
+    OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
+    Parameter(engine,7,1913340400,2.5f,1000);  // walk locomotion <= 3.0
+    Post(engine,7,1941504945,1000); Frame(engine.Sample(1000),{},"humanoid_locomotion <= 3.0 keeps walking silent");
+    Parameter(engine,7,1913340400,3.5f,1100);  // run locomotion > 3.0
+    Post(engine,7,1941504945,1100); Frame(engine.Sample(1100),{.06f,.14f,0,0},"Metal_Solid run step gives crisp metallic clank");
+    Post(engine,7,2731902977,1200); Frame(engine.Sample(1200),{.09f,.17f,0,0},"Metal_Grate gives hollow deck clang");
+    Post(engine,7,3305300391,1300); Frame(engine.Sample(1300),{.09f,.11f,0,0},"Concrete gives firm rigid strike");
+    Post(engine,7,1606340947,1400); Frame(engine.Sample(1400),{.08f,.13f,0,0},"Ice_Gravel gives crystalline crunch");
+    Post(engine,7,2191221150,1500); Frame(engine.Sample(1500),{.10f,.05f,0,0},"Organic_Fungus gives soft damped thud");
+    Parameter(engine,7,2685955085,0.05f,1600);  // micro-G < 0.1G magnetic boots
+    Post(engine,7,1941504945,1600); Frame(engine.Sample(1600),{.06f,.18f,0,0},"micro-G adds magnetic-boot lock click");
+    Parameter(engine,7,2685955085,1.0f,1700); Parameter(engine,7,3719105271,1.0f,1700);
+    Post(engine,7,1941504945,1700); Frame(engine.Sample(1700),{.036f,.084f,0,0},"Footstep_Quiet_Mod attenuates step by 40 percent");
+    Post(engine,7,1271357006,2000); Frame(engine.Sample(2015),{.65f,.35f,.10f,.10f},"Hard landing delivers heavy impact plateau");
+  }
+
+  // --- Spatial proximity grenades, explosions, explicit attachedToPlayer=0 & docked-pad guards ---
+  {
+    OnFootHaptics engine; Registered(engine,800); engine.SetActive(true);
+    Post(engine,800,388898315,1000,1,-1.0f,0.0f);
+    Frame(engine.Sample(1020),{},"detached grenade without SetPosition distance stays silent");
+    Post(engine,800,388898315,1100,1,35.0f,0.0f);
+    Frame(engine.Sample(1120),{},"frag grenade beyond 30 m radius stays silent");
+    Switch(engine,800,1042566077,2593565465,1200);  // Frag
+    Post(engine,800,388898315,1200,1,0.0f,0.0f);
+    Frame(engine.Sample(1220),{1.0f,.85f,.35f,.35f},"frag grenade at 0 m delivers full blast plateau");
+    Switch(engine,800,1042566077,580059305,2000);   // EMP
+    Post(engine,800,388898315,2000,1,0.0f,1.0f);    // hard right azimuth
+    const auto emp = engine.Sample(2015);
+    Check(emp.high > emp.low && emp.right > emp.left && emp.high > 0.9f, "EMP grenade right-biased crackle and stereo pan");
+    Post(engine,800,776914815,3000,1,15.0f,0.0f);   // Explosion_Missile at 15 m / 45 m
+    Check(HapticNonzero(engine.Sample(3020)), "audio-only Explosion_Missile scales by proximity");
+
+    // Explicit attachedToPlayer=0 (NPC ship/humanoid) MUST stay silent even within spatial radius!
+    Registered(engine,801);
+    Parameter(engine,801,1497268741,0,3500);
+    Post(engine,801,776914815,3600,1,5.0f,0.0f);
+    Frame(engine.Sample(3620),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial explosion");
+    Post(engine,801,388898315,3700,1,2.0f,0.0f);
+    Frame(engine.Sample(3720),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial grenade");
+
+    // Docked-in-ship quiet guard: Fleet Carrier / Outpost / Station bay suppresses exterior spatial cues!
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,4000);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayOutpost,4000);
+    Post(engine,800,776914815,4100,1,10.0f,0.0f);
+    Frame(engine.Sample(4120),{},"docked inside carrier/outpost bay suppresses exterior spatial explosion");
+    Post(engine,800,2943508331,4200,1,500.0f,0.0f);
+    Frame(engine.Sample(4220),{},"docked inside bay suppresses distant Titan shockwave");
+    // Leaving bay restores space explosions; dock_status=docked on player ship also guards!
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStOutsideStation,5000);
+    Registered(engine,802);
+    Parameter(engine,802,1497268741,1,5000);
+    Switch(engine,802,odyssey::kSwDockStatus,odyssey::kSwDocked,5000);
+    Post(engine,800,776914815,5100,1,10.0f,0.0f);
+    Frame(engine.Sample(5120),{},"player ship dock_status=docked suppresses exterior spatial explosion");
+    Switch(engine,802,odyssey::kSwDockStatus,odyssey::kSwUndocked,5500);
+    Post(engine,800,776914815,5600,1,10.0f,0.0f);
+    Check(HapticNonzero(engine.Sample(5620)), "undocking restores exterior spatial explosion haptics");
+
+    // Strictly excluded native Motion195 explosion & Thargoid Interceptor events MUST stay silent!
+    for (std::uint32_t excluded : {1124285812u, 264585204u, 1530964248u, 604001568u}) {
+      Post(engine,800,excluded,7000,1,0.0f,0.0f);
+      Frame(engine.Sample(7020),{},"native Motion195 explosion/interceptor event is strictly excluded from proxy duplication");
+    }
+  }
+
+  // --- All 5 On-Foot Tools & E-Breach ---
+  {
+    OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
+    // Arc Cutter: Idle vs cutting contact
+    Switch(engine,7,2867262041,1874288895,1000);  // Idle
+    Post(engine,7,1635639225,1000);
+    Frame(engine.Sample(1050),{.06f,.18f,0,.24f},"Arc Cutter idle plasma beam sizzle");
+    Switch(engine,7,2867262041,999999,1100);      // Cutting contact (!= Idle)
+    Check(engine.Sample(1110).right >= 0.38f && engine.Sample(1110).low == 0.16f, "Arc Cutter cutting contact intensifies beam");
+    Post(engine,7,4025087524,1200); Frame(engine.Sample(1300),{},"Arc Cutter stop ends beam");
+    // Energy Link progress ramp & complete
+    Post(engine,7,1757545388,2000); Parameter(engine,7,256174814,1.0f,2050);
+    Frame(engine.Sample(2050),{.22f,.28f,0,.34f},"Energy Link rises to full progress");
+    Switch(engine,7,2244323877,2631133988,2100);  // complete
+    Frame(engine.Sample(2100),{.10f,.20f,0,.24f},"Energy Link completion chime pulse");
+    // Genetic Sampler bio-pulse & ring fail double-tap
+    Post(engine,7,3321269799,3000); Frame(engine.Sample(3025),{.22f,.14f,0,.24f},"Genetic Sampler bio-pulse");
+    Post(engine,7,1823589538,3500);
+    Check(HapticNonzero(engine.Sample(3510)) && HapticNonzero(engine.Sample(3595)), "Genetic Sampler ring fail plays double-tap");
+    // E-Breach detached port proximity gate (< 5 m vs > 5 m)
+    Registered(engine,901);
+    Post(engine,901,4269076513,4000,1,8.0f,0.0f); Frame(engine.Sample(4010),{},"distant E-Breach port > 5 m stays silent");
+    Post(engine,901,4269076513,4100,1,2.0f,0.0f); Frame(engine.Sample(4110),{.03f,.08f,0,0},"nearby E-Breach port ticks at 4 Hz");
+    Post(engine,901,4269076518,4200,1,2.0f,0.0f); Frame(engine.Sample(4210),{},"E-Breach stop silences loop");
+  }
+
+  // --- Combat hits, Shield Active vs Hull, Whizzby, Vitals/Death State, Turbolift ---
+  {
+    OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
+    Switch(engine,7,3320563394,1660748712,1000);  // ShieldActive
+    Post(engine,7,2322902225,1000); Frame(engine.Sample(1000),{.22f,.46f,.14f,.14f},"shielded hit plays crisp barrier crackle");
+    Switch(engine,7,3320563394,1143734593,1300);  // ShieldInactive
+    Post(engine,7,2322902225,1300); Frame(engine.Sample(1310),{.62f,.42f,.20f,.20f},"unshielded suit hit plays heavy body impact");
+    Post(engine,7,4212463416,1600); Frame(engine.Sample(1620),{.85f,.78f,.40f,.40f},"shield break delivers shattering burst");
+    // Low health heartbeat & OnFootDeath clears active loops + plays collapse thud
+    Parameter(engine,7,1170945824,0.15f,2500);
+    Check(HapticNonzero(engine.Sample(2520)), "low health starts lub-dub heartbeat");
+    State(engine,1141615480,779278001,2600);  // OnFootDeath = Death
+    Frame(engine.Sample(2620),{.85f,.50f,0,0},"OnFootDeath plays collapse thud and clears loops");
+    Frame(engine.Sample(3000),{},"after death collapse all loops remain cleared");
+    // Turbolift gated by SocialSpace/Hangar + distance < 3.5 m (works when disembarked even if ship was docked!)
+    Registered(engine,950);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayOutpost,3900);
+    State(engine,1686696083,3151861272,4000);  // OutsidePlanet
+    Post(engine,950,667112334,4000,1,1.0f,0.0f); Frame(engine.Sample(4250),{},"turbolift rejected OutsidePlanet");
+    State(engine,1686696083,3684812586,4300);  // SocialSpace
+    Post(engine,950,667112334,4300,1,1.0f,0.0f); Frame(engine.Sample(4550),{.08f,.03f,0,0},"turbolift active inside SocialSpace < 3.5 m");
+    Post(engine,950,667112336,4600,1,1.0f,0.0f); Frame(engine.Sample(4900),{},"turbolift stops after 250 ms decel");
+  }
+
+  // --- Caustic Hull Burn, Titan Mega-Shockwave & Escape Pod ---
+  {
+    OnFootHaptics engine; Registered(engine,200); Parameter(engine,200,1497268741,1,1000); engine.SetActive(true);
+    // Caustic hull burn
+    Post(engine,200,11262528,3000); Parameter(engine,200,885305548,1.0f,3000);
+    Check(HapticNonzero(engine.Sample(3080)), "Caustic hull burn pulses cockpit corrosion");
+    Post(engine,200,11262535,3200); Frame(engine.Sample(3350),{},"Caustic burn stops on GaugePulse_CausticDamage_e");
+    // Titan Mega-Shockwave proximity
+    Registered(engine,201);
+    Post(engine,201,2943508331,4000,1,5000.0f,0.0f);
+    Check(engine.Sample(4100).low > 0.65f, "Titan Mega-Shockwave scales over space radius");
+    // Escape Pod
+    Post(engine,200,2464460068,5000); Frame(engine.Sample(5025),{.75f,.55f,.20f,.20f},"Escape Pod launch jolt");
+    Frame(engine.Sample(5500),{.22f,.14f,0,0},"Escape Pod sustain rumble");
+    Post(engine,200,2464460067,5600); Frame(engine.Sample(5750),{},"Escape Pod stop clears rumble");
+  }
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, tools, combat, vitals, caustic, Titan & channel mixing");
 }

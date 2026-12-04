@@ -4,7 +4,15 @@
 #include <cstdint>
 
 namespace edtrace {
-enum class OnFootInputKind : std::uint32_t { Post, Parameter, Switch, Register, Unregister, StopPlayedEvent };
+enum class OnFootInputKind : std::uint32_t {
+  Post,
+  Parameter,
+  Switch,
+  Register,
+  Unregister,
+  StopPlayedEvent,
+  State
+};
 struct ShipWeaponAdmission {
   std::uint64_t activity = 0;
   std::uint32_t generation = 0;
@@ -17,6 +25,7 @@ struct OnFootInput {
   std::int32_t result = 0;
   float value = 0;
   ShipWeaponAdmission ship{};
+  float distance = -1.0f, azimuth = 0.0f;
 };
 struct OnFootHapticsStats {
   std::uint64_t accepted = 0, rejected = 0, duplicate_cues = 0, expired_holds = 0, actor_overflows = 0;
@@ -32,36 +41,90 @@ class OnFootHaptics {
   void Reset() noexcept;
   OnFootHapticsStats Stats() const noexcept { return stats_; }
  private:
+  enum class LoopKind : std::uint8_t {
+    None = 0,
+    ArcCutter,
+    EnergyLink,
+    AnalyserScan,
+    DataTransfer,
+    GeneticSample,
+    EBreach,
+    LauncherLockon,
+    ShieldRecharge,
+    LowVitalsHeartbeat,
+    CzCapturing,
+    CzContested,
+    Turbolift,
+    CausticBurn,
+    EscapePod
+  };
   struct Actor {
     std::uint64_t object = 0;
-    bool registered = false, attached = false, inside = false, first = false, vehicle_view = false;
-    bool ammo_known = false, fired = false, speed_known = false;
-    float ammo = 0, speed = 0;
+    bool registered = false, attached_known = false, attached = false, inside = false, first = false, vehicle_view = false;
+    bool docked = false;
+    bool ammo_known = false, fired = false, speed_known = false, locomotion_known = false;
+    bool gravity_known = false, quiet_footsteps = false, fuel_known = false;
+    bool wpn_suppressed = false, wpn_boosted = false;
+    bool repair_cutting = false, shield_active_known = false, shield_active = true;
+    bool bleeding_out = false, data_out_of_range = false;
+    float ammo = 0, speed = 0, locomotion = 0, gravity = 1.0f, footplant_velocity = 0;
+    float jetpack_fuel = 1.0f, powerlink_progress = 0, analyser_progress = 0;
+    float fieldsampler_speed = 1.0f, lockon_prop = 0, shield_prop = 1.0f;
+    float health_level = 1.0f, bleedout_prop = 0, caustic_strength = 0.5f;
+    std::uint32_t grenade_type = 0;
     std::uint64_t last_start = 0;
     bool started = false;
   };
-  struct Pulse { std::uint64_t object = 0, start = 0, end = 0; HapticFrame peak{}; std::uint64_t attack = 0, plateau = 0; };
+  struct Pulse {
+    std::uint64_t object = 0, start = 0, end = 0;
+    HapticFrame peak{};
+    std::uint64_t attack = 0, plateau = 0;
+  };
   struct Held { std::uint64_t object = 0, deadline = 0; HapticFrame value{}; };
   struct Jetpack {
     std::uint64_t object = 0, start = 0, deadline = 0, cutoff = 0;
     bool stopping = false;
     HapticFrame cutoff_value{};
   };
+  struct Loop {
+    std::uint64_t object = 0, start = 0, deadline = 0, cutoff = 0;
+    LoopKind kind = LoopKind::None;
+    bool stopping = false;
+    HapticFrame cutoff_value{};
+  };
   Actor* Find(std::uint64_t object) noexcept;
-  void ClearOwner(std::uint64_t object) noexcept;
+  void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
+  bool PlayerDockedInShip() const noexcept;
   void PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
                 std::uint64_t attack = 0, std::uint64_t plateau = 0) noexcept;
+  void PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration, HapticFrame peak,
+               std::uint64_t attack = 0, std::uint64_t plateau = 0) noexcept;
+  void DoubleTapFor(std::uint64_t object, std::uint64_t now, HapticFrame first, std::uint64_t first_ms,
+                    std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms) noexcept;
   void StopHold(std::uint64_t object) noexcept;
-  bool Cue(std::uint64_t now, unsigned group) noexcept;
-  static HapticFrame JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept;
+  bool Cue(std::uint64_t now, unsigned group, std::uint64_t min_interval_ms = 30) noexcept;
+  HapticFrame JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept;
   void StartJetpack(std::uint64_t object, std::uint64_t now) noexcept;
   void StopJetpack(std::uint64_t object, std::uint64_t now) noexcept;
-  std::array<Actor, 1024> actors_{};
-  std::array<Pulse, 64> pulses_{};
+  HapticFrame LoopValue(const Loop& loop, std::uint64_t now) noexcept;
+  void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
+  void RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
+  void StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
+  bool HandleSpatialPost(const OnFootInput& input, Actor* actor) noexcept;
+  bool HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* actor) noexcept;
+  void HandleState(const OnFootInput& input, bool effects_permitted) noexcept;
+
+  std::array<Actor, 2048> actors_{};
+  std::array<Pulse, 96> pulses_{};
   std::array<Held, 8> held_{};
   std::array<Jetpack, 8> jetpacks_{};
-  std::array<std::uint64_t, 8> last_cue_{};
-  std::array<bool, 8> cue_seen_{};
+  std::array<Loop, 12> loops_{};
+  std::array<std::uint64_t, 32> last_cue_{};
+  std::array<bool, 32> cue_seen_{};
+  std::uint32_t location_state_ = 0;
+  std::uint32_t player_location_ = 0;
+  std::uint32_t death_state_ = 0;
+  std::uint32_t vessel_shutdown_state_ = 0;
   bool active_ = false;
   OnFootHapticsStats stats_{};
 };

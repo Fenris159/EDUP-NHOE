@@ -70,17 +70,14 @@ trace_settings(gameinput_compat)
 target_link_libraries(gameinput_compat PUBLIC minhook bcrypt)
 add_library(gameinput_native_compat STATIC src/gameinput_native_compat.cpp)
 trace_settings(gameinput_native_compat)
-add_library(sco_feedback STATIC src/sco_feedback.cpp src/sco_haptics.cpp)
-trace_settings(sco_feedback)
-target_link_libraries(sco_feedback PUBLIC shell32 ole32 uuid)
 
 set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp src/session_retention.cpp src/xinput_output.cpp
   src/gameinput_output.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
   src/authored_trigger_trace.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
-  src/ship_weapon_haptics.cpp src/dinput8.def)
+  src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 function(runtime_target target directory)
   trace_settings(${target})
-  target_link_libraries(${target} PRIVATE bcrypt minhook authored_motion_output gameinput_compat sco_feedback)
+  target_link_libraries(${target} PRIVATE bcrypt minhook authored_motion_output gameinput_compat)
   target_link_options(${target} PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME dinput8
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}")
@@ -106,7 +103,7 @@ target_link_libraries(dinput_restoration_chain_proxy PRIVATE "${PREVIOUS_DINPUT_
 add_library(dinput_crossover_proxy SHARED ${RESTORATION_HOST_SOURCES} src/output_slot_router.cpp src/mac_output.cpp)
 trace_settings(dinput_crossover_proxy)
 target_compile_definitions(dinput_crossover_proxy PRIVATE ED_CROSSOVER_COMPAT=1)
-target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 sco_feedback xinput9_1_0)
+target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 xinput9_1_0)
 target_link_options(dinput_crossover_proxy PRIVATE -Wl,--exclude-all-symbols)
 set_target_properties(dinput_crossover_proxy PROPERTIES PREFIX "" OUTPUT_NAME dinput8
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crossover-dinput8"
@@ -122,7 +119,7 @@ if(BUILD_TESTING)
   target_link_options(minhook_image_fallback_verification PRIVATE -municode
     -Wl,--wrap=__imp_VirtualAlloc -Wl,--wrap=__imp_VirtualProtect)
   add_executable(ship_motion_ordering_verification verification/ship_motion_ordering.cpp src/onfoot_runtime.cpp
-    src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp)
+    src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(ship_motion_ordering_verification)
   add_executable(session_retention_verification verification/session_retention.cpp src/session_retention.cpp)
   trace_settings(session_retention_verification)
@@ -134,7 +131,7 @@ if(BUILD_TESTING)
   target_link_options(motor_headroom_slot_verification PRIVATE
     -Wl,--wrap=__imp_ReadProcessMemory -Wl,--wrap=__imp_VirtualProtect)
   add_executable(onfoot_event_trace_verification verification/onfoot_event_trace.cpp src/onfoot_event_trace.cpp
-    src/onfoot_runtime.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp)
+    src/onfoot_runtime.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(onfoot_event_trace_verification)
   target_link_libraries(onfoot_event_trace_verification PRIVATE minhook)
   target_link_options(onfoot_event_trace_verification PRIVATE -municode)
@@ -153,7 +150,8 @@ if(BUILD_TESTING)
   trace_settings(dinput_proxy_verification)
   target_link_options(dinput_proxy_verification PRIVATE -municode)
   add_executable(xinput_output_verification verification/xinput_output.cpp src/xinput_output.cpp
-    src/gameinput_output.cpp src/motor_ownership.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp)
+    src/gameinput_output.cpp src/motor_ownership.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+    src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(xinput_output_verification)
   target_link_libraries(xinput_output_verification PRIVATE minhook authored_motion_output gameinput_compat)
   target_link_options(xinput_output_verification PRIVATE -municode)
@@ -163,7 +161,7 @@ if(BUILD_TESTING)
   target_link_options(gameinput_adapter_verification PRIVATE -municode)
   add_executable(crossover_output_verification verification/xinput_output.cpp src/xinput_output.cpp
     src/output_slot_router.cpp src/mac_output.cpp src/gameinput_output.cpp src/motor_ownership.cpp
-    src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp)
+    src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(crossover_output_verification)
   target_compile_definitions(crossover_output_verification PRIVATE ED_CROSSOVER_COMPAT=1 ED_MAC_OUTPUT_FIXTURE=1)
   target_link_libraries(crossover_output_verification PRIVATE authored_motion_output gameinput_native_compat ws2_32 bcrypt)

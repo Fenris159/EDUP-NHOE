@@ -1,0 +1,525 @@
+#pragma once
+#include "edtrace/haptic_frame.hpp"
+#include <array>
+#include <cstdint>
+
+namespace edtrace {
+namespace odyssey {
+
+// All Wwise Event IDs, RTPC IDs, Switch Group/State IDs, and State Group/Value
+// IDs below are statically verified against EliteDangerous64.exe
+// (SHA-256 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63),
+// installed Cobra OVL assets, and extracted Wwise v135 soundbanks.
+// Zero added-proxy Event IDs overlap the 1,245 audited native Horizon Motion195 routes.
+// Motor envelopes are authored with reference to Lofelt/NiceVibrations and
+// bhaptics/haptic-guide, adapted to [low(L_main), high(R_main), left(L_trig), right(R_trig)].
+
+// --- Verified Wwise RTPC IDs ---
+constexpr std::uint32_t kRtpcAttached = 1497268741u;
+constexpr std::uint32_t kRtpcInside = 103566125u;
+constexpr std::uint32_t kRtpcAmmoLoaded = 3377597109u;
+constexpr std::uint32_t kRtpcTriggerOn = 1459991788u;
+constexpr std::uint32_t kRtpcTriggerDuration = 3661999171u;
+constexpr std::uint32_t kRtpcHumanoidSpeed = 2410709172u;
+constexpr std::uint32_t kRtpcHumanoidLocomotion = 1913340400u;
+constexpr std::uint32_t kRtpcGravity = 2685955085u;
+constexpr std::uint32_t kRtpcFootstepQuietMod = 3719105271u;
+constexpr std::uint32_t kRtpcFootplantVelocity = 2163055706u;
+constexpr std::uint32_t kRtpcHumanoidMomentum = 1403217257u;
+constexpr std::uint32_t kRtpcJetpackFuel = 3087897185u;
+constexpr std::uint32_t kRtpcJetpackProp = 3954797654u;
+constexpr std::uint32_t kRtpcPowerLinkProgress = 256174814u;
+constexpr std::uint32_t kRtpcCompAnalyserScan = 240324253u;
+constexpr std::uint32_t kRtpcCompAnalyserSteal = 1521585405u;
+constexpr std::uint32_t kRtpcFieldSamplerSpeed = 2334011267u;
+constexpr std::uint32_t kRtpcEbreachProgress = 4079390106u;
+constexpr std::uint32_t kRtpcLockonProp = 1388484707u;
+constexpr std::uint32_t kRtpcWpnSuppressed = 3699802247u;
+constexpr std::uint32_t kRtpcWpnBoosted = 3053514637u;
+constexpr std::uint32_t kRtpcShieldProp = 4207120708u;
+constexpr std::uint32_t kRtpcHealthLevel = 1170945824u;
+constexpr std::uint32_t kRtpcBleedoutProp = 234632433u;
+constexpr std::uint32_t kRtpcOxygenRemaining = 3223710771u;
+constexpr std::uint32_t kRtpcWhizzbyDistance = 3540969256u;
+constexpr std::uint32_t kRtpcInAirlock = 3718425602u;
+constexpr std::uint32_t kRtpcCzCaptureProgress = 1240376926u;
+constexpr std::uint32_t kRtpcScoInterference = 1582950663u;
+constexpr std::uint32_t kRtpcSpaceshipHeat = 2952422809u;
+constexpr std::uint32_t kRtpcCausticStrength = 885305548u;
+constexpr std::uint32_t kRtpcCausticBurnProp = 2096242291u;
+constexpr std::uint32_t kRtpcCausticPulseRate = 115412744u;
+constexpr std::uint32_t kRtpcAgzGlitch = 1704060084u;
+
+// --- Verified Wwise Switch Groups & Values ---
+constexpr std::uint32_t kSwFirstPerson = 1979902012u;
+constexpr std::uint32_t kSwFirst = 998496889u;
+constexpr std::uint32_t kSwThird = 931160808u;
+
+constexpr std::uint32_t kSwGrenadeType = 1042566077u;
+constexpr std::uint32_t kSwGrenadeFrag = 2593565465u;
+constexpr std::uint32_t kSwGrenadeEmp = 580059305u;
+constexpr std::uint32_t kSwGrenadeShield = 1161967626u;
+constexpr std::uint32_t kSwGrenadeDistraction = 549227807u;
+
+constexpr std::uint32_t kSwRepairTool = 2867262041u;
+constexpr std::uint32_t kSwPowerLink = 2244323877u;
+constexpr std::uint32_t kSwIdle = 1874288895u;
+constexpr std::uint32_t kSwComplete = 2631133988u;
+
+constexpr std::uint32_t kSwShieldActiveGroup = 3320563394u;
+constexpr std::uint32_t kSwShieldActive = 1660748712u;
+constexpr std::uint32_t kSwShieldInactive = 1143734593u;
+constexpr std::uint32_t kSwShieldStatus = 2309735495u;
+constexpr std::uint32_t kSwNoShield = 425807719u;
+constexpr std::uint32_t kSwBleedingOut = 3657355633u;
+constexpr std::uint32_t kSwYes = 979470758u;
+constexpr std::uint32_t kSwTrue = 3053630529u;
+
+constexpr std::uint32_t kSwScoBoost = 1615599055u;
+constexpr std::uint32_t kSwScoWarmup = 2077084437u;
+constexpr std::uint32_t kSwScoEngage = 418248564u;
+constexpr std::uint32_t kSwScoDisengage = 2458256566u;
+constexpr std::uint32_t kSwOn = 1651971902u;
+constexpr std::uint32_t kSwOff = 930712164u;
+constexpr std::uint32_t kSwCausticCockpit = 3524038386u;
+
+// Verified in EliteDangerous64.exe (0x14414b320 / 0x144144860): SetSwitch on ship emitter
+constexpr std::uint32_t kSwDockStatus = 1685058861u;
+constexpr std::uint32_t kSwDocked = 2742168187u;
+constexpr std::uint32_t kSwUndocked = 3419819226u;
+
+// --- Verified Wwise Global State Groups & Values (AK::SoundEngine::SetState) ---
+constexpr std::uint32_t kStPlayerLocation = 3238956108u;
+constexpr std::uint32_t kStInsideDockingBay = 1856082090u;
+constexpr std::uint32_t kStInsideDockingBayOutpost = 1527466781u;
+constexpr std::uint32_t kStInsideDockingBayPlanet = 1068745503u;
+constexpr std::uint32_t kStInsideStation = 59408180u;
+constexpr std::uint32_t kStOutsideStation = 1639163599u;
+constexpr std::uint32_t kStNearbyOutpost = 2483109203u;
+
+constexpr std::uint32_t kStOnFootLocation = 1686696083u;
+constexpr std::uint32_t kStNotOnFoot = 1647747807u;
+constexpr std::uint32_t kStSocialSpace = 3684812586u;
+constexpr std::uint32_t kStHangar = 2192450996u;
+constexpr std::uint32_t kStInsideAirlock = 610833194u;
+
+constexpr std::uint32_t kStOnFootDeath = 1141615480u;
+constexpr std::uint32_t kStOnFootDeathSlow = 3678485023u;
+constexpr std::uint32_t kStAlive = 655265632u;
+constexpr std::uint32_t kStDeath = 779278001u;
+constexpr std::uint32_t kStAsphyxiationDeath = 1810531625u;
+constexpr std::uint32_t kStCzDeath = 1181414566u;
+constexpr std::uint32_t kStCzAsphyxiationDeath = 3392158511u;
+
+constexpr std::uint32_t kStPlayerVesselShutdown = 1340660066u;
+constexpr std::uint32_t kStShutDown = 198343527u;
+
+// --- Native Motion195 Exclusion Guard (NEVER duplicate these!) ---
+constexpr bool IsExcludedNativeMotionEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    // 10 native Motion195 events in vfx_explosions_shared_929083bf
+    case 264585204u: case 679473890u: case 770650584u: case 1124285812u:
+    case 1334413302u: case 1567763997u: case 1984868666u: case 2005786566u:
+    case 2251991626u: case 3924653942u:
+    // 2 native Thargoid Interceptor Motion195 events (ShockwaveFiring_UnkShip, HeartBreakOff_UnkShip)
+    case 1530964248u: case 604001568u:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// --- 1. Terrain Surface Footsteps & Landings (All 68/68 IDs in humanoid_footsteps_a4299045) ---
+enum class SurfaceMaterial : std::uint8_t {
+  None = 0,
+  MetalSolid,       // Metal_Solid, Carpet_Metal
+  MetalGrate,       // Metal_Grate
+  RigidStone,       // Concrete, Rock, Plastic_Hard
+  RockGritty,       // Rock_Gritty
+  PlasticResonant,  // Plastic_Resonant
+  GranularGravel,   // Gravel_Large, Gravel_Small, Pebbles_Small
+  IceHard,          // Ice_Gravel, Ice_Rocky
+  SnowFrozen,       // Snow_Frozen
+  Sand,             // Sand (preserves exact 0.10.1 verified baseline)
+  OrganicFungus,    // Organic_Fungus
+  Fallback17        // 17th bank surface pair
+};
+
+struct SurfaceEnvelope {
+  HapticFrame step_peak;
+  std::uint32_t step_ms;
+  HapticFrame land_peak;
+  std::uint32_t land_ms;
+};
+
+inline constexpr std::array<SurfaceEnvelope, 12> kSurfaceEnvelopes{{
+  {{0, 0, 0, 0}, 0, {0, 0, 0, 0}, 0},                             // None
+  {{.06f, .14f, 0, 0}, 50, {.28f, .34f, 0, 0}, 140},              // MetalSolid (NV ImpactMetal1)
+  {{.09f, .17f, 0, 0}, 62, {.34f, .40f, 0, 0}, 165},              // MetalGrate (NV ImpactMetal1 + SwitchHeavy1)
+  {{.09f, .11f, 0, 0}, 52, {.32f, .22f, 0, 0}, 145},              // RigidStone (NV Concrete1)
+  {{.09f, .14f, 0, 0}, 54, {.32f, .26f, 0, 0}, 150},              // RockGritty
+  {{.09f, .12f, 0, 0}, 62, {.30f, .24f, 0, 0}, 155},              // PlasticResonant
+  {{.07f, .15f, 0, 0}, 65, {.26f, .32f, 0, 0}, 170},              // GranularGravel (NV FootstepGravel1)
+  {{.08f, .13f, 0, 0}, 60, {.28f, .28f, 0, 0}, 160},              // IceHard (NV FootstepSnow1 crisp)
+  {{.09f, .09f, 0, 0}, 62, {.28f, .20f, 0, 0}, 165},              // SnowFrozen (damped pack)
+  {{.08f, .06f, 0, 0}, 55, {.30f, .16f, 0, 0}, 150},              // Sand (NV FootstepGrass1 / verified baseline)
+  {{.10f, .05f, 0, 0}, 62, {.30f, .14f, 0, 0}, 165},              // OrganicFungus (soft damped)
+  {{.08f, .08f, 0, 0}, 55, {.30f, .18f, 0, 0}, 150},              // Fallback17 (NV LightImpact)
+}};
+
+struct SurfaceEventMatch {
+  SurfaceMaterial material = SurfaceMaterial::None;
+  bool is_landing = false;
+};
+
+inline SurfaceEventMatch MatchSurfaceEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    // --- Footsteps (34/34) ---
+    case 1941504945u: case 1941504943u:  // Metal_Solid L/R
+    case 3267942691u: case 3267942717u:  // Carpet_Metal L/R
+      return {SurfaceMaterial::MetalSolid, false};
+    case 2731902977u: case 2731903007u:  // Metal_Grate L/R
+      return {SurfaceMaterial::MetalGrate, false};
+    case 3305300391u: case 3305300409u:  // Concrete L/R
+    case 3456279365u: case 3456279387u:  // Rock L/R
+    case 1085444774u: case 1085444792u:  // Plastic_Hard L/R
+      return {SurfaceMaterial::RigidStone, false};
+    case 705846959u: case 705846961u:    // Rock_Gritty L/R
+      return {SurfaceMaterial::RockGritty, false};
+    case 408332013u: case 408332019u:    // Plastic_Resonant L/R
+      return {SurfaceMaterial::PlasticResonant, false};
+    case 259214475u: case 259214485u:    // Gravel_Large L/R
+    case 2344147335u: case 2344147353u:  // Gravel_Small L/R
+    case 429302503u: case 429302521u:    // Pebbles_Small L/R
+      return {SurfaceMaterial::GranularGravel, false};
+    case 1606340947u: case 1606340941u:  // Ice_Gravel L/R
+    case 2383685076u: case 2383685066u:  // Ice_Rocky L/R
+      return {SurfaceMaterial::IceHard, false};
+    case 3628826614u: case 3628826600u:  // Snow_Frozen L/R
+      return {SurfaceMaterial::SnowFrozen, false};
+    case 63371632u: case 63371630u:      // Sand L/R
+      return {SurfaceMaterial::Sand, false};
+    case 2191221150u: case 2191221120u:  // Organic_Fungus L/R
+      return {SurfaceMaterial::OrganicFungus, false};
+    case 3106342031u: case 3106342033u:  // Surface 17 L/R
+      return {SurfaceMaterial::Fallback17, false};
+
+    // --- Jump Landings (34/34 + 2 Suit Foley) ---
+    case 1323118140u: case 1323118114u:  // Metal_Solid L/R
+    case 3487217856u: case 3487217886u:  // Carpet_Metal L/R
+      return {SurfaceMaterial::MetalSolid, true};
+    case 2477942780u: case 2477942754u:  // Metal_Grate L/R
+      return {SurfaceMaterial::MetalGrate, true};
+    case 288840564u: case 288840554u:    // Concrete L/R
+    case 1900498258u: case 1900498252u:  // Rock L/R
+    case 1918385905u: case 1918385903u:  // Plastic_Hard L/R
+      return {SurfaceMaterial::RigidStone, true};
+    case 307752314u: case 307752292u:    // Rock_Gritty L/R
+      return {SurfaceMaterial::RockGritty, true};
+    case 3748737534u: case 3748737504u:  // Plastic_Resonant L/R
+      return {SurfaceMaterial::PlasticResonant, true};
+    case 2829743200u: case 2829743230u:  // Gravel_Large L/R
+    case 2224360488u: case 2224360502u:  // Gravel_Small L/R
+    case 665972150u: case 665972136u:    // Pebbles_Small L/R
+      return {SurfaceMaterial::GranularGravel, true};
+    case 2352414440u: case 2352414454u:  // Ice_Gravel L/R
+    case 439268485u: case 439268507u:    // Ice_Rocky L/R
+      return {SurfaceMaterial::IceHard, true};
+    case 1200093035u: case 1200093045u:  // Snow_Frozen L/R
+      return {SurfaceMaterial::SnowFrozen, true};
+    case 3753075143u: case 3753075161u:  // Sand L/R
+      return {SurfaceMaterial::Sand, true};
+    case 2826513353u: case 2826513367u:  // Organic_Fungus L/R
+      return {SurfaceMaterial::OrganicFungus, true};
+    case 1567470980u: case 1567471002u:  // Surface 17 L/R
+    case 3171319720u: case 3171319734u:  // FOL_HUM_JumpLand_L/R
+      return {SurfaceMaterial::Fallback17, true};
+    default:
+      return {};
+  }
+}
+
+// --- 2. Spatial Proximity Explosion & World Impact Specs ---
+struct SpatialCueSpec {
+  float max_radius_m = 0.0f;
+  HapticFrame peak{};
+  std::uint32_t duration_ms = 0;
+  std::uint32_t attack_ms = 0;
+  std::uint32_t plateau_ms = 0;
+  std::uint8_t cue_group = 0;
+  bool stereo_pan = true;
+};
+
+inline bool MatchSpatialExplosionOrWorldEvent(std::uint32_t id, SpatialCueSpec& out) noexcept {
+  if (IsExcludedNativeMotionEvent(id)) return false;
+  switch (id) {
+    // Grenade frag debris (RockDebris, IceDebris)
+    case 2719557109u: case 4032026561u:
+      out = {15.0f, {.08f, .22f, 0, 0}, 140, 0, 0, 12, true};
+      return true;
+    // Nearby grenade bounce (humanoid_grenade_bounce + 10 PHY_GrenadeBounce_<Surface>)
+    case 1382330598u: case 2355291337u: case 3683720349u: case 4162459320u:
+    case 2262535073u: case 1750210369u: case 2410450932u: case 2348048439u:
+    case 59168675u: case 2617528051u: case 1791323622u:
+      out = {4.0f, {.04f, .09f, 0, 0}, 35, 0, 0, 13, true};
+      return true;
+    // Small audio-only explosions (Missile, CargoContainer, Flechette, ThargoidSubmunition)
+    case 776914815u: case 324152492u: case 652837067u: case 2304923010u:
+      out = {45.0f, {.85f, .65f, .25f, .25f}, 480, 12, 45, 14, true};
+      return true;
+    // Medium audio-only explosions (Mortar, Skimmer, Scavenger, Mine)
+    case 2441375074u: case 3728998915u: case 3817970107u: case 1310435880u:
+      out = {65.0f, {.95f, .75f, .30f, .30f}, 650, 15, 65, 14, true};
+      return true;
+    // Large audio-only explosions (VehicleExplosionPrimary_Small_o, StationDamageInnerDock*)
+    case 1124285800u: case 2853041622u: case 3297836363u: case 2399678887u:
+      out = {140.0f, {1.0f, .85f, .35f, .35f}, 950, 20, 90, 14, true};
+      return true;
+    // Energy Link overloaded charging port sparks (proximity < 6 m)
+    case 1094120761u:
+      out = {6.0f, {.05f, .14f, 0, 0}, 80, 0, 0, 15, true};
+      return true;
+    // Arc Cutter cuttable panel break-off (Default / Rock)
+    case 1188691071u: case 1590172243u:
+      out = {8.0f, {.32f, .26f, 0, 0}, 140, 8, 25, 16, true};
+      return true;
+    // Bullet near-miss whizzby (directional proximity < 3.5 m)
+    case 1774258569u:
+      out = {3.5f, {.06f, .24f, 0, 0}, 55, 0, 0, 17, true};
+      return true;
+    // Thargoid Titan Torus Mega-Shockwave (huge radius in space!)
+    case 2943508331u:
+      out = {25000.0f, {1.0f, .85f, .40f, .40f}, 1400, 80, 260, 18, true};
+      return true;
+    // Thargoid Titan Core Damage, Death Explosions, Membrane Splash, Interceptor Shockwave Travel, Panic Shield Break
+    case 3300867383u: case 2140158571u: case 2732904529u: case 2877942961u:
+    case 3678338947u: case 4070957137u: case 237579963u:
+      out = {15000.0f, {.90f, .70f, .25f, .25f}, 900, 35, 140, 18, true};
+      return true;
+    default:
+      return false;
+  }
+}
+
+// --- 3. Verified Discrete Event Constants ---
+// Hard landings (6 surface classes)
+constexpr bool IsHardLandingEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    case 1271357006u: case 3157664523u: case 3335411082u:
+    case 931563191u: case 3556010981u: case 915624260u:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Crouch & planetary flora brush
+constexpr bool IsCrouchOrBrushEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    case 3761148479u: case 3761148449u: case 1348929516u: case 1348929522u:
+    case 2109217685u: case 3260936059u:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Grenade handling (local FP), detonation & fuse loops
+constexpr std::uint32_t kEvGrenadeSwitch = 2667586572u;
+constexpr bool IsGrenadePrimeOrStow(std::uint32_t id) noexcept {
+  return id == 2007040612u || id == 2007040634u || id == 4178546416u || id == 4178546414u;
+}
+constexpr bool IsGrenadeThrow(std::uint32_t id) noexcept {
+  return id == 1448734228u || id == 1448734218u || id == 4255830317u || id == 1173266570u || id == 3315737811u;
+}
+constexpr std::uint32_t kEvGrenadeDetonate = 388898315u;
+constexpr bool IsGrenadeFuseLoop(std::uint32_t id) noexcept {
+  return id == 816365033u || id == 2683323764u || id == 3553762705u;
+}
+constexpr std::uint32_t kEvReloadMagGrab = 3326774631u;
+constexpr std::uint32_t kEvFirstFootfall = 1146059115u;
+constexpr std::uint32_t kEvObjectiveComplete = 2683903036u;
+
+// Jetpack
+constexpr std::uint32_t kEvJetpackStart = 3666194424u;
+constexpr std::uint32_t kEvJetpackStop = 3666194431u;
+constexpr std::uint32_t kEvJetpackBoostFail = 3458445304u;
+
+// Arc Cutter (Humanoid_RepairTool)
+constexpr std::uint32_t kEvArcCutterDraw = 1320726728u;
+constexpr std::uint32_t kEvArcCutterStart1 = 1635639225u;
+constexpr std::uint32_t kEvArcCutterStop1 = 4025087524u;
+constexpr std::uint32_t kEvArcCutterStart2 = 3354706147u;
+constexpr std::uint32_t kEvArcCutterStop2 = 3354706148u;
+constexpr std::uint32_t kEvArcCutterFailed = 3468564534u;
+
+// Energy Link (Humanoid_PowerLink / RechargeTool)
+constexpr std::uint32_t kEvPowerLinkDraw = 301950430u;
+constexpr std::uint32_t kEvPowerLinkButton = 2032331106u;
+constexpr std::uint32_t kEvPowerLinkStart1 = 1757545388u;
+constexpr std::uint32_t kEvPowerLinkStop1 = 1757545387u;
+constexpr std::uint32_t kEvPowerLinkStart2 = 45706327u;
+constexpr std::uint32_t kEvPowerLinkStop2 = 45706320u;
+constexpr std::uint32_t kEvPowerLinkOverload = 1353260963u;
+
+// Profile Analyser (CompactAnalyser) & Suit Data Transfer
+constexpr std::uint32_t kEvAnalyserButton = 3115739557u;
+constexpr std::uint32_t kEvIllegalToggleOn = 838407427u;
+constexpr std::uint32_t kEvIllegalToggleOff = 3055296567u;
+constexpr std::uint32_t kEvAnalyserStart1 = 2662475787u;
+constexpr std::uint32_t kEvAnalyserStop1 = 2031637030u;
+constexpr std::uint32_t kEvAnalyserScan2 = 1716513952u;
+constexpr std::uint32_t kEvAuthLevel1 = 858124566u;
+constexpr std::uint32_t kEvAuthLevel2 = 858124565u;
+constexpr std::uint32_t kEvAuthLevel3 = 858124564u;
+constexpr std::uint32_t kEvDataTransferStart = 1974141548u;
+constexpr std::uint32_t kEvDataTransferStop = 1974141547u;
+constexpr std::uint32_t kEvDataOutOfRangeStart = 4115812855u;
+constexpr std::uint32_t kEvDataOutOfRangeStop = 4115812848u;
+constexpr std::uint32_t kEvDataTransferSucceeded = 1130101521u;
+constexpr std::uint32_t kEvDataTransferFailed = 3137086261u;
+
+// Genetic Sampler (FieldScanner / FieldSampler)
+constexpr std::uint32_t kEvFieldScannerDraw = 390252025u;
+constexpr std::uint32_t kEvFieldScannerPulse = 3321269799u;
+constexpr std::uint32_t kEvFieldScannerCooldown = 1786655673u;
+constexpr std::uint32_t kEvFieldSamplerLoopStart = 321771832u;
+constexpr std::uint32_t kEvFieldSamplerLoopStop = 141520333u;
+constexpr std::uint32_t kEvFieldSamplerRingStart = 2368503158u;
+constexpr std::uint32_t kEvFieldSamplerRingStop = 2368503153u;
+constexpr std::uint32_t kEvFieldSamplerLineUp = 2651996888u;
+constexpr std::uint32_t kEvFieldSamplerRingSuccess = 2490583499u;
+constexpr std::uint32_t kEvFieldSamplerRingFail = 1823589538u;
+constexpr std::uint32_t kEvFieldSamplerNewOrganic = 1307549955u;
+constexpr std::uint32_t kEvFieldSamplerNextOrganic = 3805657988u;
+constexpr std::uint32_t kEvFieldSamplerScanSuccess = 2565929944u;
+
+// E-Breach
+constexpr std::uint32_t kEvEbreachStart = 4269076513u;
+constexpr std::uint32_t kEvEbreachStop = 4269076518u;
+
+// Combat: lock-on, incoming hits, shields, outgoing confirm
+constexpr std::uint32_t kEvLockonStart = 3324657130u;
+constexpr std::uint32_t kEvLockonStop = 3324657133u;
+constexpr std::uint32_t kEvLockonAcquire = 304978749u;
+constexpr std::uint32_t kEvHitNotifySelf = 2322902225u;
+constexpr std::uint32_t kEvBulletImpactShieldSelf = 2486334748u;
+constexpr std::uint32_t kEvShieldBreakSelf = 4212463416u;
+constexpr std::uint32_t kEvShieldOffline = 2267508206u;
+constexpr std::uint32_t kEvShieldRechargeStart = 3953647322u;
+constexpr std::uint32_t kEvShieldRechargeStop = 4224845938u;
+constexpr std::uint32_t kEvShieldBlockGained = 119262432u;
+constexpr std::uint32_t kEvShieldReformed = 370556775u;
+constexpr std::uint32_t kEvShieldRecharged = 3231151574u;
+constexpr std::uint32_t kEvShieldActivated = 3062143116u;
+constexpr std::uint32_t kEvShieldDeactivated = 2864559845u;
+constexpr std::uint32_t kEvHitConfirmOutgoing = 3609426635u;
+constexpr std::uint32_t kEvEnemyShieldBreak = 1772487509u;
+constexpr std::uint32_t kEvKillConfirm = 2665963525u;
+constexpr std::uint32_t kEvMeleeImpactInflicted = 3597417569u;
+constexpr std::uint32_t kEvMeleeImpactSelf = 3625255819u;
+
+// Vitals, visor, airlocks, CZ, turbolift
+constexpr std::uint32_t kEvOxygenLowStart = 2115029183u;
+constexpr std::uint32_t kEvOxygenLowStop = 708016901u;
+constexpr std::uint32_t kEvOxygenTankFull = 1318157046u;
+constexpr std::uint32_t kEvOxygenBreath = 3198586283u;
+constexpr std::uint32_t kEvEnergyLowStart = 4151019563u;
+constexpr std::uint32_t kEvEnergyLowStop = 423149129u;
+constexpr std::uint32_t kEvAlertBatteryLow = 4099890271u;
+constexpr std::uint32_t kEvSelfRevive = 3970404934u;
+constexpr std::uint32_t kEvVisorDown = 1890131723u;
+constexpr std::uint32_t kEvVisorUp = 4224129484u;
+constexpr std::uint32_t kEvEnvPressurized = 2868948297u;
+constexpr std::uint32_t kEvEnvDepressurized = 2663496082u;
+constexpr std::uint32_t kEvCzPointActivated = 151025136u;
+constexpr std::uint32_t kEvCzCapturingStart = 2537643393u;
+constexpr std::uint32_t kEvCzCapturingStop = 2537643398u;
+constexpr std::uint32_t kEvCzContestedStart = 132211621u;
+constexpr std::uint32_t kEvCzContestedStop = 132211618u;
+constexpr std::uint32_t kEvCzCaptured = 3546506449u;
+constexpr std::uint32_t kEvCzWon = 434865330u;
+constexpr std::uint32_t kEvCzLost = 2898192956u;
+
+// Turbolift verified start/stop candidate pairs (proximity < 3.5 m & SocialSpace/Hangar)
+constexpr bool IsTurboliftStartEvent(std::uint32_t id) noexcept {
+  return id == 667112334u || id == 1538162987u || id == 2789506447u || id == 3868706564u;
+}
+constexpr bool IsTurboliftStopEvent(std::uint32_t id) noexcept {
+  return id == 667112336u || id == 667112351u || id == 1538162997u || id == 1538163002u ||
+         id == 2789506449u || id == 2789506462u || id == 4150731281u || id == 3868706563u;
+}
+
+// Post-Horizons Space: Caustic, Thargoid Shutdown, Escape Pod
+constexpr std::uint32_t kEvCausticStart = 11262528u;
+constexpr std::uint32_t kEvCausticStop = 11262535u;
+constexpr std::uint32_t kEvTitanDeathLargeStop = 2140158572u;
+constexpr std::uint32_t kEvTitanDeathMedStop = 2732904534u;
+constexpr std::uint32_t kEvVesselShutdownGlitch = 1847857725u;
+constexpr std::uint32_t kEvEscapePodStart = 2464460068u;
+constexpr std::uint32_t kEvEscapePodStop = 2464460067u;
+constexpr std::uint32_t kEvScoActivatedStart = 192980179u;
+constexpr std::uint32_t kEvScoActivatedStop = 192980180u;
+constexpr std::uint32_t kEvHyperdriveJump = 1436387846u;
+constexpr std::uint32_t kEvSupercruiseManualExit = 4169532219u;
+
+// Reloads, weapon handling, melee swings & pickups helpers
+constexpr bool IsLightFpReload(std::uint32_t id) noexcept {
+  switch (id) {
+    case 1568017014u: case 3583129786u: case 3770748059u: case 2462809587u:
+    case 2428313612u: case 3258497802u:
+      return true;
+    default:
+      return false;
+  }
+}
+constexpr bool IsHeavyFpReload(std::uint32_t id) noexcept {
+  return id == 3831775847u || id == 3091333890u || id == 2801228603u;
+}
+constexpr bool IsWeaponDrawOrHolster(std::uint32_t id) noexcept {
+  switch (id) {
+    case 3389245408u: case 2186834784u: case 4210262225u: case 3312051807u:
+    case 3336524536u: case 3259287464u: case 3101869785u: case 63137464u:
+    case 2097101633u: case 1042635740u: case 2144405188u:
+    case 4097137979u: case 4097137957u: case 1162413106u: case 1162413100u:
+      return true;
+    default:
+      return false;
+  }
+}
+constexpr bool IsAdsInEvent(std::uint32_t id) noexcept {
+  return id == 2631649667u || id == 2631649693u;
+}
+constexpr bool IsMeleeSwingEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    case 2293209096u: case 4292045567u: case 2415472255u: case 2415472225u:
+    case 2590935946u: case 634446577u: case 634446575u:
+      return true;
+    default:
+      return false;
+  }
+}
+constexpr bool IsStandardPickupEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    case 1811420978u: case 4274185866u: case 1175232975u: case 1197249546u:
+    case 642153104u: case 3728718190u: case 54603499u:
+      return true;
+    default:
+      return false;
+  }
+}
+constexpr bool IsReactorCorePickupEvent(std::uint32_t id) noexcept {
+  return id == 2209837091u || id == 295832534u;
+}
+constexpr bool IsGearOrTerminalClickEvent(std::uint32_t id) noexcept {
+  switch (id) {
+    case 2747473136u: case 3290864142u: case 1040176410u: case 534661419u:
+    case 1420219065u: case 365009341u: case 156030892u: case 435495826u:
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace odyssey
+}  // namespace edtrace

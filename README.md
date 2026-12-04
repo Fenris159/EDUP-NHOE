@@ -21,7 +21,7 @@ Linux/Proton uses the documented launch wrapper and DLL override. In CrossOver, 
 
 ### Native restoration
 
-The game still dispatches the original Motion effects. EDUP - NHOE restores the gain and quiet main-motor output on the supported build, preserving the authored envelopes, conditional mutes and stops. Familiar ship and vehicle cues, such as docking and collision, are useful checks with added effects disabled.
+The game still dispatches the original Motion effects. EDUP - NHOE restores the gain on the supported build while preserving Frontier's native `<= 0.05` noise floor, authored envelopes, conditional mutes and stops. Familiar ship and vehicle cues, such as docking and collision, are useful checks with added effects disabled.
 
 | Area | Implemented | Next milestone |
 | --- | --- | --- |
@@ -36,12 +36,12 @@ These features use new haptic patterns keyed to mapped gameplay cues. An existin
 
 | Area | Implemented | Next milestone |
 | --- | --- | --- |
-| On-foot movement | Mapped running and sprinting contacts, jump and landing impulses, and jetpack ignition, thrust and cutoff. Walking and unknown gait stay quiet. [On-foot effects](src/onfoot_haptics.cpp) | Verify the inferred walk/run boundary and emitter matching on different surfaces. Add surface coverage once a local running contact can be identified reliably. |
-| On-foot interactions | Patterns for mapped weapon fire, reloads, melee, shield toggles and selected completion cues. [Weapon patterns](include/edtrace/onfoot_profiles.hpp) | Map more tools, including scanning, cutting and sampling, from distinct local start, completion and cancellation cues. Verify silence for nearby players and stale events. |
-| Elevators | Movement cues are pending. [Testing guide](docs/TESTING.md) | Find motion start and stop cues shared by station and fleet carrier elevators. Verify silence during the door cycle. |
+| On-foot movement | Mapped all 68/68 terrain footstep and landing surfaces, `humanoid_locomotion`/speed walk gates, micro-G magnetic-boot clicks, hard landings, and jetpack ignition, thrust, low-fuel sputter and cutoff. Walking and unknown gait stay quiet. [On-foot effects](src/onfoot_haptics.cpp) · [Master map](docs/ODYSSEY-HAPTICS-MAP.md) | Live gameplay verification of surface feel, micro-G clicks and gait thresholds on hardware. |
+| On-foot interactions | Patterns for all 12 handheld weapons, reloads, melee, all 5 tools (Arc Cutter, Energy Link, Profile Analyser, Genetic Sampler, E-Breach), grenades, incoming/outgoing combat hits, shield states, low-vitals heartbeat, death state, visor/airlock, and CZ objectives, with lock-free 3D proximity attenuation and `attachedToPlayer`/docked-pad guards. [Odyssey catalog](include/edtrace/odyssey_haptics_catalog.hpp) | Verify tool sustain feel, spatial explosion radii, and silence for nearby NPCs on hardware. |
+| Elevators | Verified Turbolift start/stop pairs gated by `OnFootLocation` (`SocialSpace`/`Hangar`) and 3D proximity (`< 3.5 m`). [On-foot effects](src/onfoot_haptics.cpp) | Confirm start/stop timing on station and fleet carrier concourses and silence during the door cycle. |
 | SRVs | The Scorpion adds a light right-trigger turret pulse and a longer left-trigger and body pulse for missile ejection. [On-foot and mounted effects](src/onfoot_haptics.cpp) | Confirm shots, launches and vehicle exit on hardware. Identify local shield-break cues for the Scorpion and Scarab. Check the Rhino for authored Motion before designing a profile. |
 | Ship hardpoints | Main-motor feedback for mapped weapons, including held beams and individual multicannon shots. Matching native stops end sustained beam output. [Ship weapon effects](src/ship_weapon_haptics.cpp) | Test release timing and simultaneous hardpoints in combat. Extend the catalog with confirmed player-attached cues and tune patterns by weapon family and size. |
-| Supercruise Overcharge | A 2.5-second uneven shake on engagement and a smooth 2.5-second slowdown on disengagement. [SCO effects](src/sco_haptics.cpp) | Check both transitions against the game's exported state timing, including focus changes and ordinary supercruise jumps. |
+| Supercruise Overcharge | Direct native Wwise hooks (`SCOBoost` switch + `Supercruise_SCOInterference` global RTPC, no `Status.json` polling): 2.5-second uneven engagement shake, dynamic interference turbulence, and 2.5-second smooth disengagement slowdown. [SCO effects](src/sco_haptics.cpp) | Confirm native `SCOBoost` engagement, interference turbulence, disengagement slowdown and jump cancellation on hardware. |
 
 ### Output and compatibility
 

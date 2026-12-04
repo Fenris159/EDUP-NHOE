@@ -10,12 +10,12 @@ Test one action at a time and report what you felt:
 4. A short jetpack boost, native cutoff and landing separately.
 5. Scorpion turret fire and missile launch separately, noting main motors versus triggers or hands.
 6. Focus loss/regain and disabling added effects. Background output should stop, and disabling additions should preserve any active original authored effect.
-7. In a SCO-capable ship already in supercruise, engage SCO, wait, then disengage. Check for a rough shake that settles over 2.5 seconds and a smooth slowdown of the same length. Verify both effects are independent of the Odyssey setting. Ordinary jumps and regaining focus during SCO should add no SCO effect. The game exports the detection state to Status.json, so its write cadence affects timing.
+7. In a SCO-capable ship already in supercruise, engage SCO, wait, then disengage. Check for a rough shake that settles over 2.5 seconds (plus dynamic turbulence if SCO interference builds) and a smooth slowdown of the same length on disengage. Verify both effects are independent of the Odyssey setting. Ordinary jumps, manual supercruise exits, and regaining focus during SCO should add no SCO effect. SCO hooks the game's native `SCOBoost` switch and `Supercruise_SCOInterference` RTPC directly without reading `Status.json`.
 8. Fire a short beam burst in combat, then release while the ship is otherwise steady. Report the beam size and whether vibration stops with the beam or continues into the audio tail.
 
 For VR, identify whether the output was per hand or separately localized at a trigger. Stock SteamVR and legacy Meta output blend trigger contributions into the corresponding hand. OpenXR trigger separation requires the application's negotiated profile and bound endpoints.
 
-The preview now sends quiet positive main-motor amplitudes that previously became zero at the PC converter's cutoff. The response joins the first native motor command above the cutoff. A zero source amplitude still stops that motor, and hardware may have its own minimum perceptible intensity. When testing a familiar authored cue, report whether quiet portions or fade-outs feel different and whether feedback stops when the cue ends.
+Frontier's native `<= 0.05` PC converter noise floor is preserved so faint sub-cutoff distant ambient/exterior NPC ship bleed stays quiet (for example while docked on an open Fleet Carrier deck). Supplemental world/proximity cues also reject emitters explicitly marked `attachedToPlayer == 0` and mute unattached exterior cues while docked in a ship (`dock_status = docked` or `player_location = inside_docking_bay*`).
 
 Known preview gaps include surface coverage, the inferred walk/run threshold, broader tool/combat mapping, and physical validation across VR frontends. A missing effect should be reported with its exact action and context.
 

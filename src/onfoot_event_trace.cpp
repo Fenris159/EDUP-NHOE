@@ -1,5 +1,6 @@
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/native_motion_routes.hpp"
+#include "edtrace/spatial_cache.hpp"
 #include "MinHook.h"
 
 #include <array>
@@ -24,10 +25,15 @@ using RtpcFn = std::int32_t (WINAPI*)(U32, float, U64, std::int32_t, std::int32_
 using SwitchFn = std::int32_t (WINAPI*)(U32, U32, U64);
 using ObjectFn = std::int32_t (WINAPI*)(U64);
 using EventActionFn = std::int32_t (WINAPI*)(U32, U32, U64, std::int32_t, U32, U32);
+using SetPosFn = std::int32_t (WINAPI*)(U64, const AkTransform*);
+using SetMultiPosFn = std::int32_t (WINAPI*)(U64, const AkTransform*, std::uint16_t, std::int32_t);
+using SetStateFn = std::int32_t (WINAPI*)(U32, U32);
 static_assert(sizeof(void*) == 8 && std::atomic<U64>::is_always_lock_free &&
               std::atomic<std::size_t>::is_always_lock_free && std::atomic<PostFn>::is_always_lock_free &&
               std::atomic<RtpcFn>::is_always_lock_free && std::atomic<SwitchFn>::is_always_lock_free &&
-              std::atomic<ObjectFn>::is_always_lock_free,
+              std::atomic<ObjectFn>::is_always_lock_free && std::atomic<EventActionFn>::is_always_lock_free &&
+              std::atomic<SetPosFn>::is_always_lock_free && std::atomic<SetMultiPosFn>::is_always_lock_free &&
+              std::atomic<SetStateFn>::is_always_lock_free,
               "Recording requires Windows x64 lock-free atomics");
 constexpr Address kQueueRva = 0x4a23790;
 constexpr Address kEventActionRva = 0x4a21030;
@@ -43,6 +49,15 @@ constexpr std::array<std::array<unsigned char, 32>, 5> kSignatures{{
   {{0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0x48,0x83,0xf9,0xe0,0x72,0x0b,0xb8,0x1f,0x00,0x00,0x00,0x48,0x83,0xc4,0x20,0x5b,0xc3,0xe8,0x91,0xb2,0x84,0xfb,0x48}},
   {{0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0x48,0x83,0xf9,0xe0,0x72,0x0b,0xb8,0x02,0x00,0x00,0x00,0x48,0x83,0xc4,0x20,0x5b,0xc3,0xe8,0xc1,0x6d,0x84,0xfb,0x48}}
 }};
+// Extended hooks: SetPositionInternal (0x4a28940), SetMultiplePositions (0x4a284d0), SetState (0x4a28fd0).
+constexpr std::array<Address, 3> kExtendedRvas{{0x4a28940, 0x4a284d0, 0x4a28fd0}};
+constexpr std::array<std::array<unsigned char, 32>, 3> kExtendedSignatures{{
+  {{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0xf3,0x0f,0x10,0x42,0x18,0x48,0x8b,0xda,0xf3,0x0f,0x11,0x44,0x24,0x38,0x48,0x8b,0xf9,0x8b,0x44,0x24,0x38,0x0f}},
+  {{0x40,0x55,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x81,0xec,0x80,0x00,0x00,0x00,0x48,0x8d,0x6c,0x24,0x20,0x48,0x89,0x9d,0x90,0x00,0x00,0x00,0x45,0x8b,0xf9,0x48}},
+  {{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b,0xfa,0x8b,0xd9,0xe8,0xcd,0x98,0x7c,0xfb,0x48,0x8b,0x0d,0x86,0x57,0x62,0x01,0xba,0x07,0x00,0x00,0x00,0x44}}
+}};
+constexpr DWORD kEventActionHook = 1u << 5;
+constexpr unsigned kExtendedHookShift = 6;
 constexpr U64 kClosed = U64{1} << 63;
 constexpr std::size_t kCapacity = 2048;
 constexpr U64 kMaxBytes = 32ULL * 1024 * 1024, kFooterReserve = 1024;
@@ -65,6 +80,7 @@ std::atomic<std::size_t> write_position{0};
 std::size_t read_position = 0;
 std::atomic<U64> gate{kClosed}, sequence{0}, post_calls{0}, written{0};
 std::atomic<U64> rtpc_calls{0}, switch_calls{0}, register_calls{0}, unregister_calls{0};
+std::atomic<U64> position_calls{0}, state_calls{0};
 std::atomic<U64> queue_drops{0}, admission_drops{0}, storage_drops{0}, bytes_written{0};
 std::atomic<DWORD> installation_error{0}, logging_error{0}, hook_mask{0};
 std::atomic<bool> enabled{false}, started{false}, stopped{false}, controlled_fixture{false}, limit_reached{false};
@@ -73,8 +89,12 @@ std::atomic<RtpcFn> original_rtpc{nullptr};
 std::atomic<SwitchFn> original_switch{nullptr};
 std::atomic<ObjectFn> original_register{nullptr}, original_unregister{nullptr};
 std::atomic<EventActionFn> original_event_action{nullptr};
+std::atomic<SetPosFn> original_set_position{nullptr};
+std::atomic<SetMultiPosFn> original_set_multi_position{nullptr};
+std::atomic<SetStateFn> original_set_state{nullptr};
 std::atomic<OnFootInputConsumer> numeric_consumer{nullptr};
 std::atomic<ShipWeaponBegin> ship_weapon_begin{nullptr};
+SpatialCache spatial_cache{};
 Address image_base = 0;
 std::size_t image_size = 0;
 U64 file_limit = kMaxBytes, anchor_filetime = 0;
@@ -86,8 +106,10 @@ SRWLOCK hook_shutdown = SRWLOCK_INIT;
 HANDLE stop_event = nullptr, worker = nullptr, file = INVALID_HANDLE_VALUE;
 std::array<void*, 5> targets{};
 void* event_action_target = nullptr;
-constexpr DWORD kEventActionHook = 1u << 5;
+std::array<void*, 3> extended_targets{};
+bool extended_active = false;
 std::array<std::array<unsigned char,32>,5> profile_signatures{};
+std::array<std::array<unsigned char,32>,3> extended_profile_signatures{};
 ObservationWindow observation_window;
 U64 MonotonicMs() noexcept { return GetTickCount64(); }
 
@@ -148,14 +170,66 @@ struct InputDelivery {
   ShipWeaponAdmission ship{};
 
   void Publish(OnFootInputKind kind, U64 object, U32 id, U32 state, U32 playing,
-               std::int32_t result, float value = 0) const noexcept {
-    if (consumer) consumer({kind,object,GetTickCount64(),id,state,playing,result,value,ship});
+               std::int32_t result, float value = 0, float distance = -1.0f, float azimuth = 0.0f) const noexcept {
+    if (consumer) consumer({kind,object,GetTickCount64(),id,state,playing,result,value,ship,distance,azimuth});
   }
 };
 InputDelivery BeginInput(OnFootInputKind kind, U64 object, U32 id = 0) noexcept {
   const auto consumer = numeric_consumer.load(std::memory_order_acquire);
   const auto begin = ship_weapon_begin.load(std::memory_order_relaxed);
   return {consumer, consumer && begin ? begin(kind, object, id) : ShipWeaponAdmission{}};
+}
+bool ForwardedRtpc(U32 parameter) noexcept {
+  switch (parameter) {
+    case 1497268741u: case 103566125u: case 3377597109u:
+    case 1459991788u: case 3661999171u: case 2410709172u:
+    // Locomotion, terrain & gravity
+    case 1913340400u: case 2685955085u: case 3719105271u: case 2163055706u: case 1403217257u:
+    // Jetpack fuel & thrust
+    case 3087897185u: case 3954797654u:
+    // On-foot tools & E-Breach progress
+    case 256174814u: case 240324253u: case 1521585405u: case 2334011267u: case 4079390106u:
+    // On-foot combat, shields & vitals
+    case 1388484707u: case 3699802247u: case 3053514637u: case 4207120708u:
+    case 1170945824u: case 234632433u: case 3223710771u: case 3540969256u:
+    case 3657355633u: case 3320563394u: case 3718425602u: case 1240376926u:
+    // Post-Horizons SCO, Caustic & Anti-Guardian Zone
+    case 1582950663u: case 2952422809u: case 885305548u: case 2096242291u:
+    case 115412744u: case 1704060084u:
+      return true;
+    default:
+      return false;
+  }
+}
+bool ForwardedSwitch(U32 group) noexcept {
+  switch (group) {
+    case 1497268741u: case 103566125u: case 1979902012u:
+    case 1042566077u:  // GrenadeType
+    case 2867262041u:  // RepairTool_Switch (Arc Cutter Idle vs cutting)
+    case 2244323877u:  // PowerLink_State_Switch
+    case 3320563394u:  // Humanoid_IsShieldActive
+    case 2309735495u:  // shield_Status
+    case 3657355633u:  // Humanoid_IsBleedingOut
+    case 1615599055u:  // SCOBoost
+    case 3524038386u:  // CausticDamage_Cockpit
+    case 4079390106u:  // Ebreach_Progress_Status
+    case 1685058861u:  // dock_status (docked / undocked)
+      return true;
+    default:
+      return false;
+  }
+}
+bool ForwardedState(U32 group) noexcept {
+  switch (group) {
+    case 3238956108u:  // player_location (inside_docking_bay*, inside_station, outside_station, ...)
+    case 1686696083u:  // OnFootLocation
+    case 1141615480u:  // OnFootDeath
+    case 3678485023u:  // OnFootDeathSlow
+    case 1340660066u:  // PlayerVesselShutdown
+      return true;
+    default:
+      return false;
+  }
 }
 std::int32_t WINAPI ObserveEventAction(U32 event, U32 action, U64 object, std::int32_t transition,
                                       U32 curve, U32 playing) noexcept {
@@ -185,7 +259,9 @@ U32 WINAPI ObservePost(U32 event, U64 object, U32 flags, Callback callback, void
     record.event = event; record.game_object = object; record.flags = flags;
     record.requested_playing = requested_playing; record.returned_playing = result; Finish(record,outgoing);
   }
-  delivery.Publish(OnFootInputKind::Post,object,event,0,result,0);
+  const auto spatial = spatial_cache.Query(object);
+  delivery.Publish(OnFootInputKind::Post,object,event,0,result,0,0,
+                   spatial.valid ? spatial.distance : -1.0f,spatial.azimuth);
   SetLastError(outgoing); return result;
 }
 std::int32_t WINAPI ObserveRtpc(U32 parameter, float value, U64 object, std::int32_t duration,
@@ -194,8 +270,7 @@ std::int32_t WINAPI ObserveRtpc(U32 parameter, float value, U64 object, std::int
   Record record{};
   const bool captured = ObservedTraceParameterName(parameter) &&
                        Begin(record,Kind::Rtpc,incoming,reinterpret_cast<Address>(__builtin_return_address(0)));
-  const bool relevant = parameter == 1497268741 || parameter == 103566125 || parameter == 3377597109 ||
-                        parameter == 1459991788 || parameter == 3661999171 || parameter == 2410709172;
+  const bool relevant = ForwardedRtpc(parameter);
   const auto delivery = relevant ? BeginInput(OnFootInputKind::Parameter, object, parameter) : InputDelivery{};
   SetLastError(incoming);
   const auto result = original_rtpc.load(std::memory_order_acquire)(parameter,value,object,duration,curve,bypass);
@@ -210,9 +285,10 @@ std::int32_t WINAPI ObserveRtpc(U32 parameter, float value, U64 object, std::int
 }
 std::int32_t WINAPI ObserveSwitch(U32 group, U32 state, U64 object) noexcept {
   const DWORD incoming = GetLastError(); Record record{};
-  const bool relevant = group == 1497268741 || group == 103566125 || group == 1979902012;
-  const bool captured = relevant && Begin(record,Kind::Switch,incoming,
+  const bool recorded = group == 1497268741 || group == 103566125 || group == 1979902012;
+  const bool captured = recorded && Begin(record,Kind::Switch,incoming,
                                           reinterpret_cast<Address>(__builtin_return_address(0)));
+  const bool relevant = ForwardedSwitch(group);
   const auto delivery = relevant ? InputDelivery{numeric_consumer.load(std::memory_order_acquire)} : InputDelivery{};
   SetLastError(incoming); const auto result = original_switch.load(std::memory_order_acquire)(group,state,object);
   const DWORD outgoing = GetLastError();
@@ -236,9 +312,51 @@ std::int32_t WINAPI ObserveUnregister(U64 object) noexcept {
   const auto delivery = BeginInput(OnFootInputKind::Unregister, object);
   SetLastError(incoming); const auto result = original_unregister.load(std::memory_order_acquire)(object);
   const DWORD outgoing = GetLastError();
+  if (result == 1) spatial_cache.Remove(object);
   if (captured) { record.game_object = object; record.result = result; Finish(record,outgoing); }
   delivery.Publish(OnFootInputKind::Unregister,object,0,0,0,result);
   SetLastError(outgoing); return result;
+}
+std::int32_t WINAPI ObserveSetPosition(U64 object, const AkTransform* transform) noexcept {
+  const DWORD incoming = GetLastError();
+  SetLastError(incoming);
+  const auto result = original_set_position.load(std::memory_order_acquire)(object, transform);
+  const DWORD outgoing = GetLastError();
+  position_calls.fetch_add(1, std::memory_order_relaxed);
+  if (result == 1 && transform) {
+    AkTransform copy{};
+    if (ReadBytes(reinterpret_cast<Address>(transform), &copy, sizeof(copy)))
+      spatial_cache.UpdateSingle(object, copy);
+  }
+  SetLastError(outgoing);
+  return result;
+}
+std::int32_t WINAPI ObserveSetMultiPosition(U64 object, const AkTransform* transforms,
+                                            std::uint16_t count, std::int32_t type) noexcept {
+  const DWORD incoming = GetLastError();
+  SetLastError(incoming);
+  const auto result = original_set_multi_position.load(std::memory_order_acquire)(object, transforms, count, type);
+  const DWORD outgoing = GetLastError();
+  position_calls.fetch_add(1, std::memory_order_relaxed);
+  if (result == 1 && transforms && count > 0) {
+    const std::size_t n = count < SpatialCache::kMaxMultiScan ? static_cast<std::size_t>(count) : SpatialCache::kMaxMultiScan;
+    std::array<AkTransform, SpatialCache::kMaxMultiScan> copies{};
+    if (ReadBytes(reinterpret_cast<Address>(transforms), copies.data(), n * sizeof(AkTransform)))
+      spatial_cache.UpdateMultiple(object, copies.data(), static_cast<std::uint16_t>(n));
+  }
+  SetLastError(outgoing);
+  return result;
+}
+std::int32_t WINAPI ObserveSetState(U32 group, U32 state) noexcept {
+  const DWORD incoming = GetLastError();
+  const auto delivery = ForwardedState(group) ? InputDelivery{numeric_consumer.load(std::memory_order_acquire)} : InputDelivery{};
+  SetLastError(incoming);
+  const auto result = original_set_state.load(std::memory_order_acquire)(group, state);
+  const DWORD outgoing = GetLastError();
+  state_calls.fetch_add(1, std::memory_order_relaxed);
+  delivery.Publish(OnFootInputKind::State, 0, group, state, 0, result);
+  SetLastError(outgoing);
+  return result;
 }
 std::string Json(const Record& record) {
   std::ostringstream out; out.imbue(std::locale::classic());
@@ -334,6 +452,7 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"limit_reached\":" << (stats.limit_reached ? "true" : "false") << ",\"post_calls\":" << stats.post_calls
            << ",\"rtpc_calls\":" << stats.rtpc_calls << ",\"switch_calls\":" << stats.switch_calls
            << ",\"register_calls\":" << stats.register_calls << ",\"unregister_calls\":" << stats.unregister_calls
+           << ",\"position_calls\":" << stats.position_calls << ",\"state_calls\":" << stats.state_calls
            << ",\"written\":" << stats.written << ",\"queue_drops\":" << stats.queue_drops
            << ",\"admission_drops\":" << stats.admission_drops << ",\"storage_drops\":" << stats.storage_drops << '}';
     if (!logging_error.load()) WriteLine(footer.str(), true);
@@ -352,6 +471,12 @@ void DisableHook() noexcept {
     const auto status = MH_DisableHook(event_action_target);
     if (status == MH_OK || status == MH_ERROR_DISABLED)
       hook_mask.fetch_and(~kEventActionHook,std::memory_order_release);
+  }
+  for (std::size_t i = 0; i < extended_targets.size(); ++i) {
+    const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
+    if (!(hook_mask.load(std::memory_order_acquire) & bit)) continue;
+    const auto status = MH_DisableHook(extended_targets[i]);
+    if (status == MH_OK || status == MH_ERROR_DISABLED) hook_mask.fetch_and(~bit, std::memory_order_release);
   }
   ReleaseSRWLockExclusive(&hook_shutdown);
 }
@@ -394,16 +519,39 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
       error = ERROR_REVISION_MISMATCH;
     else { targets[i] = reinterpret_cast<void*>(target); profile_signatures[i] = fixture ? fixture->signatures[i] : kSignatures[i]; }
   }
+  const bool want_extended = !fixture || (fixture->extended_addresses[0] != 0 ||
+                                          fixture->extended_addresses[1] != 0 ||
+                                          fixture->extended_addresses[2] != 0);
+  extended_active = false;
+  extended_targets = {};
+  if (!error && want_extended) {
+    for (std::size_t i = 0; !error && i < extended_targets.size(); ++i) {
+      const Address target = fixture ? fixture->extended_addresses[i] : image + kExtendedRvas[i];
+      if ((!fixture && (kExtendedRvas[i] > size || observed.size() > size - kExtendedRvas[i])) ||
+          !target || !ReadBytes(target, observed.data(), observed.size()) ||
+          observed != (fixture ? fixture->extended_signatures[i] : kExtendedSignatures[i]))
+        error = ERROR_REVISION_MISMATCH;
+      else {
+        extended_targets[i] = reinterpret_cast<void*>(target);
+        extended_profile_signatures[i] = fixture ? fixture->extended_signatures[i] : kExtendedSignatures[i];
+      }
+    }
+    if (!error) extended_active = true;
+  }
   if (error) { installation_error.store(error); ReleaseSRWLockExclusive(&lifecycle); return error; }
   installation_error.store(ERROR_SUCCESS, std::memory_order_release);
   enabled.store(requested); started.store(true); stopped.store(false); controlled_fixture.store(fixture != nullptr);
   ship_weapon_begin.store(ship_begin, std::memory_order_relaxed);
   numeric_consumer.store(consumer,std::memory_order_release);
+  spatial_cache.Reset();
+  position_calls.store(0, std::memory_order_relaxed);
+  state_calls.store(0, std::memory_order_relaxed);
   image_base = image; image_size = size;
   file_limit = fixture ? fixture->max_file_bytes : kMaxBytes;
   observation_window.Initialize(fixture && fixture->observation_clock ? fixture->observation_clock : &MonotonicMs,
                                 fixture ? fixture->max_capture_ms : kMaxLiveObservationMs);
   std::size_t created = 0;
+  std::size_t extended_created = 0;
   std::wstring path;
   try {
     for (std::size_t i = 0; i < queue.size(); ++i) queue[i].sequence.store(i, std::memory_order_relaxed);
@@ -429,17 +577,36 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
       if (MH_CreateHook(targets[created],detours[created],&trampolines[created]) != MH_OK) error = ERROR_INVALID_FUNCTION;
       else ++created;
     }
+    const std::array<void*,3> extended_detours{{reinterpret_cast<void*>(&ObserveSetPosition),
+      reinterpret_cast<void*>(&ObserveSetMultiPosition),reinterpret_cast<void*>(&ObserveSetState)}};
+    std::array<void*,3> extended_trampolines{};
+    while (!error && extended_active && extended_created < extended_targets.size()) {
+      if (MH_CreateHook(extended_targets[extended_created],extended_detours[extended_created],&extended_trampolines[extended_created]) != MH_OK)
+        error = ERROR_INVALID_FUNCTION;
+      else ++extended_created;
+    }
     if (!error) {
       original_post.store(reinterpret_cast<PostFn>(trampolines[0]),std::memory_order_release);
       original_rtpc.store(reinterpret_cast<RtpcFn>(trampolines[1]),std::memory_order_release);
       original_switch.store(reinterpret_cast<SwitchFn>(trampolines[2]),std::memory_order_release);
       original_register.store(reinterpret_cast<ObjectFn>(trampolines[3]),std::memory_order_release);
       original_unregister.store(reinterpret_cast<ObjectFn>(trampolines[4]),std::memory_order_release);
+      if (extended_active) {
+        original_set_position.store(reinterpret_cast<SetPosFn>(extended_trampolines[0]),std::memory_order_release);
+        original_set_multi_position.store(reinterpret_cast<SetMultiPosFn>(extended_trampolines[1]),std::memory_order_release);
+        original_set_state.store(reinterpret_cast<SetStateFn>(extended_trampolines[2]),std::memory_order_release);
+      }
     }
     if (!error) {
       for (std::size_t i = 0; i < targets.size(); ++i) {
         if (MH_EnableHook(targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
         hook_mask.fetch_or(DWORD{1} << i,std::memory_order_release);
+      }
+    }
+    if (!error && extended_active) {
+      for (std::size_t i = 0; i < extended_targets.size(); ++i) {
+        if (MH_EnableHook(extended_targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
+        hook_mask.fetch_or(DWORD{1} << (kExtendedHookShift + i),std::memory_order_release);
       }
     }
     if (!error && ship_begin) EnableEventActionHook(image,size,fixture);
@@ -457,11 +624,14 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
     for (std::size_t i = 0; i < created; ++i) {
       if (!(exposed_hooks & (DWORD{1} << i))) MH_RemoveHook(targets[i]);
     }
+    for (std::size_t i = 0; i < extended_created; ++i) {
+      if (!(exposed_hooks & (DWORD{1} << (kExtendedHookShift + i)))) MH_RemoveHook(extended_targets[i]);
+    }
     DiscardUnstartedRecording(path);
     if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
     stopped.store(true, std::memory_order_release);
     // An early failure left no hooks to reuse. Allow the next request to start fresh.
-    if (!created) started.store(false, std::memory_order_release);
+    if (!created && !extended_created) started.store(false, std::memory_order_release);
   }
   ReleaseSRWLockExclusive(&lifecycle); return error;
 }
@@ -502,6 +672,12 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
     std::array<unsigned char,32> bytes{};
     if (!ReadBytes(reinterpret_cast<Address>(targets[i]),bytes.data(),bytes.size()) || bytes != profile_signatures[i]) error = ERROR_REVISION_MISMATCH;
   }
+  for (std::size_t i = 0; extended_active && i < extended_targets.size() && !error; ++i) {
+    if (hook_mask.load() & (DWORD{1} << (kExtendedHookShift + i))) continue;
+    std::array<unsigned char,32> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(extended_targets[i]),bytes.data(),bytes.size()) || bytes != extended_profile_signatures[i])
+      error = ERROR_REVISION_MISMATCH;
+  }
   if (error) { ReleaseSRWLockExclusive(&lifecycle); return error; }
   if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
   observation_window.Reset();
@@ -520,6 +696,13 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
     for (std::size_t i = 0; i < targets.size() && !error; ++i) if (!(hook_mask.load() & (DWORD{1} << i))) {
       if (MH_EnableHook(targets[i]) != MH_OK) error = ERROR_INVALID_FUNCTION;
       else hook_mask.fetch_or(DWORD{1} << i);
+    }
+    for (std::size_t i = 0; extended_active && i < extended_targets.size() && !error; ++i) {
+      const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
+      if (!(hook_mask.load() & bit)) {
+        if (MH_EnableHook(extended_targets[i]) != MH_OK) error = ERROR_INVALID_FUNCTION;
+        else hook_mask.fetch_or(bit);
+      }
     }
     if (!error) {
       enabled.store(true); stopped.store(false); gate.store(0,std::memory_order_release);
@@ -560,6 +743,7 @@ OnFootEventTraceStats GetOnFootEventTraceStats() noexcept {
   result.post_calls = post_calls.load(); result.written = written.load(); result.queue_drops = queue_drops.load();
   result.rtpc_calls = rtpc_calls.load(); result.switch_calls = switch_calls.load();
   result.register_calls = register_calls.load(); result.unregister_calls = unregister_calls.load();
+  result.position_calls = position_calls.load(); result.state_calls = state_calls.load();
   result.admission_drops = admission_drops.load(); result.storage_drops = storage_drops.load(); result.bytes_written = bytes_written.load(); return result;
 }
 }  // namespace edtrace

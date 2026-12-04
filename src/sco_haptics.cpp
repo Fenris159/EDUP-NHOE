@@ -1,127 +1,13 @@
 #include "edtrace/sco_haptics.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
 
 #include <array>
-#include <charconv>
+#include <cmath>
+#include <limits>
 
 namespace edtrace {
 namespace {
-constexpr std::uint64_t kMainShip = 0x01000000, kSupercruise = 0x10, kFsdJump = 0x40000000;
-constexpr std::uint64_t kOvercharge = 0x100000;
-
-// Status contains many unrelated fields, including nested objects. Read only
-// the top-level flags from a complete Status object.
-class JsonCursor {
- public:
-  explicit JsonCursor(std::string_view json) noexcept : rest_(json) {}
-  bool Done() noexcept { Space(); return rest_.empty(); }
-  bool Take(char value) noexcept {
-    Space();
-    return Raw(value);
-  }
-  std::optional<std::string_view> String() noexcept {
-    if (!Take('"')) return {};
-    const auto original = rest_;
-    while (!rest_.empty()) {
-      const char byte = rest_.front();
-      rest_.remove_prefix(1);
-      if (byte == '"') return original.substr(0, original.size() - rest_.size() - 1);
-      if (static_cast<unsigned char>(byte) < 0x20) return {};
-      if (byte != '\\') continue;
-      if (rest_.empty()) return {};
-      const char escape = rest_.front();
-      rest_.remove_prefix(1);
-      if (escape == 'u') {
-        for (int digit = 0; digit < 4; ++digit) {
-          if (rest_.empty() || std::string_view("0123456789abcdefABCDEF").find(rest_.front()) == std::string_view::npos)
-            return {};
-          rest_.remove_prefix(1);
-        }
-      } else if (std::string_view("\"\\/bfnrt").find(escape) == std::string_view::npos) return {};
-    }
-    return {};
-  }
-  bool Unsigned(std::uint64_t& value) noexcept {
-    Space();
-    if (!Digit()) return false;
-    const auto number = rest_;
-    if (Raw('0')) {
-      value = 0;
-      return !Digit();
-    }
-    Digits();
-    const auto end = number.data() + (number.size() - rest_.size());
-    return std::from_chars(number.data(), end, value).ec == std::errc{};
-  }
-  bool SkipValue(unsigned depth = 0) noexcept {
-    Space();
-    if (rest_.empty() || depth == 8) return false;
-    if (rest_.front() == '"') return String().has_value();
-    const bool object = Take('{');
-    if (object || Take('[')) {
-      const char close = object ? '}' : ']';
-      if (Take(close)) return true;
-      do {
-        if (object && (!String() || !Take(':'))) return false;
-        if (!SkipValue(depth + 1)) return false;
-        if (Take(close)) return true;
-      } while (Take(','));
-      return false;
-    }
-    for (const std::string_view literal : {"true", "false", "null"}) {
-      if (rest_.substr(0, literal.size()) != literal) continue;
-      rest_.remove_prefix(literal.size());
-      return true;
-    }
-    Raw('-');
-    if (Raw('0')) { if (Digit()) return false; }
-    else if (!Digits()) return false;
-    if (Raw('.') && !Digits()) return false;
-    if (Raw('e') || Raw('E')) {
-      if (!Raw('+')) Raw('-');
-      if (!Digits()) return false;
-    }
-    return true;
-  }
-
- private:
-  std::string_view rest_;
-  void Space() noexcept {
-    while (!rest_.empty() && std::string_view(" \t\r\n").find(rest_.front()) != std::string_view::npos)
-      rest_.remove_prefix(1);
-  }
-  bool Raw(char value) noexcept {
-    if (rest_.empty() || rest_.front() != value) return false;
-    rest_.remove_prefix(1);
-    return true;
-  }
-  bool Digit() const noexcept { return !rest_.empty() && rest_.front() >= '0' && rest_.front() <= '9'; }
-  bool Digits() noexcept {
-    const auto before = rest_.size();
-    while (Digit()) rest_.remove_prefix(1);
-    return rest_.size() != before;
-  }
-};
-
-// The recognized keys and event name contain ASCII letters and digits.
-// Their only alternative JSON spelling is a Unicode escape.
-bool TokenEquals(std::string_view token, std::string_view expected) noexcept {
-  for (const auto character : expected) {
-    if (token.empty()) return false;
-    if (token.front() != '\\') {
-      if (token.front() != character) return false;
-      token.remove_prefix(1);
-      continue;
-    }
-    if (token.size() < 6 || token[1] != 'u') return false;
-    unsigned code = 0;
-    const auto digits = token.data() + 2;
-    const auto parsed = std::from_chars(digits, digits + 4, code, 16);
-    if (parsed.ec != std::errc{} || parsed.ptr != digits + 4 || code != static_cast<unsigned char>(character))
-      return false;
-    token.remove_prefix(6);
-  }
-  return token.empty();
-}
+constexpr std::uint64_t kActiveWatchdogMs = 120000;
 
 struct Point { unsigned ms; float low, high; };
 // Uneven bursts on both motors settle as the ship stabilizes.
@@ -137,7 +23,7 @@ constexpr std::array<Point, 8> kDisengage{{
     {850,.43f,.19f}, {1400,.26f,.095f}, {1980,.10f,.027f}, {2500,0,0},
 }};
 
-template<std::size_t Size>
+template <std::size_t Size>
 HapticFrame Envelope(const std::array<Point, Size>& points, std::uint64_t elapsed) noexcept {
   if (elapsed >= points.back().ms) return {};
   for (std::size_t i = 1; i < Size; ++i) {
@@ -149,52 +35,171 @@ HapticFrame Envelope(const std::array<Point, Size>& points, std::uint64_t elapse
   }
   return {};
 }
+
+float ClampUnit(float value) noexcept {
+  return !std::isfinite(value) || value <= 0.0f ? 0.0f : value >= 1.0f ? 1.0f : value;
+}
+
+float TriangleWave(std::uint64_t elapsed_ms, std::uint64_t period_ms) noexcept {
+  if (!period_ms) return 0.5f;
+  const std::uint64_t phase = elapsed_ms % period_ms;
+  const std::uint64_t half = period_ms / 2;
+  if (!half) return 1.0f;
+  if (phase < half) return static_cast<float>(phase) / static_cast<float>(half);
+  return static_cast<float>(period_ms - phase) / static_cast<float>(period_ms - half);
+}
+
+bool ValidEmitter(std::uint64_t object) noexcept {
+  return object && object != std::numeric_limits<std::uint64_t>::max();
+}
+
+std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
+  const auto maximum = std::numeric_limits<std::uint64_t>::max();
+  return now > maximum - duration ? maximum : now + duration;
+}
 }  // namespace
 
-std::optional<ScoStatus> ParseScoStatus(std::string_view json) noexcept {
-  JsonCursor cursor(json);
-  if (!cursor.Take('{')) return {};
-  bool have_flags = false, have_flags2 = false, have_event = false;
-  std::uint64_t flags = 0, flags2 = 0;
-  do {
-    const auto key = cursor.String();
-    if (!key || !cursor.Take(':')) return {};
-    if (TokenEquals(*key, "Flags")) {
-      if (have_flags || !cursor.Unsigned(flags)) return {};
-      have_flags = true;
-    } else if (TokenEquals(*key, "Flags2")) {
-      if (have_flags2 || !cursor.Unsigned(flags2)) return {};
-      have_flags2 = true;
-    } else if (TokenEquals(*key, "event")) {
-      const auto event = cursor.String();
-      if (have_event || !event || !TokenEquals(*event, "Status")) return {};
-      have_event = true;
-    } else if (!cursor.SkipValue()) return {};
-  } while (cursor.Take(','));
-  if (!cursor.Take('}') || !cursor.Done() || !have_flags || !have_flags2 || !have_event) return {};
-  const bool eligible = (flags & (kMainShip | kSupercruise | kFsdJump)) == (kMainShip | kSupercruise);
-  return ScoStatus{eligible, (flags2 & kOvercharge) != 0};
+bool ScoHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcept {
+  switch (kind) {
+    case OnFootInputKind::Unregister:
+      return true;
+    case OnFootInputKind::Switch:
+      return id == odyssey::kSwScoBoost;
+    case OnFootInputKind::Parameter:
+      return id == odyssey::kRtpcScoInterference;
+    case OnFootInputKind::State:
+      return id == odyssey::kStPlayerVesselShutdown;
+    case OnFootInputKind::Post:
+      return id == odyssey::kEvHyperdriveJump || id == odyssey::kEvSupercruiseManualExit;
+    default:
+      return false;
+  }
 }
 
-void ScoHaptics::Observe(ScoStatus status, std::uint64_t now) noexcept {
-  if (!status.in_supercruise) { Reset(); return; }
-  if (previous_ && *previous_ != status.overcharged) {
-    pulse_ = status.overcharged ? Pulse::Engage : Pulse::Disengage;
-    start_ = now;
+void ScoHaptics::SetActive(bool active) noexcept {
+  if (!active) {
+    pulse_ = Pulse::None;
+    interference_ = 0.0f;
   }
-  previous_ = status.overcharged;
+  active_ = active;
 }
+
 void ScoHaptics::Reset() noexcept {
-  previous_.reset();
+  phase_ = Phase::Idle;
   pulse_ = Pulse::None;
+  sco_object_ = 0;
+  pulse_start_ = 0;
+  active_start_ = 0;
+  active_deadline_ = 0;
+  interference_ = 0.0f;
 }
-HapticFrame ScoHaptics::Sample(std::uint64_t now) const noexcept {
-  if (now < start_) return {};
-  switch (pulse_) {
-    case Pulse::Engage: return Envelope(kEngage, now - start_);
-    case Pulse::Disengage: return Envelope(kDisengage, now - start_);
-    case Pulse::None: return {};
+
+void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
+  if (input.kind == OnFootInputKind::State) {
+    if (input.result == 1 && input.id == odyssey::kStPlayerVesselShutdown &&
+        input.state == odyssey::kStShutDown) {
+      Reset();
+    }
+    return;
   }
-  return {};
+  if (input.kind == OnFootInputKind::Post) {
+    if (input.playing && (input.id == odyssey::kEvHyperdriveJump ||
+                          input.id == odyssey::kEvSupercruiseManualExit)) {
+      Reset();
+    }
+    return;
+  }
+  if (input.kind == OnFootInputKind::Unregister) {
+    if (input.result == 1 && sco_object_ && input.object == sco_object_) {
+      Reset();
+    }
+    return;
+  }
+  if (input.kind == OnFootInputKind::Parameter) {
+    if (input.result != 1 || input.id != odyssey::kRtpcScoInterference || !std::isfinite(input.value)) return;
+    // Supercruise_SCOInterference is updated globally via AudioSystem (object == UINT64_MAX).
+    if (!active_ || !permitted) {
+      interference_ = 0.0f;
+      return;
+    }
+    interference_ = input.value > 1.5f ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
+    if (phase_ == Phase::Active) active_deadline_ = Deadline(input.milliseconds, kActiveWatchdogMs);
+    return;
+  }
+  if (input.kind != OnFootInputKind::Switch || input.result != 1 ||
+      input.id != odyssey::kSwScoBoost || !ValidEmitter(input.object)) {
+    return;
+  }
+  const auto now = input.milliseconds;
+  if (input.state == odyssey::kSwScoWarmup || input.state == odyssey::kSwScoEngage ||
+      input.state == odyssey::kSwOn) {
+    sco_object_ = input.object;
+    if (phase_ != Phase::Active) {
+      phase_ = Phase::Active;
+      active_start_ = now;
+      active_deadline_ = Deadline(now, kActiveWatchdogMs);
+      if (active_ && permitted) {
+        pulse_ = Pulse::Engage;
+        pulse_start_ = now;
+      } else {
+        pulse_ = Pulse::None;
+      }
+    }
+    return;
+  }
+  if (input.state == odyssey::kSwScoDisengage) {
+    if (phase_ == Phase::Active && (!sco_object_ || sco_object_ == input.object)) {
+      phase_ = Phase::Disengaging;
+      interference_ = 0.0f;
+      if (active_ && permitted) {
+        pulse_ = Pulse::Disengage;
+        pulse_start_ = now;
+      } else {
+        pulse_ = Pulse::None;
+      }
+    }
+    return;
+  }
+  if (input.state == odyssey::kSwIdle || input.state == odyssey::kSwOff) {
+    if (phase_ == Phase::Active && (!sco_object_ || sco_object_ == input.object)) {
+      // Abrupt Active -> Idle (without Disengage) cancels immediately.
+      phase_ = Phase::Idle;
+      pulse_ = Pulse::None;
+      interference_ = 0.0f;
+    } else if (phase_ == Phase::Disengaging && (!sco_object_ || sco_object_ == input.object)) {
+      // Normal Disengage -> Idle completion lets the 2.5 s slowdown finish.
+      phase_ = Phase::Idle;
+      interference_ = 0.0f;
+    } else if (phase_ == Phase::Idle) {
+      sco_object_ = input.object;
+    }
+  }
 }
+
+HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
+  if (!active_) return {};
+  HapticFrame result{};
+  if (pulse_ != Pulse::None && now >= pulse_start_) {
+    const auto elapsed = now - pulse_start_;
+    result = pulse_ == Pulse::Engage ? Envelope(kEngage, elapsed) : Envelope(kDisengage, elapsed);
+    if (!HapticNonzero(result) && elapsed >= 2500) pulse_ = Pulse::None;
+  }
+  if (phase_ == Phase::Active) {
+    if (now >= active_deadline_) {
+      phase_ = Phase::Idle;
+      interference_ = 0.0f;
+    } else if (interference_ > 0.01f && now >= active_start_) {
+      const float buffet = 0.85f + 0.15f * TriangleWave(now - active_start_, 140);
+      const HapticFrame turbulence{
+          HapticUnit(0.36f * interference_ * buffet),
+          HapticUnit(0.30f * interference_ * buffet),
+          HapticUnit(0.16f * interference_ * buffet),
+          HapticUnit(0.16f * interference_ * buffet),
+      };
+      result = HapticMaximum(result, turbulence);
+    }
+  }
+  return result;
+}
+
 }  // namespace edtrace

@@ -101,11 +101,11 @@ The supplied ed-onfoot-haptics.ini starts with:
   Output=auto
 Use RECOMMENDED CONFIGURATION to select the Output value for your bottle.
 SCO feedback is enabled at 60%, including with a preserved older INI.
-It uses the game's local Status.json in the bottle or Windows Saved Games
-folder. Engagement shakes the main motors unevenly and settles over 2.5
-seconds. Disengagement gives a smooth 2.5-second slowdown in supercruise.
-To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI
-and restart.
+It hooks the game's native Wwise SCOBoost switch and Supercruise_SCOInterference
+parameter directly (no Status.json polling). Engagement shakes the main motors
+unevenly and settles over 2.5 seconds, with dynamic turbulence as interference
+rises. Disengagement gives a smooth 2.5-second slowdown in supercruise.
+To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI.
 
 SHIP WEAPONS
 The preview adds main-motor feedback for matched ship weapon cues. It uses
@@ -127,7 +127,8 @@ add this section and restart Elite:
 
 Set ShipCombat Enabled=0 to turn it off. For authored effects only, set
 Enabled=0 under [OnFoot], [SCO] and [ShipCombat].
-Quiet authored Motion samples can now reach the main motors below the old cutoff.
+Frontier's native <= 0.05 PC converter noise floor is preserved to keep distant
+unattached exterior traffic quiet while docked.
 Walking contacts stay disabled; running/sprinting remain enabled where mapped.
 
 DIAGNOSTICS

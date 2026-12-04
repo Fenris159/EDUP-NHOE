@@ -8,6 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ["src/onfoot_haptics.cpp", "include/edtrace/onfoot_haptics.hpp", "include/edtrace/onfoot_profiles.hpp",
+         "include/edtrace/odyssey_haptics_catalog.hpp", "include/edtrace/spatial_cache.hpp",
          "include/edtrace/haptic_frame.hpp", "verification/onfoot_haptics.cpp", "verification/onfoot_haptics_verify.py"]
 
 
@@ -48,6 +49,12 @@ def main():
             "ignore_watchdog": ("hold.object && now >= hold.deadline", "false"),
             "ignore_unregistration": ("if (input.result == 1 && actor) { ClearOwner(input.object); *actor = {}; }", "if (input.result == 1 && actor) { *actor = {}; }"),
             "duplicate_landing": ("if (Cue(now, group))", "if ((Cue(now, group), true))"),
+            "locomotion_walk_enabled": ("if (actor->locomotion_known && actor->locomotion <= kMaxWalkingLocomotion) return;", "/* copied fault: allow walk locomotion */"),
+            "turbolift_ignores_location": ("location_state_ == odyssey::kStHangar);", "true);"),
+            "ebreach_ignores_proximity": ("effective_dist > 5.0f", "effective_dist > 500.0f"),
+            "spatial_ignores_missing_distance": (": (local_self ? 0.0f : -1.0f);", ": (local_self ? 0.0f : 0.0f);"),
+            "spatial_ignores_explicit_unattached": ("const bool explicitly_non_player = actor && actor->attached_known && !actor->attached;", "const bool explicitly_non_player = false;"),
+            "spatial_ignores_docked_ship": ("const bool docked_in_ship = PlayerDockedInShip();", "const bool docked_in_ship = false;"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name
@@ -58,6 +65,7 @@ def main():
     assert hashes == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in FILES}
     report = {"passed": True, "scope": "Pure policy only: no game, operating-system controller API or hardware output.",
               "source_sha256": hashes, "baseline": baseline, "mutations": results}
+    (ROOT / "build").mkdir(parents=True, exist_ok=True)
     (ROOT / "build/onfoot-haptics-verification.json").write_text(json.dumps(report, indent=2) + "\n")
     print(baseline["stdout"].strip())
 

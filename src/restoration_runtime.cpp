@@ -4,7 +4,6 @@
 #include "edtrace/session_retention.hpp"
 #include "edtrace/profile.hpp"
 #include "edtrace/xinput_output.hpp"
-#include "edtrace/sco_feedback.hpp"
 #ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/mac_output.hpp"
 #include "edtrace/output_slot_router.hpp"
@@ -130,6 +129,7 @@ void SaveStatus() noexcept {
   try {
     const auto s = RestorationGetStatus();
     const auto supplemental = GetOnFootRuntimeStats();
+    const auto trace_stats = GetOnFootEventTraceStats();
     const std::string text = std::string("{\"schema\":8,\"host\":\"dinput8\",\"output\":\"") +
 #ifdef ED_CROSSOVER_COMPAT
       (MacOutputGetStats().active ? "macos-corehaptics" : MacOutputGetStats().blocks_fallback ? "macos-handoff" :
@@ -200,6 +200,8 @@ void SaveStatus() noexcept {
       ",\"onfoot_trace_time_limit_reached\":" + std::to_string(s.onfoot_trace_time_limit_reached) +
       ",\"onfoot_trace_switch\":" + std::to_string(s.onfoot_trace_switch) + ",\"onfoot_trace_register\":" + std::to_string(s.onfoot_trace_register) +
       ",\"onfoot_trace_unregister\":" + std::to_string(s.onfoot_trace_unregister) +
+      ",\"onfoot_trace_positions\":" + std::to_string(trace_stats.position_calls) +
+      ",\"onfoot_trace_states\":" + std::to_string(trace_stats.state_calls) +
       ",\"onfoot_configured\":" + std::to_string(s.onfoot_configured) + ",\"onfoot_active\":" + std::to_string(s.onfoot_active) +
       ",\"onfoot_faulted\":" + std::to_string(s.onfoot_faulted) + ",\"onfoot_queued\":" + std::to_string(s.onfoot_queued) +
       ",\"onfoot_processed\":" + std::to_string(s.onfoot_processed) + ",\"onfoot_dropped\":" + std::to_string(s.onfoot_dropped) +
@@ -209,7 +211,9 @@ void SaveStatus() noexcept {
       + ",\"ship_combat_configured\":" + std::to_string(supplemental.ship_configured) +
       ",\"ship_combat_active\":" + std::to_string(supplemental.ship_active) +
       ",\"ship_motion_posts\":" + std::to_string(supplemental.ship_motion_posts) +
-      ",\"ship_motion_rejected\":" + std::to_string(supplemental.ship_motion_rejected)
+      ",\"ship_motion_rejected\":" + std::to_string(supplemental.ship_motion_rejected) +
+      ",\"sco_configured\":" + std::to_string(supplemental.sco_configured) +
+      ",\"sco_active\":" + std::to_string(supplemental.sco_active)
 #ifdef ED_VR_HAPTICS_MIRROR
       + ",\"vr_listening\":" + std::to_string(VrOutputGetStats().listening)
       + ",\"vr_error\":" + std::to_string(VrOutputGetStats().error)
@@ -312,13 +316,12 @@ DWORD WINAPI Run(void*) noexcept {
 #endif
     const bool feedback_requested = GetPrivateProfileIntW(L"OnFoot",L"Enabled",0,onfoot_config.c_str()) == 1;
     const bool ship_requested = GetPrivateProfileIntW(L"ShipCombat",L"Enabled",0,onfoot_config.c_str()) == 1;
-    const bool supplemental_requested = feedback_requested || ship_requested;
-    ScoFeedback sco;
-    if (GetPrivateProfileIntW(L"SCO", L"Enabled", 1, onfoot_config.c_str()) == 1)
-      sco.Start(FeedbackStrength(onfoot_config, L"SCO"));
+    const bool sco_requested = GetPrivateProfileIntW(L"SCO",L"Enabled",1,onfoot_config.c_str()) == 1;
+    const bool supplemental_requested = feedback_requested || ship_requested || sco_requested;
     capture_claim = ClaimCaptureRequest(onfoot_marker.c_str());
     bool feedback_allowed = feedback_requested;
     bool ship_allowed = ship_requested;
+    bool sco_allowed = sco_requested;
     // Diagnostic source/audio reads are opt-in, separate from authored motor
     // routing. Each native writer also enforces its own monotonic deadline.
     if (capture_claim)
@@ -326,7 +329,8 @@ DWORD WINAPI Run(void*) noexcept {
     if (supplemental_requested)
       StartOnFootFeedback(FeedbackStrength(onfoot_config,L"OnFoot"),ship_requested,
                           FeedbackStrength(onfoot_config,L"ShipCombat"),feedback_requested,
-                          &PostAuthoredShipMotion,&CancelAuthoredShipMotion);
+                          &PostAuthoredShipMotion,&CancelAuthoredShipMotion,
+                          sco_requested,FeedbackStrength(onfoot_config,L"SCO"));
     const auto consumer = supplemental_requested ? &QueueOnFootInput : nullptr;
     const auto ship_begin = ship_requested ? &BeginShipWeaponInput : nullptr;
     const DWORD source_result = consumer ? StartOnFootEventSources(image,size,true,consumer,ship_begin) :
@@ -398,7 +402,8 @@ DWORD WINAPI Run(void*) noexcept {
 #endif
       const bool feedback_ready = gain.enabled && output_connected && haptic_focused && output_bound;
       const auto now = GetTickCount64();
-      TickOnFootFeedback(feedback_allowed && feedback_ready, now, sco.Tick(feedback_ready, now), ship_allowed && feedback_ready);
+      TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
+                         sco_allowed && feedback_ready);
       ServiceAuthoredShipMotion();
       if (++control_ticks >= 25) {
         control_ticks = 0;
@@ -409,6 +414,10 @@ DWORD WINAPI Run(void*) noexcept {
         if (ship_requested) {
           ship_allowed = GetPrivateProfileIntW(L"ShipCombat",L"Enabled",0,onfoot_config.c_str()) == 1;
           SetShipWeaponFeedbackStrength(FeedbackStrength(onfoot_config,L"ShipCombat"));
+        }
+        if (sco_requested) {
+          sco_allowed = GetPrivateProfileIntW(L"SCO",L"Enabled",1,onfoot_config.c_str()) == 1;
+          SetScoFeedbackStrength(FeedbackStrength(onfoot_config,L"SCO"));
         }
         const auto capture = GetOnFootEventTraceStats();
         const auto trigger_capture = GetAuthoredTriggerTraceStats();

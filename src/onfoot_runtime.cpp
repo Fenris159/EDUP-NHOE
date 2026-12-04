@@ -7,16 +7,22 @@
 namespace edtrace {
 namespace {
 constexpr std::size_t kCapacity = 2048;
-struct Slot { std::atomic<std::size_t> sequence{0}; OnFootInput input{}; std::uint64_t activity = 0; };
+struct Slot {
+  std::atomic<std::size_t> sequence{0};
+  OnFootInput input{};
+  std::uint64_t activity = 0;
+  std::uint64_t sco_activity = 0;
+};
 std::array<Slot,kCapacity> queue{};
 std::atomic<std::size_t> write_position{0};
 std::size_t read_position = 0;
 std::atomic<bool> configured{false}, accepting{false}, active{false}, faulted{false};
 std::atomic<bool> onfoot_configured{false};
 std::atomic<bool> ship_configured{false}, ship_active{false};
+std::atomic<bool> sco_configured{false}, sco_active{false};
 // One worker advances this epoch; callbacks tag admission before reserving a
 // slot. A producer delayed across a focus/enable transition cannot revive cues.
-std::atomic<std::uint64_t> activity{0}, ship_activity{0};
+std::atomic<std::uint64_t> activity{0}, ship_activity{0}, sco_activity{0};
 // A stripe keeps the in-flight count in the low word and advances a
 // generation on overlap. Calls from colliding emitters fail quiet too.
 constexpr std::uint64_t kNextGeneration = 1ULL << 32;
@@ -34,7 +40,8 @@ std::atomic<std::uint64_t> duplicate_cues{0}, expired_holds{0}, actor_overflows{
 std::atomic<std::uint64_t> ship_motion_posts{0}, ship_motion_rejected{0};
 OnFootHaptics engine;
 ShipWeaponHaptics ship_engine;
-float strength = 0, ship_strength = 0;
+ScoHaptics sco_engine;
+float strength = 0, ship_strength = 0, sco_strength = 0;
 ShipMotionPost post_ship_motion = nullptr;
 ShipMotionCancel cancel_ship_motion = nullptr;
 
@@ -74,24 +81,27 @@ std::uint64_t SetActivity(std::atomic<std::uint64_t>& state, bool ready) noexcep
   if (static_cast<bool>(value & 1) != ready) state.store(++value,std::memory_order_release);
   return value;
 }
-bool Pop(OnFootInput& input, std::uint64_t& admitted) noexcept {
+bool Pop(OnFootInput& input, std::uint64_t& admitted, std::uint64_t& sco_admitted) noexcept {
   auto& slot = queue[read_position % kCapacity];
   if (slot.sequence.load(std::memory_order_acquire) != read_position + 1) return false;
-  input = slot.input; admitted = slot.activity;
+  input = slot.input; admitted = slot.activity; sco_admitted = slot.sco_activity;
   slot.sequence.store(read_position + kCapacity,std::memory_order_release); ++read_position;
   return true;
 }
 }
 void StartOnFootFeedback(float value, bool ship_enabled, float ship_value, bool onfoot_enabled,
-                         ShipMotionPost post_motion, ShipMotionCancel cancel_motion) noexcept {
+                         ShipMotionPost post_motion, ShipMotionCancel cancel_motion,
+                         bool sco_enabled, float sco_value) noexcept {
   if (configured.load(std::memory_order_acquire)) return;
   strength = HapticUnit(value);
   ship_strength = HapticUnit(ship_value);
+  sco_strength = HapticUnit(sco_value);
   post_ship_motion = post_motion;
   cancel_ship_motion = cancel_motion;
   ship_engine.SetMotionCancel(cancel_motion);
   onfoot_configured.store(onfoot_enabled,std::memory_order_relaxed);
   ship_configured.store(ship_enabled,std::memory_order_relaxed);
+  sco_configured.store(sco_enabled,std::memory_order_relaxed);
   for (std::size_t i = 0; i < queue.size(); ++i) queue[i].sequence.store(i,std::memory_order_relaxed);
   configured.store(true,std::memory_order_release); accepting.store(true,std::memory_order_release);
 }
@@ -117,8 +127,11 @@ static void Enqueue(const OnFootInput& input) noexcept {
     if (faulted.load(std::memory_order_acquire)) dropped.fetch_add(1,std::memory_order_relaxed);
     return;
   }
-  if (!input.ship.tracked && !onfoot_configured.load(std::memory_order_relaxed)) return;
+  const bool sco_relevant = sco_configured.load(std::memory_order_relaxed) &&
+                            ScoHaptics::Observes(input.kind, input.id);
+  if (!input.ship.tracked && !sco_relevant && !onfoot_configured.load(std::memory_order_relaxed)) return;
   const auto admitted = activity.load(std::memory_order_acquire);
+  const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
   for (unsigned attempt = 0; attempt < 16; ++attempt) {
     auto& slot = queue[position % kCapacity];
@@ -135,6 +148,7 @@ static void Enqueue(const OnFootInput& input) noexcept {
           stripe.queued.fetch_add(1,std::memory_order_release);
         }
         slot.activity = admitted;
+        slot.sco_activity = sco_admitted;
         slot.sequence.store(position+1,std::memory_order_release);
         queued.fetch_add(1,std::memory_order_relaxed); return;
       }
@@ -168,7 +182,15 @@ void SetShipWeaponFeedbackStrength(float value) noexcept {
   }
   ship_strength = next;
 }
-void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready) noexcept {
+void SetScoFeedbackStrength(float value) noexcept {
+  const auto next = HapticUnit(value);
+  if ((sco_strength > 0) != (next > 0)) {
+    sco_activity.fetch_add(2,std::memory_order_acq_rel);
+    if (!next) sco_engine.SetActive(false);
+  }
+  sco_strength = next;
+}
+void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready) noexcept {
   if (!configured.load(std::memory_order_acquire)) {
     XInputOutputSetOnFootFrame(travel,HapticNonzero(travel));
     return;
@@ -176,16 +198,23 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   if (dropped.load(std::memory_order_acquire)) faulted.store(true,std::memory_order_release);
   const bool available = accepting.load(std::memory_order_acquire) && !faulted.load(std::memory_order_acquire);
   const bool track_onfoot = onfoot_configured.load(std::memory_order_relaxed);
+  const bool track_sco = sco_configured.load(std::memory_order_relaxed);
   ready = ready && available && track_onfoot;
   ship_ready = ship_ready && available && ship_configured.load(std::memory_order_relaxed) && ship_strength > 0;
+  sco_ready = sco_ready && available && track_sco && sco_strength > 0;
   const auto current_activity = SetActivity(activity,ready);
   const auto current_ship_activity = SetActivity(ship_activity,ship_ready);
+  const auto current_sco_activity = SetActivity(sco_activity,sco_ready);
   engine.SetActive(ready);
   ship_engine.SetActive(ship_ready);
-  OnFootInput input{}; std::uint64_t admitted = 0;
-  for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) && Pop(input,admitted); ++consumed) {
+  sco_engine.SetActive(sco_ready);
+  OnFootInput input{}; std::uint64_t admitted = 0, sco_admitted = 0;
+  for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) &&
+       Pop(input,admitted,sco_admitted); ++consumed) {
     if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent)
       engine.Accept(input,ready && admitted == current_activity);
+    if (track_sco && ScoHaptics::Observes(input.kind,input.id))
+      sco_engine.Accept(input,sco_ready && sco_admitted == current_sco_activity);
     if (input.ship.tracked) {
       ship_engine.Accept(input,ship_ready && input.ship.activity == current_ship_activity,input.ship.overlapping);
       ShipCalls(input.object).queued.fetch_sub(1,std::memory_order_release);
@@ -194,49 +223,57 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   }
   if (dropped.load(std::memory_order_acquire)) {
     faulted.store(true,std::memory_order_release); accepting.store(false,std::memory_order_release);
-    ready = ship_ready = false;
+    ready = ship_ready = sco_ready = false;
   }
   const auto policy = engine.Stats();
   accepted.store(policy.accepted); rejected.store(policy.rejected); duplicate_cues.store(policy.duplicate_cues);
   expired_holds.store(policy.expired_holds); actor_overflows.store(policy.actor_overflows);
   if (policy.actor_overflows || ship_engine.Overflowed()) {
-    faulted.store(true); accepting.store(false); ready = ship_ready = false;
+    faulted.store(true); accepting.store(false); ready = ship_ready = sco_ready = false;
   }
   if (!ready) { SetActivity(activity,false); engine.SetActive(false); }
   if (!ship_ready) { SetActivity(ship_activity,false); ship_engine.SetActive(false); }
+  if (!sco_ready) { SetActivity(sco_activity,false); sco_engine.SetActive(false); }
   if (ship_ready && post_ship_motion) {
     const auto dispatch = ship_engine.DispatchMotion(now,&PostShipMotion,&ShipCallPending);
     if (dispatch.posted) ship_motion_posts.fetch_add(dispatch.posted,std::memory_order_relaxed);
     if (dispatch.rejected) ship_motion_rejected.fetch_add(dispatch.rejected,std::memory_order_relaxed);
   }
   if (faulted.load(std::memory_order_acquire) || dropped.load(std::memory_order_acquire)) {
-    ready = ship_ready = false;
-    SetActivity(activity,false); SetActivity(ship_activity,false);
-    engine.SetActive(false); ship_engine.SetActive(false);
+    ready = ship_ready = sco_ready = false;
+    SetActivity(activity,false); SetActivity(ship_activity,false); SetActivity(sco_activity,false);
+    engine.SetActive(false); ship_engine.SetActive(false); sco_engine.SetActive(false);
   }
   // A ship voice with unresolved calls can have a release in flight. Other
   // emitters remain audible after the completed results have been drained.
   const auto ship_frame = ship_ready ?
       HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength) : HapticFrame{};
-  const auto frame = HapticMaximum(HapticScale(engine.Sample(now),strength),ship_frame);
+  const auto sco_frame = sco_ready ?
+      HapticScale(sco_engine.Sample(now),sco_strength) : HapticFrame{};
+  const auto frame = HapticMaximum(HapticMaximum(HapticScale(engine.Sample(now),strength),ship_frame),sco_frame);
   if (HapticNonzero(frame)) output_frames.fetch_add(1,std::memory_order_relaxed);
-  XInputOutputSetOnFootFrame(HapticMaximum(frame, travel), ready || ship_ready || HapticNonzero(travel));
+  XInputOutputSetOnFootFrame(HapticMaximum(frame, travel), ready || ship_ready || sco_ready || HapticNonzero(travel));
   active.store(ready,std::memory_order_release);
   ship_active.store(ship_ready,std::memory_order_release);
+  sco_active.store(sco_ready,std::memory_order_release);
 }
 bool StopOnFootFeedback() noexcept {
   accepting.store(false,std::memory_order_release); active.store(false,std::memory_order_release);
   ship_active.store(false,std::memory_order_release);
+  sco_active.store(false,std::memory_order_release);
   SetActivity(activity,false);
   SetActivity(ship_activity,false);
+  SetActivity(sco_activity,false);
   // Called on the policy worker after sources are detached. Storage remains
   // resident so an already-entered callback can safely observe accepting=false.
-  engine.SetActive(false); ship_engine.SetActive(false); XInputOutputSetOnFootFrame({},false);
+  engine.SetActive(false); ship_engine.SetActive(false); sco_engine.SetActive(false); sco_engine.Reset();
+  XInputOutputSetOnFootFrame({},false);
   return !cancel_ship_motion || cancel_ship_motion(0);
 }
 OnFootRuntimeStats GetOnFootRuntimeStats() noexcept {
   return {onfoot_configured.load(),active.load(),faulted.load(),queued.load(),processed.load(),dropped.load(),
           accepted.load(),rejected.load(),duplicate_cues.load(),expired_holds.load(),actor_overflows.load(),output_frames.load(),
-          ship_configured.load(),ship_active.load(),ship_motion_posts.load(),ship_motion_rejected.load()};
+          ship_configured.load(),ship_active.load(),ship_motion_posts.load(),ship_motion_rejected.load(),
+          sco_configured.load(),sco_active.load()};
 }
 }  // namespace edtrace

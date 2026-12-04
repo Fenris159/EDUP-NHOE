@@ -13,19 +13,21 @@ struct OnFootEventTraceStats {
   bool controlled_fixture = false, capture_open = false, limit_reached = false, time_limit_reached = false;
   std::uint64_t post_calls = 0, written = 0;
   std::uint64_t rtpc_calls = 0, switch_calls = 0, register_calls = 0, unregister_calls = 0;
+  std::uint64_t position_calls = 0, state_calls = 0;
   std::uint64_t queue_drops = 0, admission_drops = 0, storage_drops = 0;
   std::uint64_t bytes_written = 0;
 };
 
 // Optional recording only. The host supplies explicit sidecar-marker opt-in
 // and verification of the complete game hash. This module checks the exact
-// queue helper, two selector APIs and object lifecycle entry signatures.
-// No callback data, names, other text or audio is read. Static native-route
-// annotations and selected strength RTPC names describe requests only.
-// These diagnostic fields never trigger effects or infer local ownership. Selector/lifecycle
-// records are API requests: result == 1 is AK_Success, not applied-state proof.
-// Call Start/Stop outside DllMain and audio callbacks. A stopped recording may
-// be manually re-armed without ending the gameplay session.
+// queue helper, selector APIs, object lifecycle, spatial position and global
+// state entry signatures. No callback data, names, other text or audio is read.
+// Static native-route annotations and selected strength RTPC names describe
+// requests only. These diagnostic fields never trigger effects or infer local
+// ownership. Selector/lifecycle records are API requests: result == 1 is
+// AK_Success, not applied-state proof. Call Start/Stop outside DllMain and
+// audio callbacks. A stopped recording may be manually re-armed without ending
+// the gameplay session.
 DWORD StartOnFootEventTrace(std::uintptr_t image, std::size_t image_size,
                            bool verified, bool enabled, const wchar_t* log_directory) noexcept;
 bool StopOnFootEventTrace() noexcept;
@@ -54,6 +56,10 @@ struct OnFootEventTraceFixtureTarget {
   std::array<std::array<unsigned char, 32>, 5> signatures{};
   std::uintptr_t event_action = 0;
   std::array<unsigned char, 32> event_action_signature{};
+  // Optional extended hooks: SetPositionInternal, SetMultiplePositions, SetState.
+  // When all three addresses are zero in a fixture, only the base hooks install.
+  std::array<std::uintptr_t, 3> extended_addresses{};
+  std::array<std::array<unsigned char, 32>, 3> extended_signatures{};
   std::uint64_t max_file_bytes = 32ULL * 1024 * 1024;
   std::uint64_t max_capture_ms = kMaxLiveObservationMs;
   ObservationClock observation_clock = nullptr;

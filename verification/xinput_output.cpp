@@ -258,25 +258,23 @@ int wmain(int argc, wchar_t** argv) {
   read(&snapshot); Check(snapshot.set_calls == calls + (verified ? 2 : 3), "authored stop releases ownership");
   if (verified) {
     {
-      // A positive main-motor pair recorded after gain restoration reached
-      // the original converter as two zero WORDs. Exercise the real router.
+      // Frontier's native PC converter emits zero at or below 0.05.
+      // Preserve that native noise floor so faint distant NPC bleed stays quiet.
       const edtrace::MotorSenderScope observed(0.00253476342f, 0.0494424514f);
       SetLastError(0x25253535);
-      Check(wwise(1, &zero) == 0 && GetLastError() == 0x88776655, "recovered quiet frame preserves native result and LastError");
+      Check(wwise(1, &zero) == 0 && GetLastError() == 0x88776655, "sub-cutoff native zero preserves result and LastError");
       read(&snapshot);
-      Check(snapshot.index == 0 && snapshot.left == 294 && snapshot.right == 10935 &&
-            snapshot.incoming_error == 0x25253535 && zero.wLeftMotorSpeed == 0 && zero.wRightMotorSpeed == 0,
-            "captured quiet frame reaches both motors without modifying the original request");
-      const auto quiet_writes = snapshot.set_calls;
-      Check(engine(0, &zero) == 0, "engine zero during a quiet authored pulse accepted"); read(&snapshot);
-      Check(snapshot.set_calls == quiet_writes, "recovered quiet frame owns the same short lease");
+      Check(snapshot.index == 0 && snapshot.left == 0 && snapshot.right == 0 &&
+            snapshot.incoming_error == 0x25253535 && snapshot.pointer == reinterpret_cast<ULONG_PTR>(&zero),
+            "sub-cutoff amplitudes respect Frontier's native <= 0.05 noise floor without amplification");
       Check(retry(1, &zero) == 0, "native termination retry still sends zero"); read(&snapshot);
       Check(snapshot.left == 0 && snapshot.right == 0, "quiet-frame scope does not alter a termination retry");
     }
     {
       const edtrace::MotorSenderScope boundary(0.04999999701976776f, 0.04999999701976776f);
       Check(wwise(1, &zero) == 0, "last float below the converter cutoff accepted"); read(&snapshot);
-      Check(snapshot.left == 5816 && snapshot.right == 11059, "quiet extension joins the native cutoff without a motor-word step");
+      Check(snapshot.left == 0 && snapshot.right == 0 && snapshot.pointer == reinterpret_cast<ULONG_PTR>(&zero),
+            "last float below 0.05 remains silent per Frontier's native noise floor");
     }
     {
       const edtrace::MotorSenderScope boundary(0.05000000074505806f, 0.05000000074505806f);
@@ -300,7 +298,7 @@ int wmain(int argc, wchar_t** argv) {
       const edtrace::MotorSenderScope unowned(.025f, .025f);
       Check(wwise(4, &zero) == 0, "unowned slot forwards the original request"); read(&snapshot);
       Check(snapshot.index == 4 && snapshot.left == 0 && snapshot.right == 0 && snapshot.pointer == reinterpret_cast<ULONG_PTR>(&zero),
-            "quiet extension applies only to the owned route");
+            "unowned slot remains untouched");
     }
     Check(wwise(1, &pulse) == 0, "authored frame before supplemental test");
     edtrace::XInputOutputSetOnFootFrame({.5f,.25f,.25f,.5f},true); read(&snapshot);
@@ -362,8 +360,18 @@ int wmain(int argc, wchar_t** argv) {
     edtrace::TickOnFootFeedback(false,860); read(&snapshot);
     Check(snapshot.left == 8000 && snapshot.right == 40000,"ending the SCO pulse restores the current authored frame");
     Check(wwise(1,&zero) == 0,"authored stop after travel pulse");
-    edtrace::StartOnFootFeedback(.5f,true,.5f);
-    edtrace::TickOnFootFeedback(true,900);
+    edtrace::StartOnFootFeedback(.5f,true,.5f,true,nullptr,nullptr,true,.5f);
+    // Verify native Wwise SCO works directly with OnFoot and ShipCombat disabled!
+    edtrace::TickOnFootFeedback(false,890,{},false,true);
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Switch,7700,890,1615599055u,2077084437u,0,1,0});
+    edtrace::TickOnFootFeedback(false,920,{},false,true); read(&snapshot);
+    Check(snapshot.left > 30000 && snapshot.right > 23000,
+          "native Wwise SCOBoost=Warmup reaches output at configured strength with OnFoot and ShipCombat off");
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,7700,925,1436387846u,0,1,0,0});
+    edtrace::TickOnFootFeedback(false,925,{},false,true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "native hyperdrive_jump cancels active SCO transition immediately");
+    edtrace::TickOnFootFeedback(true,930);
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Register,1100,1000,0,0,0,1,0});
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1100,1000,1497268741,0,0,1,1});
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1100,1000,103566125,0,0,1,1});
@@ -497,9 +505,9 @@ int wmain(int argc, wchar_t** argv) {
     edtrace::TickOnFootFeedback(true,3510);
     for (unsigned i = 0; i < 4096; ++i)
       edtrace::QueueOnFootInput({Kind::Post,9000,3511,1697380579,0,1,0,0});
-    edtrace::TickOnFootFeedback(true,3511,{},true); read(&snapshot);
+    edtrace::TickOnFootFeedback(true,3511,{},true,true); read(&snapshot);
     const auto feedback = edtrace::GetOnFootRuntimeStats();
-    Check(feedback.faulted && !feedback.active && !feedback.ship_active && feedback.dropped == 2048 && snapshot.left == 0 && snapshot.right == 0,
+    Check(feedback.faulted && !feedback.active && !feedback.ship_active && !feedback.sco_active && feedback.dropped == 2048 && snapshot.left == 0 && snapshot.right == 0,
           "input queue loss disables new effects and sends zero");
     edtrace::StopOnFootFeedback();
   }
@@ -538,13 +546,19 @@ int wmain(int argc, wchar_t** argv) {
     reset();
     {
       const edtrace::MotorSenderScope quiet(.025f, .025f);
-      Check(wwise(1, &zero) == 0, "quiet frame accepted by native Mac relay");
+      Check(wwise(1, &zero) == 0, "sub-cutoff native zero accepted by native Mac relay");
       const auto native_quiet = exchange(); read(&snapshot);
-      Check(native_quiet.active && std::fabs(native_quiet.frame.low - 0.04437324f) < .00002f &&
-            std::fabs(native_quiet.frame.high - 0.08436713f) < .00002f && snapshot.set_calls == 0,
-            "native Mac relay receives the recovered main channels without duplicating XInput");
+      Check(!edtrace::HapticNonzero(native_quiet.frame) && snapshot.set_calls == 0,
+            "native Mac relay respects Frontier's <= 0.05 noise floor without duplicating XInput");
     }
-    Check(wwise(1, &zero) == 0 && !edtrace::HapticNonzero(exchange().frame), "native Mac relay clears the recovered pulse on an explicit stop");
+    {
+      XINPUT_VIBRATION native_words{5816, 11059};
+      Check(wwise(1, &native_words) == 0, "above-cutoff native frame reaches native Mac relay");
+      const auto native_loud = exchange(); read(&snapshot);
+      Check(native_loud.active && native_loud.frame.low > 0.08f && native_loud.frame.high > 0.16f && snapshot.set_calls == 0,
+            "native Mac relay receives above-cutoff authored motion without duplicating XInput");
+    }
+    Check(wwise(1, &zero) == 0 && !edtrace::HapticNonzero(exchange().frame), "native Mac relay clears on an explicit stop");
     reset();edtrace::XInputOutputSetOnFootFrame({.2f,.3f,.4f,.5f},true);const auto native=exchange();read(&snapshot);
     Check(native.active&&std::fabs(native.frame.low-.2f)<.00002f&&std::fabs(native.frame.high-.3f)<.00002f&&native.frame.left==.4f&&native.frame.right==.5f,
           "production mixer delivers body and trigger amplitudes to native relay");

@@ -1,9 +1,11 @@
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/capture_request.hpp"
 #include "edtrace/onfoot_runtime.hpp"
+#include "edtrace/spatial_cache.hpp"
 #include "result_file.hpp"
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -23,9 +25,16 @@ using Address = std::uintptr_t;
 using Callback = void (WINAPI*)(std::int32_t,void*);
 using Post = U32 (WINAPI*)(U32,U64,U32,Callback,void*,const void*,U32);
 using Rtpc = std::int32_t (WINAPI*)(U32,float,U64,std::int32_t,std::int32_t,bool);
+using Switch = std::int32_t (WINAPI*)(U32,U32,U64);
 using EventAction = std::int32_t (WINAPI*)(U32,U32,U64,std::int32_t,U32,U32);
+using SetPos = std::int32_t (WINAPI*)(U64,const edtrace::AkTransform*);
+using SetMultiPos = std::int32_t (WINAPI*)(U64,const edtrace::AkTransform*,std::uint16_t,std::int32_t);
+using SetState = std::int32_t (WINAPI*)(U32,U32);
 std::atomic<U64> clock_ms{1000};
-unsigned consumed = 0, consumed_parameters = 0;
+unsigned consumed = 0, consumed_parameters = 0, consumed_states = 0, consumed_switches = 0;
+float last_post_distance = -99.0f, last_post_azimuth = -99.0f;
+U32 last_state_group = 0, last_state_value = 0;
+U32 last_switch_group = 0, last_switch_value = 0;
 unsigned ship_admissions = 0, shipped_results = 0;
 bool attach_forwarded_after_admission = false;
 bool change_focus_during_post = false;
@@ -111,10 +120,34 @@ extern "C" __attribute__((noinline)) std::int32_t WINAPI OwnedEventAction(
   SetLastError(0x4545);
   return transition < 0 ? 2 : 1;
 }
+extern "C" __attribute__((noinline)) std::int32_t WINAPI OwnedSetPos(U64 object, const edtrace::AkTransform* transform) {
+  volatile U64 keep = object ^ reinterpret_cast<Address>(transform);
+  (void)keep;
+  SetLastError(0x5656);
+  return transform ? 1 : 2;
+}
+extern "C" __attribute__((noinline)) std::int32_t WINAPI OwnedSetMultiPos(
+    U64 object, const edtrace::AkTransform* transforms, std::uint16_t count, std::int32_t type) {
+  volatile U64 keep = object ^ static_cast<U64>(count) ^ static_cast<U64>(type);
+  (void)keep;
+  SetLastError(0x6767);
+  return transforms && count ? 1 : 2;
+}
+extern "C" __attribute__((noinline)) std::int32_t WINAPI OwnedSetState(U32 group, U32 state) {
+  volatile U32 keep = group ^ state;
+  (void)keep;
+  SetLastError(0x7878);
+  return group ? 1 : 2;
+}
 Post volatile call_post = &OwnedPost;
 Rtpc volatile call_rtpc = &OwnedRtpc;
+Switch volatile call_switch = &OwnedSwitch;
 EventAction volatile call_event_action = &OwnedEventAction;
+SetPos volatile call_set_pos = &OwnedSetPos;
+SetMultiPos volatile call_set_multi_pos = &OwnedSetMultiPos;
+SetState volatile call_set_state = &OwnedSetState;
 std::int32_t (WINAPI* volatile call_register)(U64) = &OwnedRegister;
+std::int32_t (WINAPI* volatile call_unregister)(U64) = &OwnedUnregister;
 U32 observed_ship_motion = 0;
 U64 observed_ship_object = 0;
 bool replace_during_motion = false;
@@ -163,6 +196,20 @@ edtrace::ShipWeaponAdmission AdmitShip(edtrace::OnFootInputKind kind, U64 object
 void Consume(const edtrace::OnFootInput& input) noexcept {
   ++consumed;
   if (input.kind == edtrace::OnFootInputKind::Parameter) ++consumed_parameters;
+  if (input.kind == edtrace::OnFootInputKind::Post) {
+    last_post_distance = input.distance;
+    last_post_azimuth = input.azimuth;
+  }
+  if (input.kind == edtrace::OnFootInputKind::State) {
+    ++consumed_states;
+    last_state_group = input.id;
+    last_state_value = input.state;
+  }
+  if (input.kind == edtrace::OnFootInputKind::Switch) {
+    ++consumed_switches;
+    last_switch_group = input.id;
+    last_switch_value = input.state;
+  }
   if (input.result == 1 && input.ship.tracked && input.kind == edtrace::OnFootInputKind::Parameter)
     ++shipped_results;
   auto timed = input;
@@ -229,6 +276,9 @@ int wmain(int argc,wchar_t** argv) {
     for (std::size_t i = 0; i < target.addresses.size(); ++i) std::memcpy(target.signatures[i].data(),reinterpret_cast<const void*>(target.addresses[i]),32);
     target.event_action = Bits(&OwnedEventAction);
     std::memcpy(target.event_action_signature.data(),reinterpret_cast<const void*>(target.event_action),32);
+    target.extended_addresses = {{Bits(&OwnedSetPos),Bits(&OwnedSetMultiPos),Bits(&OwnedSetState)}};
+    for (std::size_t i = 0; i < target.extended_addresses.size(); ++i)
+      std::memcpy(target.extended_signatures[i].data(),reinterpret_cast<const void*>(target.extended_addresses[i]),32);
     target.observation_clock = &Clock; target.max_capture_ms = 600001;
     Check(edtrace::StartOnFootEventTraceControlledFixture(target,argv[1]) == ERROR_INVALID_PARAMETER,"longer-than-ten-minute recording accepted");
     target.max_capture_ms = 600000;
@@ -239,7 +289,7 @@ int wmain(int argc,wchar_t** argv) {
     Check(edtrace::StartOnFootEventSourcesControlledFixture(target,&Consume,&AdmitShip) == ERROR_SUCCESS,
           "the initial file error blocked a fresh start");
     Check(edtrace::StartOnFootEventRecording(missing_directory.c_str()) != ERROR_SUCCESS &&
-          edtrace::GetOnFootEventTraceStats().hook_mask == 63,"failed recorder setup disabled numeric hooks");
+          edtrace::GetOnFootEventTraceStats().hook_mask == 511,"failed recorder setup disabled numeric hooks");
     Parameter(1326349511u,75.5f,std::numeric_limits<U64>::max());
     Check(!edtrace::GetOnFootEventTraceStats().capture_open && consumed_parameters == 0,"new RTPC enabled recording or an effect input");
     Check(edtrace::StartOnFootEventRecording(argv[1]) == ERROR_SUCCESS,"manual recording failed");
@@ -261,7 +311,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto stats = edtrace::GetOnFootEventTraceStats();
     Check(stats.written == 11 && stats.post_calls == 6 && stats.rtpc_calls == 5 && !stats.queue_drops && !stats.storage_drops && !stats.logging_error,
           "recording changed call counts or lost records");
-    Check(stats.hook_mask == 63 && !stats.capture_open,"recording deadline changed live hooks or restarted itself");
+    Check(stats.hook_mask == 511 && !stats.capture_open,"recording deadline changed live hooks or restarted itself");
     const auto text = ReadRecording(argv[1]);
     Check(text.find("\"max_capture_ms\":600000") != std::string::npos && text.find("\"native_motion_route_schema\":1") != std::string::npos,"recording metadata missing");
     for (const char* name : {"shield_strength_self","hull_strength_self","collision_velocity","friction_velocity"})
@@ -274,6 +324,41 @@ int wmain(int argc,wchar_t** argv) {
     const auto rejected = EventLine(text,1851848329u);
     Check(rejected.find("\"returned_playing_id\":0") != std::string::npos && rejected.find("\"source_execution_observed\":false") != std::string::npos &&
           rejected.find("\"local_player\":\"unknown\"") != std::string::npos,"failed post acquired execution or ownership proof");
+
+    // Verify extended hooks: SetPositionInternal, SetMultiplePositions, SetState, SCOBoost & dock_status switches!
+    {
+      const edtrace::AkTransform listener{{0,0,1},{0,1,0},{10,0,0}};
+      Check(call_set_pos(1,&listener) == 1 && GetLastError() == 0x5656,"SetPositionInternal preserves result/LastError");
+      const edtrace::AkTransform emitter{{0,0,1},{0,1,0},{14,0,3}};  // dx=4, dz=3 => d=5, azimuth=+0.8
+      Check(call_set_pos(777,&emitter) == 1,"emitter position cached");
+      PostEvent(388898315u,777);
+      Check(std::fabs(last_post_distance - 5.0f) < 1e-4f && std::fabs(last_post_azimuth - 0.8f) < 1e-4f,
+            "PostEvent carries lock-free 3D SpatialCache distance and azimuth");
+      const edtrace::AkTransform multi[2] = {{{0,0,1},{0,1,0},{50,0,0}}, {{0,0,1},{0,1,0},{12,0,0}}};
+      Check(call_set_multi_pos(778,multi,2,1) == 1 && GetLastError() == 0x6767,"SetMultiplePositions preserves result/LastError");
+      PostEvent(388898315u,778);
+      Check(std::fabs(last_post_distance - 2.0f) < 1e-4f,"SetMultiplePositions selects nearest emitter to listener 1");
+      Check(call_unregister(777) == 1,"Unregister clears spatial cache entry");
+      PostEvent(388898315u,777);
+      Check(last_post_distance < 0.0f,"unregistered emitter has no stale spatial distance");
+      for (int i = 0; i < 500; ++i) Check(call_set_pos(779,&emitter) == 1,"high-rate position update succeeds");
+      Check(edtrace::GetOnFootRuntimeStats().dropped == 0,"high-rate SetPosition calls never overflow the discrete queue");
+      Check(call_set_state(3238956108u,1527466781u) == 1 && GetLastError() == 0x7878,"SetState preserves result/LastError");
+      Check(consumed_states == 1 && last_state_group == 3238956108u && last_state_value == 1527466781u,
+            "forwarded player_location state reaches consumer");
+      Check(call_set_state(999999999u,1u) == 1 && consumed_states == 1,"unmapped global state stays filtered");
+      Check(call_switch(1615599055u,2077084437u,778) == 1 && consumed_switches == 1 &&
+            last_switch_group == 1615599055u && last_switch_value == 2077084437u,
+            "SCOBoost switch reaches consumer");
+      Check(call_switch(1685058861u,2742168187u,778) == 1 && consumed_switches == 2 &&
+            last_switch_group == 1685058861u && last_switch_value == 2742168187u,
+            "dock_status switch reaches consumer");
+      const auto before_params = consumed_parameters;
+      Parameter(1582950663u,0.65f,std::numeric_limits<U64>::max());
+      Check(consumed_parameters == before_params + 1,"global Supercruise_SCOInterference RTPC reaches consumer");
+      const auto ext_stats = edtrace::GetOnFootEventTraceStats();
+      Check(ext_stats.position_calls == 503 && ext_stats.state_calls == 2,"extended hook counters track calls accurately");
+    }
 
     for (int i = 0; i < 2200; ++i) PostEvent(123456789u);
     Check(edtrace::GetOnFootRuntimeStats().dropped == 0,"unmapped audio cannot exhaust the ship-only queue");
