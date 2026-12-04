@@ -373,7 +373,12 @@ DWORD WINAPI Run(void*) noexcept {
       XINPUT_CAPABILITIES capability{};
       const auto gain = NaturalRestorationGetStatus();
       if (gain.error) throw gain.error;
-      const bool connected = capabilities(0, 0, &capability) == ERROR_SUCCESS;
+      bool connected = capabilities(0, 0, &capability) == ERROR_SUCCESS;
+      if (!connected && GameInputCompatGetStats().ready) {
+        for (DWORD slot = 1; slot < 4; ++slot) {
+          if (capabilities(slot, 0, &capability) == ERROR_SUCCESS) { connected = true; break; }
+        }
+      }
       DWORD foreground_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
       const bool focused = foreground_pid == GetCurrentProcessId();
       bool output_connected = connected;

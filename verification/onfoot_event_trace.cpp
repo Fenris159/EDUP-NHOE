@@ -290,14 +290,16 @@ int wmain(int argc,wchar_t** argv) {
           "the initial file error blocked a fresh start");
     Check(edtrace::StartOnFootEventRecording(missing_directory.c_str()) != ERROR_SUCCESS &&
           edtrace::GetOnFootEventTraceStats().hook_mask == 511,"failed recorder setup disabled numeric hooks");
+    Parameter(2581359525u,88.0f,std::numeric_limits<U64>::max());
+    Check(!edtrace::GetOnFootEventTraceStats().capture_open && consumed_parameters == 0,"unforwarded diagnostic RTPC enabled recording or an effect input");
     Parameter(1326349511u,75.5f,std::numeric_limits<U64>::max());
-    Check(!edtrace::GetOnFootEventTraceStats().capture_open && consumed_parameters == 0,"new RTPC enabled recording or an effect input");
+    Check(!edtrace::GetOnFootEventTraceStats().capture_open && consumed_parameters == 1,"shield_strength_self opened recording or missed live consumer");
     Check(edtrace::StartOnFootEventRecording(argv[1]) == ERROR_SUCCESS,"manual recording failed");
     Parameter(1326349511u,75.5f,std::numeric_limits<U64>::max()); Parameter(2581359525u,88.0f);
     Parameter(1951144523u,12.25f); Parameter(4274346379u,.5f); Parameter(123456789u,.5f);
     Parameter(1497268741u,1.0f);
     Check(attach_forwarded_after_admission && shipped_results == 1,"ship admission spans the original parameter call");
-    Check(consumed_parameters == 1,"native strength parameters leaked into the on-foot effect consumer");
+    Check(consumed_parameters == 3,"unforwarded diagnostic strength/velocity parameters leaked into the on-foot effect consumer");
     for (const U32 event : {685855539u,1357267772u,285258775u,123456789u,1851848329u}) PostEvent(event);
     clock_ms.store(600999); PostEvent(2879602485u);
     Check(!edtrace::GetOnFootEventTraceStats().time_limit_reached,"recording stopped before its deadline");
@@ -305,8 +307,8 @@ int wmain(int argc,wchar_t** argv) {
     const ULONGLONG deadline = GetTickCount64()+5000;
     while (edtrace::GetOnFootEventTraceStats().capture_open && GetTickCount64() < deadline) Sleep(1);
     Check(edtrace::GetOnFootEventTraceStats().time_limit_reached && !edtrace::GetOnFootEventTraceStats().capture_open,"idle recording did not stop at ten minutes");
-    PostEvent(111); Parameter(1326349511u,50.0f);
-    Check(consumed == 8 && consumed_parameters == 1,"deadline changed the live consumer or its parameter filter");
+    PostEvent(111); Parameter(2581359525u,50.0f); Parameter(1326349511u,50.0f);
+    Check(consumed == 11 && consumed_parameters == 4,"deadline changed the live consumer or its parameter filter");
     Check(edtrace::StopOnFootEventTrace(),"recording drain failed");
     const auto stats = edtrace::GetOnFootEventTraceStats();
     Check(stats.written == 11 && stats.post_calls == 6 && stats.rtpc_calls == 5 && !stats.queue_drops && !stats.storage_drops && !stats.logging_error,

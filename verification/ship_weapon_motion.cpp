@@ -416,5 +416,113 @@ int main() {
     relink.Accept({OnFootInputKind::Post, 200, t + 200, 3552696114u, 0, 54}, true, false);
     Check(relink.Sample(t + 212).low > 0.20f, "Small Seismic Charge Launcher delivers MiningCharge kick");
   }
+
+  // --- Native Motion195 weapon ship-size scaling (CAkMotionGenerator::Execute buffer scaling) ---
+  {
+    constexpr std::uint32_t kShipSizeRtpc = 2581544578u;
+    constexpr std::uint64_t kGlobal = ~std::uint64_t{0};
+    constexpr std::uint32_t kSmallCannonSound = 665334483u;
+    constexpr std::uint32_t kMediumCannonSound = 145170506u;
+    constexpr std::uint32_t kLargeCannonSound = 961804955u;
+    constexpr std::uint32_t kHugeCannonSound = 79406934u;
+    constexpr std::uint32_t kSmallRailSound = 188469293u;
+    constexpr std::uint32_t kMediumRailSound = 533395630u;
+    constexpr std::uint32_t kShipMetalImpactSound = 192245096u;
+    constexpr std::uint32_t kSrvPlasmaSound = 128642631u;
+
+    edtrace::ResetNativeWeaponMotionHullState();
+
+    // All 6 native ship weapon Motion195 SoundIDs resolve to their expected default sizes;
+    // non-weapon and SRV Motion195 SoundIDs are never matched.
+    edtrace::ShipWeaponSize s = edtrace::ShipWeaponSize::Medium;
+    Check(edtrace::NativeWeaponMotionDefaultSize(kSmallCannonSound, s) && s == edtrace::ShipWeaponSize::Small &&
+          edtrace::NativeWeaponMotionDefaultSize(kSmallRailSound, s) && s == edtrace::ShipWeaponSize::Small &&
+          edtrace::NativeWeaponMotionDefaultSize(kMediumCannonSound, s) && s == edtrace::ShipWeaponSize::Medium &&
+          edtrace::NativeWeaponMotionDefaultSize(kMediumRailSound, s) && s == edtrace::ShipWeaponSize::Medium &&
+          edtrace::NativeWeaponMotionDefaultSize(kLargeCannonSound, s) && s == edtrace::ShipWeaponSize::Large &&
+          edtrace::NativeWeaponMotionDefaultSize(kHugeCannonSound, s) && s == edtrace::ShipWeaponSize::Huge,
+          "all 6 native Motion195 ship weapon SoundIDs map to expected default hardpoint sizes");
+    Check(!edtrace::NativeWeaponMotionDefaultSize(kShipMetalImpactSound, s) &&
+          !edtrace::NativeWeaponMotionDefaultSize(kSrvPlasmaSound, s) &&
+          !edtrace::NativeWeaponMotionDefaultSize(786626383u, s),
+          "non-weapon and SRV Motion195 SoundIDs are excluded from ship weapon hull scaling");
+
+    ShipWeaponHaptics nat;
+    nat.SetNativeMotionScaling(true);
+    nat.SetActive(true);
+    nat.Accept({OnFootInputKind::Register, 300, 1, 0, 0, 0, 1}, true, false);
+    nat.Accept({OnFootInputKind::Parameter, 300, 2, player_attachment, 0, 0, 1, 1}, true, false);
+    nat.Accept({OnFootInputKind::Register, 301, 3, 0, 0, 0, 1}, true, false);
+    nat.Accept({OnFootInputKind::Parameter, 301, 4, player_attachment, 0, 0, 1, 1}, true, false);
+    nat.Accept({OnFootInputKind::Register, 302, 5, 0, 0, 0, 1}, true, false);
+    nat.Accept({OnFootInputKind::Parameter, 302, 6, player_attachment, 0, 0, 1, 1}, true, false);
+
+    // Unobserved ship size (0.0) leaves native buffers untouched
+    std::array<float, 16> buf{};
+    buf[0] = 0.8f; buf[1] = 0.6f; buf[8] = 0.7f; buf[9] = 0.5f;  // 2 channels, max_frames=8, valid_frames=2
+    Check(!edtrace::ScaleNativeWeaponMotionBuffer(buf.data(), 2, 8, 2, kSmallCannonSound, 300) &&
+          buf[0] == 0.8f && buf[8] == 0.7f,
+          "unobserved ship size leaves native Motion195 weapon buffer unchanged");
+
+    // Large Corvette (ship_size = 96): Small Cannon/Railgun damp strongly; Huge Cannon stays commanding
+    nat.Accept({OnFootInputKind::Parameter, kGlobal, 10, kShipSizeRtpc, 0, 0, 1, 96.0f}, true, false);
+    const auto g_small = edtrace::NativeWeaponMotionGain(kSmallCannonSound, 300);
+    const auto g_huge = edtrace::NativeWeaponMotionGain(kHugeCannonSound, 300);
+    const auto expected_small = edtrace::ShipWeaponHullScale(edtrace::ShipWeaponSize::Small, 96.0f);
+    Check(g_small.low == expected_small.low && g_small.high == expected_small.high &&
+          g_small.low < 0.35f && g_small.high < 0.45f && g_huge.low > 0.90f,
+          "native Small Cannon/Railgun scale down on Corvette identically to ShipWeaponHullScale while Huge stays commanding");
+
+    // Planar buffer scaling applies low gain to ch0, high gain to ch1, and leaves non-weapon sounds untouched
+    std::array<float, 16> small_buf{};
+    small_buf[0] = 0.8f; small_buf[1] = 0.4f; small_buf[8] = 0.8f; small_buf[9] = 0.4f;
+    Check(edtrace::ScaleNativeWeaponMotionBuffer(small_buf.data(), 2, 8, 2, kSmallCannonSound, 300),
+          "Small Cannon planar buffer is scaled on Corvette");
+    Check(small_buf[0] < 0.30f && small_buf[8] > small_buf[0] && small_buf[8] < 0.40f,
+          "ch0 uses low hull gain and ch1 uses high hull gain");
+    std::array<float, 16> impact_buf = small_buf;
+    Check(!edtrace::ScaleNativeWeaponMotionBuffer(impact_buf.data(), 2, 8, 2, kShipMetalImpactSound, 300) &&
+          impact_buf == small_buf,
+          "non-weapon ShipMetal_s_Impact buffer is never altered");
+
+    // Per-hardpoint override on shared Medium Cannon sound 145170506:
+    // Emitter 300 fires Guardian Gauss Small (3107939776 lod0) -> Small class!
+    // Emitter 301 fires Guardian Shard Fighter (3510454154 lod0) -> Fighter class!
+    // Emitter 302 fires Medium Cannon (2249258127 lod1) -> Medium class!
+    nat.Accept({OnFootInputKind::Post, 300, 100, 3107939776u, 0, 1}, true, false);
+    nat.Accept({OnFootInputKind::Post, 301, 100, 3510454154u, 0, 2}, true, false);
+    nat.Accept({OnFootInputKind::Post, 302, 100, 2249258127u, 0, 3}, true, false);
+    const auto g_gauss_s = edtrace::NativeWeaponMotionGain(kMediumCannonSound, 300);
+    const auto g_shard_f = edtrace::NativeWeaponMotionGain(kMediumCannonSound, 301);
+    const auto g_med_c = edtrace::NativeWeaponMotionGain(kMediumCannonSound, 302);
+    Check(g_shard_f.low < g_gauss_s.low && g_gauss_s.low < g_med_c.low * 0.65f,
+          "Guardian Gauss Small and Shard Fighter override shared Medium Cannon SoundID with their true hardpoint sizes");
+
+    // Compact hull (14.0) boosts Medium Cannon and clamps scaled samples safely to [-1, 1]
+    nat.Accept({OnFootInputKind::Parameter, kGlobal, 200, kShipSizeRtpc, 0, 0, 1, 14.0f}, true, false);
+    std::array<float, 16> boost_buf{};
+    boost_buf[0] = 0.95f; boost_buf[8] = -0.95f;
+    Check(edtrace::ScaleNativeWeaponMotionBuffer(boost_buf.data(), 2, 8, 1, kMediumCannonSound, 302) &&
+          boost_buf[0] == 1.0f && boost_buf[8] == -1.0f,
+          "compact hull boosts Medium Cannon and clamps output cleanly to [-1, 1]");
+
+    // Unregistering emitter 300 clears its Small override back to default Medium
+    nat.Accept({OnFootInputKind::Parameter, kGlobal, 300, kShipSizeRtpc, 0, 0, 1, 96.0f}, true, false);
+    nat.Accept({OnFootInputKind::Unregister, 300, 310, 0, 0, 0, 1}, true, false);
+    const auto g_after_unreg = edtrace::NativeWeaponMotionGain(kMediumCannonSound, 300);
+    Check(g_after_unreg.low == g_med_c.low,
+          "unregistering emitter clears its per-hardpoint size override");
+
+    // Deactivating or resetting ship size cleanly restores 1.0x passthrough
+    nat.SetActive(false);
+    const auto g_inactive = edtrace::NativeWeaponMotionGain(kSmallCannonSound, 302);
+    Check(g_inactive.low == 1.0f && g_inactive.high == 1.0f,
+          "deactivating ShipWeaponHaptics suspends native Motion195 scaling");
+    nat.SetActive(true);
+    nat.ResetShipSize();
+    const auto g_reset = edtrace::NativeWeaponMotionGain(kSmallCannonSound, 302);
+    Check(g_reset.low == 1.0f && g_reset.high == 1.0f,
+          "ResetShipSize clears native Motion195 scaling state");
+  }
   return 0;
 }

@@ -19,6 +19,12 @@ DWORD GameInputCompatHidStart(DWORD vendor, DWORD product) noexcept;
 // Requests asynchronous rediscovery. Never reads controller input state.
 void GameInputCompatHidPoll() noexcept;
 bool GameInputCompatHidReady() noexcept;
+// True when sysfs confirms a unique physical xpadneo Elite Series 2 with zero
+// competing physical rumble-capable gamepads (cached lock-free from worker).
+bool GameInputCompatHidExclusivePhysicalElite() noexcept;
+// Synchronous read-only sysfs probe usable before the HID worker starts when
+// disambiguating multiple Steam virtual aliases.
+bool GameInputCompatHidProbeExclusiveElite() noexcept;
 // True means accepted by the native worker, not physical motor delivery.
 // Latest frames coalesce; stats.writes counts completed 9-byte kernel writes.
 bool GameInputCompatHidSubmit(float low, float high, float left_trigger, float right_trigger) noexcept;

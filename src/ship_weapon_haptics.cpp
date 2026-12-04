@@ -1,6 +1,7 @@
 #include "edtrace/ship_weapon_haptics.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 
@@ -109,20 +110,85 @@ std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
   const auto maximum = std::numeric_limits<std::uint64_t>::max();
   return now > maximum - duration ? maximum : now + duration;
 }
-struct HullScale {
-  float low = 1.0f;
-  float high = 1.0f;
-};
 float ClampScale(float value, float lo, float hi) noexcept {
   return !std::isfinite(value) ? 1.0f : value < lo ? lo : value > hi ? hi : value;
 }
+float ClampSignedUnit(float value) noexcept {
+  return !std::isfinite(value) ? 0.0f : value < -1.0f ? -1.0f : value > 1.0f ? 1.0f : value;
+}
+
+// Lock-free state shared with the Wwise audio thread's CAkMotionGenerator::Execute
+// hook so Frontier's 6 native Motion195 ship weapon presets scale by
+// spaceship_size_self identically to synthesized ShipWeaponHaptics profiles.
+// Packed per-hardpoint overrides let Guardian Gauss Small & Guardian Shard
+// Fighter (which reuse Medium Cannon 145170506) scale by their true class.
+struct NativeWeaponSlot {
+  std::atomic<std::uint64_t> object{0};
+  std::atomic<std::uint32_t> size{0};  // 0 = unset, otherwise 1 + static_cast<uint32_t>(ShipWeaponSize)
+};
+std::atomic<bool> g_native_scale_active{false};
+std::atomic<float> g_native_ship_size{0.0f};
+std::array<NativeWeaponSlot, 32> g_native_emitter_sizes{};
+std::atomic<std::uint32_t> g_native_next_slot{0};
+
+void ClearAllNativeEmitterSizes() noexcept {
+  for (auto& slot : g_native_emitter_sizes) {
+    slot.size.store(0, std::memory_order_release);
+    slot.object.store(0, std::memory_order_release);
+  }
+  g_native_next_slot.store(0, std::memory_order_relaxed);
+}
+void RecordNativeEmitterSize(std::uint64_t object, ShipWeaponSize size) noexcept {
+  if (!object || object == std::numeric_limits<std::uint64_t>::max()) return;
+  const auto encoded = static_cast<std::uint32_t>(size) + 1u;
+  for (auto& slot : g_native_emitter_sizes) {
+    if (slot.object.load(std::memory_order_acquire) == object) {
+      slot.size.store(encoded, std::memory_order_release);
+      return;
+    }
+  }
+  for (auto& slot : g_native_emitter_sizes) {
+    if (slot.object.load(std::memory_order_acquire) == 0) {
+      slot.object.store(object, std::memory_order_release);
+      slot.size.store(encoded, std::memory_order_release);
+      return;
+    }
+  }
+  const auto idx = g_native_next_slot.fetch_add(1, std::memory_order_relaxed) % g_native_emitter_sizes.size();
+  g_native_emitter_sizes[idx].size.store(0, std::memory_order_release);
+  g_native_emitter_sizes[idx].object.store(object, std::memory_order_release);
+  g_native_emitter_sizes[idx].size.store(encoded, std::memory_order_release);
+}
+void EraseNativeEmitterSize(std::uint64_t object) noexcept {
+  if (!object) return;
+  for (auto& slot : g_native_emitter_sizes) {
+    if (slot.object.load(std::memory_order_acquire) == object) {
+      slot.size.store(0, std::memory_order_release);
+      slot.object.store(0, std::memory_order_release);
+    }
+  }
+}
+bool LookupNativeEmitterSize(std::uint64_t object, ShipWeaponSize& size) noexcept {
+  if (!object) return false;
+  for (const auto& slot : g_native_emitter_sizes) {
+    if (slot.object.load(std::memory_order_acquire) != object) continue;
+    const auto encoded = slot.size.load(std::memory_order_acquire);
+    if (slot.object.load(std::memory_order_acquire) != object) continue;
+    if (encoded >= 1u && encoded <= static_cast<std::uint32_t>(ShipWeaponSize::Huge) + 1u) {
+      size = static_cast<ShipWeaponSize>(encoded - 1u);
+      return true;
+    }
+  }
+  return false;
+}
+
 // Native Wwise RTPC spaceship_size_self (2581544578) reports player ship bounding
 // radius (~8..10 SLF, ~12..26 Small, ~30..52 Medium, ~55..110 Large). When unknown
 // (<= 0.5), returns {1, 1} so baseline behavior stays unchanged. When known, small
 // weapons and hull-mounted utilities on large hulls feel lighter and more insulated
 // (low hull shake damps faster than high mechanical texture), while oversized
 // weapons on compact hulls kick harder for a physical sense of scale.
-HullScale ShipHullScale(const ShipWeaponProfile& profile, float ship_size) noexcept {
+ShipHullGain ShipHullScale(const ShipWeaponProfile& profile, float ship_size) noexcept {
   if (!std::isfinite(ship_size) || ship_size <= 0.5f) return {1.0f, 1.0f};
   const float hull = ClampScale(ship_size, 8.0f, 110.0f);
   switch (profile.family) {
@@ -155,16 +221,8 @@ HullScale ShipHullScale(const ShipWeaponProfile& profile, float ship_size) noexc
       const float s = ClampScale(std::pow(r, 0.18f), 0.82f, 1.08f);
       return {s, s};
     }
-    default: {
-      static constexpr float kNominalShipSize[] = {10.0f, 18.0f, 42.0f, 64.0f, 88.0f};
-      const float r = kNominalShipSize[static_cast<std::size_t>(profile.size)] / hull;
-      if (r < 1.0f) {
-        return {ClampScale(std::pow(r, 0.72f), 0.22f, 1.0f),
-                ClampScale(std::pow(r, 0.54f), 0.30f, 1.0f)};
-      }
-      return {ClampScale(std::pow(r, 0.30f), 1.0f, 1.25f),
-              ClampScale(std::pow(r, 0.22f), 1.0f, 1.18f)};
-    }
+    default:
+      return ShipWeaponHullScale(profile.size, ship_size);
   }
 }
 HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float low_gain, float high_gain) noexcept {
@@ -174,6 +232,76 @@ HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float low_
           HapticUnit((from.right + balance * (to.right - from.right)) * high_gain)};
 }
 }  // namespace
+
+ShipHullGain ShipWeaponHullScale(ShipWeaponSize size, float ship_size) noexcept {
+  if (!std::isfinite(ship_size) || ship_size <= 0.5f) return {1.0f, 1.0f};
+  const float hull = ClampScale(ship_size, 8.0f, 110.0f);
+  static constexpr float kNominalShipSize[] = {10.0f, 18.0f, 42.0f, 64.0f, 88.0f};
+  const float r = kNominalShipSize[static_cast<std::size_t>(size)] / hull;
+  if (r < 1.0f) {
+    return {ClampScale(std::pow(r, 0.72f), 0.22f, 1.0f),
+            ClampScale(std::pow(r, 0.54f), 0.30f, 1.0f)};
+  }
+  return {ClampScale(std::pow(r, 0.30f), 1.0f, 1.25f),
+          ClampScale(std::pow(r, 0.22f), 1.0f, 1.18f)};
+}
+
+bool NativeWeaponMotionDefaultSize(std::uint32_t sound_id, ShipWeaponSize& size) noexcept {
+  switch (sound_id) {
+    case 665334483u:  // Small Cannon
+    case 188469293u:  // Small Railgun
+      size = ShipWeaponSize::Small;
+      return true;
+    case 145170506u:  // Medium Cannon, Guardian Gauss S/M, Guardian Shard M/SLF
+    case 533395630u:  // Medium Railgun & Imperial Hammer
+      size = ShipWeaponSize::Medium;
+      return true;
+    case 961804955u:  // Large Cannon & Guardian Shard Large
+      size = ShipWeaponSize::Large;
+      return true;
+    case 79406934u:   // Huge Cannon
+      size = ShipWeaponSize::Huge;
+      return true;
+    default:
+      return false;
+  }
+}
+
+ShipHullGain NativeWeaponMotionGain(std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
+  if (!g_native_scale_active.load(std::memory_order_acquire)) return {1.0f, 1.0f};
+  ShipWeaponSize size = ShipWeaponSize::Medium;
+  if (!NativeWeaponMotionDefaultSize(sound_id, size)) return {1.0f, 1.0f};
+  const float ship_size = g_native_ship_size.load(std::memory_order_acquire);
+  if (!std::isfinite(ship_size) || ship_size <= 0.5f) return {1.0f, 1.0f};
+  ShipWeaponSize override_size = size;
+  if (LookupNativeEmitterSize(game_object_id, override_size)) size = override_size;
+  return ShipWeaponHullScale(size, ship_size);
+}
+
+bool ScaleNativeWeaponMotionBuffer(float* samples, std::uint32_t channel_count,
+                                   std::uint16_t max_frames, std::uint16_t valid_frames,
+                                   std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
+  if (!samples || !channel_count || channel_count > 4 || !max_frames || max_frames > 4096 ||
+      !valid_frames || valid_frames > max_frames) {
+    return false;
+  }
+  const auto gain = NativeWeaponMotionGain(sound_id, game_object_id);
+  if (gain.low == 1.0f && gain.high == 1.0f) return false;
+  for (std::uint32_t ch = 0; ch < channel_count; ++ch) {
+    const float factor = (ch == 0) ? gain.low : gain.high;
+    float* plane = samples + static_cast<std::size_t>(ch) * max_frames;
+    for (std::uint16_t frame = 0; frame < valid_frames; ++frame) {
+      if (std::isfinite(plane[frame])) plane[frame] = ClampSignedUnit(plane[frame] * factor);
+    }
+  }
+  return true;
+}
+
+void ResetNativeWeaponMotionHullState() noexcept {
+  g_native_scale_active.store(false, std::memory_order_release);
+  g_native_ship_size.store(0.0f, std::memory_order_release);
+  ClearAllNativeEmitterSizes();
+}
 
 bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcept {
   switch (kind) {
@@ -204,6 +332,25 @@ void ShipWeaponHaptics::SetActive(bool active) noexcept {
     }
   }
   active_ = active;
+  if (publish_native_scale_) {
+    g_native_scale_active.store(active_, std::memory_order_release);
+    if (active_) g_native_ship_size.store(ship_size_, std::memory_order_release);
+  }
+}
+
+void ShipWeaponHaptics::SetNativeMotionScaling(bool enabled) noexcept {
+  publish_native_scale_ = enabled;
+  if (enabled) {
+    g_native_ship_size.store(ship_size_, std::memory_order_release);
+    g_native_scale_active.store(active_, std::memory_order_release);
+  } else {
+    ResetNativeWeaponMotionHullState();
+  }
+}
+
+void ShipWeaponHaptics::ResetShipSize() noexcept {
+  ship_size_ = 0.0f;
+  if (publish_native_scale_) ResetNativeWeaponMotionHullState();
 }
 
 ShipWeaponHaptics::Actor* ShipWeaponHaptics::Find(std::uint64_t object) noexcept {
@@ -230,6 +377,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
       input.object == std::numeric_limits<std::uint64_t>::max()) {
     if (!overlapping && input.result == 1 && std::isfinite(input.value)) {
       ship_size_ = input.value > 0.5f ? input.value : 0.0f;
+      if (publish_native_scale_) g_native_ship_size.store(ship_size_, std::memory_order_release);
     }
     return;
   }
@@ -239,13 +387,18 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     case OnFootInputKind::Register:
       if (overlapping) {
         if (actor) {
+          if (publish_native_scale_) EraseNativeEmitterSize(actor->object);
           CancelMotion(*actor);
           *actor = {};
         }
-      } else if (input.result == 1) Register(input.object, actor);
+      } else if (input.result == 1) {
+        if (publish_native_scale_) EraseNativeEmitterSize(input.object);
+        Register(input.object, actor);
+      }
       return;
     case OnFootInputKind::Unregister:
       if (actor && (overlapping || input.result == 1)) {
+        if (publish_native_scale_) EraseNativeEmitterSize(actor->object);
         CancelMotion(*actor);
         *actor = {};
       }
@@ -254,6 +407,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
       if (actor && input.id == kAttachedToPlayer && (overlapping || input.result == 1)) {
         actor->attached = !overlapping && input.value == 1;
         if (!actor->attached) {
+          if (publish_native_scale_) EraseNativeEmitterSize(actor->object);
           CancelMotion(*actor);
           actor->voice = {};
           actor->motions = {};
@@ -280,6 +434,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
   if (!input.playing) return;
   if (const auto* link = FindMotionLink(input.id)) {
     if (!active_ || !permitted || !actor->attached) return;
+    if (publish_native_scale_) RecordNativeEmitterSize(actor->object, link->size);
     const auto now = input.milliseconds;
     if (now < actor->motion_quiet_until) return;
     const bool native = input.id == link->native_firing;

@@ -630,5 +630,96 @@ int main() {
     Post(engine,830,odyssey::kEvLimpetProspectorDataStart,8600,1,200.0f,0.0f);
     Frame(engine.Sample(8620),{},"docked-in-ship guard suppresses SRV shield and limpet cues");
   }
-  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV-shield/hull-size/interdiction & channel mixing");
+  // --- Incoming Player Ship Shield Impacts (ShipShield_s / _bs / _es / _multibeam) ---
+  {
+    OnFootHaptics sh; sh.SetActive(true);
+    constexpr std::uint64_t kGlobal = ~std::uint64_t{0};
+    Registered(sh,900); Registered(sh,901); Registered(sh,902);
+
+    // 1. Self-scoped ShipShield_s_Impact fires on registered transient emitter (no AttachedToPlayer required)
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,100);
+    const auto base_hit = sh.Sample(110);
+    Check(base_hit.low > 0.30f && base_hit.high > 0.42f && base_hit.left > 0.20f && base_hit.right > 0.20f,
+          "ShipShield_s_Impact delivers crisp 4-motor incoming shield hit");
+    Frame(sh.Sample(230),{},"ShipShield_s_Impact finishes cleanly after 115 ms");
+
+    // 2. Non-self (_i inflicted, _o NPC-vs-NPC) and native-covered Collision/Friction stay 100% silent
+    for (std::uint32_t excluded : {2656944313u, 1482539131u, 3993646217u, 1490301642u,
+                                   3615994571u, 2683449628u, 1043350251u, 1126730667u}) {
+      Post(sh,900,excluded,300);
+    }
+    Frame(sh.Sample(310),{},"ShipShield _i/_o/Collision/Friction variants never trigger synthetic rumble");
+
+    // 3. Explicitly non-player emitter (AttachedToPlayer=0) and docked ship are rejected
+    Registered(sh,905);
+    Parameter(sh,905,1497268741u,0.0f,350);
+    Post(sh,905,odyssey::kEvShipShieldImpactSelf,360);
+    Post(sh,905,odyssey::kEvShipShieldBeamStart,365);
+    Frame(sh.Sample(370),{},"explicitly unattached emitter is rejected for ShipShield_s events");
+
+    // 4. Sustained beam + multibeam overlap on independent transient emitters, per-object _es_ stop & 60 ms fade
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,500);
+    const auto single_beam = sh.Sample(560);
+    Check(single_beam.low > 0.14f && single_beam.high > 0.22f && single_beam.left > 0.10f,
+          "ShipShield_bs_Impact sustains continuous shield-beam absorption shimmer");
+    Post(sh,901,odyssey::kEvShipShieldMultiBeamStart,600);
+    const auto multi_beam = sh.Sample(670);
+    Check(multi_beam.low > single_beam.low * 1.3f && multi_beam.high > single_beam.high * 1.25f,
+          "ShipShield_bs_Impact_multibeam hits heavier than single-beam absorption");
+    Post(sh,900,odyssey::kEvShipShieldBeamStop,700);
+    Check(HapticNonzero(sh.Sample(800)), "stopping attacker #1 beam leaves concurrent attacker #2 multibeam active");
+    Post(sh,901,odyssey::kEvShipShieldMultiBeamStop,900);
+    Check(HapticNonzero(sh.Sample(920)), "ShipShield_es_Impact_multibeam fades smoothly over 60 ms");
+    Frame(sh.Sample(965),{},"ShipShield_es_Impact_multibeam reaches silence after 60 ms fade");
+
+    // Unregistering transient impact emitter immediately terminates its beam loop
+    Post(sh,902,odyssey::kEvShipShieldBeamStart,1100);
+    Check(HapticNonzero(sh.Sample(1120)), "beam loop active on transient emitter 902");
+    sh.Accept({OnFootInputKind::Unregister,902,1150,0,0,0,1});
+    Frame(sh.Sample(1160),{},"unregistering transient shield-impact emitter immediately stops beam loop");
+
+    // 6000 ms watchdog prevents stuck loop if _es_ is ever lost
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,2000);
+    Check(HapticNonzero(sh.Sample(7990)), "shield beam stays active within 6 s watchdog");
+    Frame(sh.Sample(8005),{},"shield beam expires cleanly at 6 s watchdog");
+
+    // 5. Modulation by spaceship_size_self, shield_strength_self (percent-scale latched), and directional azimuth
+    Parameter(sh,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,14.0f,9000);
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,9010);
+    const auto hit_small_ship = sh.Sample(9020);
+    Parameter(sh,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,96.0f,9200);
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,9210);
+    const auto hit_large_ship = sh.Sample(9220);
+    Check(hit_small_ship.low > hit_large_ship.low * 1.4f && hit_large_ship.low > 0.20f,
+          "incoming shield hit rocks a Small hull harder than a massive Corvette while staying clear");
+
+    Parameter(sh,kGlobal,odyssey::kRtpcShieldStrengthSelf,100.0f,9400);
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,9410);
+    const auto hit_full_shield = sh.Sample(9420);
+    Parameter(sh,kGlobal,odyssey::kRtpcShieldStrengthSelf,1.0f,9600);  // 1% (must stay on latched percent scale!)
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,9610);
+    const auto hit_crit_shield = sh.Sample(9620);
+    Check(hit_crit_shield.high > hit_full_shield.high * 1.30f && hit_crit_shield.low > hit_full_shield.low * 1.30f,
+          "low shield_strength_self intensifies incoming shield hits and latches 0..100 scale down to 1%");
+
+    // Directional azimuth pan: starboard (+1.0) shifts weight to right motor/trigger vs port (-1.0)
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,9800,1,15.0f,1.0f);
+    const auto hit_starboard = sh.Sample(9810);
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,10000,1,15.0f,-1.0f);
+    const auto hit_port = sh.Sample(10010);
+    Check(hit_starboard.right > hit_starboard.left * 1.2f && hit_port.left > hit_port.right * 1.2f,
+          "spatial azimuth subtly pans incoming shield impacts toward impacted flank");
+
+    // 6. Hyperdrive jump and docked-in-ship guard silence shield impacts
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,10200);
+    Post(sh,900,odyssey::kEvHyperdriveJump,10300);
+    Frame(sh.Sample(10370),{},"Hyperdrive jump cleanly stops active shield-beam loop");
+
+    State(sh,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,10500);
+    State(sh,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,10500);
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,10600);
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,10605);
+    Frame(sh.Sample(10620),{},"docked-in-ship guard suppresses ShipShield_s events");
+  }
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV-shield/ship-shield-impacts/hull-size/interdiction & channel mixing");
 }

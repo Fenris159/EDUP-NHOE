@@ -254,6 +254,19 @@ void Verify() {
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
       "ambiguous duplicate slots stop old output and preserve native fallback");
+  // When slot 0 has a unique 4-motor trigger-capable controller (e.g. Elite Series 2)
+  // alongside a 2-motor emulated Xbox 360, prefer the unique 4-motor controller.
+  a.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  edtrace::GameInputOutputPoll(true, true);
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::Submitted &&
+      a.Last().leftTrigger == .25f && a.Last().rightTrigger == .5f && b.write_count == 0,
+      "unique four-motor controller on slot 0 is preferred over a two-motor sibling");
+  b.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  edtrace::GameInputOutputPoll(true, true);
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
+      "two four-motor controllers on slot 0 remain ambiguous");
+  a.motors = static_cast<gi::GameInputRumbleMotors>(3);
+  b.motors = static_cast<gi::GameInputRumbleMotors>(3);
   b.index = 1;
   runtime.Emit(gi::GameInputDeviceEventXInputIndexUpdated, b);
   edtrace::GameInputOutputPoll(true, true);

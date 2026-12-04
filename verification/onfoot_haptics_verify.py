@@ -63,6 +63,8 @@ def main():
             "srv_break_shield_not_excluded": ("if (odyssey::IsExcludedNativeMotionEvent(input.id)) {", "if (false) {"),
             "limpet_deliver_ignores_npc_ship": ("if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }", "if (!input.playing || !active_ || (!cockpit_local && false) || docked_in_ship) { ++stats_.rejected; return true; }"),
             "ship_cargo_size_scaling_ignored": ("return ClampRange(std::pow(36.0f / hull, exponent), min_gain, max_gain);", "return (hull + exponent + min_gain + max_gain) > 0.0f ? 1.0f : 1.0f;"),
+            "ship_shield_strength_scaling_ignored": ("const float shield_gain = shield_known ? (0.85f + 0.35f * (1.0f - ClampUnit(shield_strength))) : 1.0f;", "const float shield_gain = (shield_known && shield_strength >= 0.0f) ? 1.0f : 1.0f;"),
+            "ship_shield_beam_stops_all_attackers": ("StopLoop(input.object, LoopKind::ShipShieldBeam, now, 60);", "StopLoopByKind(LoopKind::ShipShieldMultiBeam, now, 60); StopLoop(input.object, LoopKind::ShipShieldBeam, now, 60);"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

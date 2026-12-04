@@ -1,5 +1,6 @@
 #include "edtrace/gameinput_compat.hpp"
 #include "edtrace/gameinput_compat_hid.hpp"
+#include "edtrace/gameinput_compat_policy.hpp"
 #include "MinHook.h"
 #include <GameInput.h>
 #include <array>
@@ -20,8 +21,8 @@ using BasicFn = HRESULT (WINAPI*)(void*, void*);
 static_assert(sizeof(APP_LOCAL_DEVICE_ID) == 32 && sizeof(Params) == 16);
 static_assert(std::atomic<CapsFn>::is_always_lock_free && std::atomic<RumbleFn>::is_always_lock_free &&
               std::atomic<BasicFn>::is_always_lock_free);
-constexpr DWORD kVendor = 0x045e, kProduct = 0x0b22;
-constexpr DWORD kSteamVendor = 0x28de, kSteamProduct = 0x11ff;
+constexpr DWORD kVendor = kEliteSeries2Vendor, kProduct = kEliteSeries2Product;
+constexpr DWORD kSteamVendor = kSteamVirtualVendor, kSteamProduct = kSteamVirtualProduct;
 constexpr std::size_t kCapacity = 16, kBasicRva = 0x64d20;
 constexpr std::array<unsigned char, 32> kBasicSignature{{
   0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x83,0xec,0x20,0x48,
@@ -54,7 +55,7 @@ APP_LOCAL_DEVICE_ID selected_id{};
 DWORD native_motors = 0;
 unsigned matches = 0;
 unsigned connected_gamepads = 0;
-DWORD selected_vendor = 0, selected_product = 0;
+DWORD selected_vendor = 0, selected_product = 0, selected_slot = 0;
 bool selected_alias = false;
 std::uint64_t selection_generation = 0;
 Phase phase = Phase::Native;
@@ -131,41 +132,52 @@ DWORD NativeMotors(Device* device) noexcept {
   return static_cast<DWORD>(method == caps_target && original ? original(device) :
                             Function<CapsFn>(reinterpret_cast<void*>(method))(device));
 }
-bool SingleConnectedGamepad(Device* target) noexcept {
+CompatSelection EvaluateSelection(const std::array<Device*, kCapacity>& snapshot, bool overflow,
+                                  bool allow_sync_probe) noexcept {
+  std::array<CompatDeviceSnapshot, kCapacity> views{};
+  for (std::size_t i = 0; i < snapshot.size(); ++i) {
+    auto* device = snapshot[i];
+    if (!device) continue;
+    auto& view = views[i];
+    view.connected = device->IsConnected();
+    if (!view.connected) continue;
+    view.gamepad = (device->GetSupportedInput() & gi::GameInputKindGamepad) != gi::GameInputKindUnknown;
+    std::uint32_t idx = 99;
+    view.xinput_valid = device->GetXInputDeviceIndex(&idx);
+    view.xinput_index = view.xinput_valid ? idx : 99u;
+    view.vendor = device->GetVendorId();
+    view.product = device->GetProductId();
+    view.native_motors = NativeMotors(device);
+  }
+  const bool cached_exclusive = GameInputCompatHidExclusivePhysicalElite();
+  auto selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
+  if (allow_sync_probe && selection.index == static_cast<std::size_t>(-1) && selection.matches > 1 && !cached_exclusive) {
+    if (GameInputCompatHidProbeExclusiveElite()) {
+      selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, true);
+    }
+  }
+  return selection;
+}
+bool ReadStableDeviceId(Device* device, APP_LOCAL_DEVICE_ID* identity) noexcept {
+  if (!identity) return true;
+  APP_LOCAL_DEVICE_ID again{}; device->GetDeviceId(identity); device->GetDeviceId(&again);
+  const APP_LOCAL_DEVICE_ID zero{};
+  return !std::memcmp(identity, &again, sizeof(again)) && std::memcmp(identity, &zero, sizeof(zero)) != 0;
+}
+bool Identity(Device* device, APP_LOCAL_DEVICE_ID* identity = nullptr, bool allow_sync_probe = false) noexcept {
+  if (!device || !device->IsConnected()) return false;
   std::array<Device*, kCapacity> snapshot{};
   AcquireSRWLockShared(&cache_lock);
   const bool overflow = overflowed;
   const auto version = generation.load(std::memory_order_acquire);
   for (std::size_t i = 0; i < devices.size(); ++i) if ((snapshot[i] = devices[i])) snapshot[i]->AddRef();
   ReleaseSRWLockShared(&cache_lock);
-  unsigned count = 0; bool found = false;
-  for (auto* device : snapshot) {
-    if (device && device->IsConnected() && (device->GetSupportedInput() & gi::GameInputKindGamepad) != gi::GameInputKindUnknown) {
-      ++count; if (device == target) found = true;
-    }
-  }
-  const bool valid = !overflow && found && count == 1 && version == generation.load(std::memory_order_acquire);
-  for (auto* device : snapshot) if (device) device->Release();
+  const auto selection = EvaluateSelection(snapshot, overflow, allow_sync_probe);
+  const bool valid = selection.index < snapshot.size() && snapshot[selection.index] == device &&
+                     version == generation.load(std::memory_order_acquire) &&
+                     ReadStableDeviceId(device, identity);
+  for (auto* item : snapshot) if (item) item->Release();
   return valid;
-}
-bool Identity(Device* device, APP_LOCAL_DEVICE_ID* identity = nullptr) noexcept {
-  if (!device->IsConnected()) return false;
-  const auto vendor = device->GetVendorId(), product = device->GetProductId();
-  const bool physical = vendor == kVendor && product == kProduct;
-  const bool steam = vendor == kSteamVendor && product == kSteamProduct;
-  // A Steam session can expose the one physical Elite as Valve's virtual
-  // Xbox profile. Permit that exact alias only in a single-gamepad session.
-  // The transport still independently verifies the real Elite descriptor and
-  // endpoint uniqueness before any capability augmentation or output.
-  if (!physical && !(steam && SingleConnectedGamepad(device))) return false;
-  std::uint32_t index = 99;
-  if (!device->GetXInputDeviceIndex(&index) || index != 0) return false;
-  if (identity) {
-    APP_LOCAL_DEVICE_ID again{}; device->GetDeviceId(identity); device->GetDeviceId(&again);
-    const APP_LOCAL_DEVICE_ID zero{};
-    if (std::memcmp(identity, &again, sizeof(again)) || !std::memcmp(identity, &zero, sizeof(zero))) return false;
-  }
-  return true;
 }
 Device* Unique() noexcept {
   std::array<Device*, kCapacity> snapshot{};
@@ -174,13 +186,11 @@ Device* Unique() noexcept {
   const auto version = generation.load(std::memory_order_acquire);
   for (std::size_t i = 0; i < devices.size(); ++i) if ((snapshot[i] = devices[i])) snapshot[i]->AddRef();
   ReleaseSRWLockShared(&cache_lock);
-  Device* candidate = nullptr; matches = 0; connected_gamepads = 0;
-  for (auto* device : snapshot) {
-    if (device && device->IsConnected() && (device->GetSupportedInput() & gi::GameInputKindGamepad) != gi::GameInputKindUnknown)
-      ++connected_gamepads;
-    if (!overflow && device && Identity(device) && (NativeMotors(device) & 3) == 3) { ++matches; candidate = device; }
-  }
-  if (matches != 1 || version != generation.load(std::memory_order_acquire)) candidate = nullptr;
+  const auto selection = EvaluateSelection(snapshot, overflow, true);
+  matches = selection.matches;
+  connected_gamepads = selection.connected_gamepads;
+  Device* candidate = (selection.index < snapshot.size() && version == generation.load(std::memory_order_acquire))
+      ? snapshot[selection.index] : nullptr;
   for (auto* device : snapshot) if (device && device != candidate) device->Release();
   return candidate;
 }
@@ -361,7 +371,7 @@ void ReleaseSelected() noexcept {
   ClearHeld();
   if (selected) { selected->Release(); selected = nullptr; }
   selected_id = {}; native_motors = 0;
-  selected_vendor = 0; selected_product = 0; selected_alias = false;
+  selected_vendor = 0; selected_product = 0; selected_slot = 0; selected_alias = false;
 }
 void FinishInitialAbort() noexcept {
   GameInputCompatHidStop();
@@ -449,7 +459,7 @@ void GameInputCompatPoll() noexcept {
     if (candidate) candidate->Release();
     ReleaseSRWLockExclusive(&operation); SetLastError(incoming); return;
   }
-  if (selected && (candidate != selected || !Identity(selected) ||
+  if (selected && (candidate != selected || !Identity(selected, nullptr, true) ||
       ((phase == Phase::Hid || phase == Phase::AwaitHidFence) && !GameInputCompatHidReady()))) {
     if (phase != Phase::Native) StopHid();
     if (phase == Phase::Native) ReleaseSelected();
@@ -458,11 +468,13 @@ void GameInputCompatPoll() noexcept {
   if (phase == Phase::Native && candidate) {
     if (candidate != selected) { ReleaseSelected(); selected = candidate; candidate = nullptr; }
     APP_LOCAL_DEVICE_ID identity{};
-    if (Identity(selected, &identity)) {
+    if (Identity(selected, &identity, true)) {
       error = Install(selected);
       if (!error) {
         selected_id = identity; native_motors = NativeMotors(selected);
         selected_vendor = selected->GetVendorId(); selected_product = selected->GetProductId();
+        std::uint32_t slot_index = 0;
+        selected_slot = selected->GetXInputDeviceIndex(&slot_index) ? slot_index : 0;
         selected_alias = selected_vendor == kSteamVendor && selected_product == kSteamProduct;
         selection_generation = generation.load(std::memory_order_acquire);
         if (!GameInputCompatHidGetStats().started) GameInputCompatHidStart(kVendor, kProduct);
@@ -510,6 +522,12 @@ void GameInputCompatStop() noexcept {
   if (released_input) released_input->Release();
   SetLastError(incoming);
 }
+void* GameInputCompatSelectedDevice() noexcept {
+  AcquireSRWLockShared(&operation);
+  void* result = (started && !stopping && phase == Phase::Hid && GameInputCompatHidReady()) ? selected : nullptr;
+  ReleaseSRWLockShared(&operation);
+  return result;
+}
 GameInputCompatStats GameInputCompatGetStats() noexcept {
   const DWORD incoming = GetLastError();
   AcquireSRWLockShared(&operation);
@@ -522,7 +540,7 @@ GameInputCompatStats GameInputCompatGetStats() noexcept {
   result.initial_failure = initial_failed; result.initial_failure_reason = initial_failure_reason;
   result.matches = matches; result.connected_gamepads = connected_gamepads; result.native_motors = native_motors;
   if (selected) {
-    result.vendor = selected_vendor; result.product = selected_product; result.slot = 0;
+    result.vendor = selected_vendor; result.product = selected_product; result.slot = selected_slot;
     result.steam_virtual_alias = selected_alias;
     std::memcpy(result.identity.data(), &selected_id, sizeof(selected_id));
   }

@@ -99,6 +99,7 @@ void StartOnFootFeedback(float value, bool ship_enabled, float ship_value, bool 
   post_ship_motion = post_motion;
   cancel_ship_motion = cancel_motion;
   ship_engine.SetMotionCancel(cancel_motion);
+  ship_engine.SetNativeMotionScaling(ship_enabled);
   onfoot_configured.store(onfoot_enabled,std::memory_order_relaxed);
   ship_configured.store(ship_enabled,std::memory_order_relaxed);
   sco_configured.store(sco_enabled,std::memory_order_relaxed);

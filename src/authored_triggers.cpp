@@ -1,10 +1,13 @@
 #include "edtrace/authored_triggers.hpp"
 #include "edtrace/authored_trigger_profile.hpp"
+#include "edtrace/ship_weapon_haptics.hpp"
+#include "edtrace/source_identity.hpp"
 #include "MinHook.h"
 
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 
@@ -13,8 +16,11 @@ using Init = std::uint32_t (WINAPI*)(void*, void*, void*, void*, void*);
 using Frame = void (WINAPI*)(void*);
 using Term = std::uint32_t (WINAPI*)(void*, void*);
 using Consume = void (WINAPI*)(void*, void*, std::uint64_t);
+using Execute = void (WINAPI*)(void*, void*);
 static_assert(sizeof(void*) == 8 && std::atomic<Init>::is_always_lock_free);
-static_assert(std::atomic<Frame>::is_always_lock_free && std::atomic<Term>::is_always_lock_free);
+static_assert(std::atomic<Frame>::is_always_lock_free && std::atomic<Term>::is_always_lock_free &&
+              std::atomic<Execute>::is_always_lock_free &&
+              std::atomic<MotionExecuteObserver>::is_always_lock_free);
 static_assert(std::atomic<std::uintptr_t>::is_always_lock_free &&
               std::atomic<std::uint64_t>::is_always_lock_free);
 constexpr std::size_t capacity = 32;
@@ -23,17 +29,24 @@ std::atomic<Init> original_init{nullptr};
 std::atomic<Frame> original_frame{nullptr};
 std::atomic<Term> original_term{nullptr};
 std::atomic<Consume> original_consume{nullptr};
-std::atomic<bool> accepting{false}, ready{false}, fixture{false};
+std::atomic<Execute> original_execute{nullptr};
+std::atomic<MotionExecuteObserver> execute_observer{nullptr};
+std::atomic<bool> accepting{false}, ready{false}, fixture{false}, owns_execute{false};
 std::atomic<DWORD> started{0}, error{ERROR_NOT_READY}, installed_mask{0};
 std::atomic<std::uint64_t> init_calls{0}, negotiated{0}, initialization_failures{0};
 std::atomic<std::uint64_t> context_overflows{0}, frame_calls{0}, valid_frames{0}, unknown_frames{0};
 std::atomic<std::uint64_t> two_channel_frames{0}, nonfinite_frames{0}, clamped_channels{0}, term_calls{0};
 std::atomic<std::uint64_t> consume_two{0}, consume_four{0};
+constexpr std::uintptr_t execute_rva = 0x4d035f0;
 constexpr std::array<unsigned char, 32> consume_signature{{
   0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x20,0x56,0x57,0x8b,0x79,0x0c,0x33,
   0xed,0x89,0x69,0x08,0x48,0x8b,0xf2,0x8b,0x42,0x08,0x4c,0x8b,0xd9,0x0f,0xb6,0xc0
 }};
-std::uintptr_t expected_vtable = 0, expected_init_return = 0;
+constexpr std::array<unsigned char, 32> execute_signature{{
+  0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x78,0xc7,0x42,0x0c,0x2d,0x00,0x00,0x00,0x4c,
+  0x8b,0xf1,0x48,0x8b,0x49,0x68,0x0f,0x57,0xc9,0x4c,0x89,0x64,0x24,0x68,0x4c,0x8b
+}};
+std::uintptr_t expected_vtable = 0, expected_init_return = 0, verified_image_base = 0;
 thread_local AuthoredTriggerFrame current{};
 
 struct Sink {
@@ -166,6 +179,48 @@ void WINAPI ObserveConsume(void* self, void* buffer, std::uint64_t gain) noexcep
   original_consume.load(std::memory_order_acquire)(self, buffer, gain);
 }
 
+void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
+  const DWORD incoming = GetLastError();
+  SetLastError(incoming);
+  original_execute.load(std::memory_order_acquire)(self, buffer);
+  const DWORD outgoing = GetLastError();
+  if (accepting.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) &&
+      verified_image_base && buffer) {
+    const auto identity = ObserveSourceIdentity(
+        reinterpret_cast<std::uintptr_t>(self), verified_image_base, Read);
+    if (identity.status == SourceIdentityStatus::Known) {
+      const auto gain = NativeWeaponMotionGain(identity.sound_id, identity.game_object_id);
+      if (gain.low != 1.0f || gain.high != 1.0f) {
+        struct MotionBufferHeader {
+          std::uintptr_t data;
+          std::uint32_t config, state;
+          std::uint16_t max_frames, valid_frames;
+        } header{};
+        static_assert(offsetof(MotionBufferHeader, max_frames) == 0x10 &&
+                      offsetof(MotionBufferHeader, valid_frames) == 0x12);
+        const auto buf_addr = reinterpret_cast<std::uintptr_t>(buffer);
+        if (Read(buf_addr, &header, 0x14)) {
+          const std::uint32_t channels = header.config & 0xffu;
+          const std::size_t total_bytes =
+              static_cast<std::size_t>(channels) * header.max_frames * sizeof(float);
+          float probe = 0.0f;
+          if (channels >= 1 && channels <= 4 && header.max_frames >= 1 && header.max_frames <= 4096 &&
+              header.valid_frames >= 1 && header.valid_frames <= header.max_frames &&
+              header.data >= 65536 && header.data % alignof(float) == 0 &&
+              header.data <= std::numeric_limits<std::uintptr_t>::max() - total_bytes &&
+              Read(header.data, &probe, sizeof(probe))) {
+            ScaleNativeWeaponMotionBuffer(reinterpret_cast<float*>(header.data), channels,
+                                          header.max_frames, header.valid_frames,
+                                          identity.sound_id, identity.game_object_id);
+          }
+        }
+      }
+    }
+  }
+  if (const auto observer = execute_observer.load(std::memory_order_acquire)) observer(self, buffer);
+  SetLastError(outgoing);
+}
+
 std::uint32_t WINAPI Terminate(void* self, void* allocator) noexcept {
   const DWORD incoming = GetLastError();
   const auto saved = current;
@@ -234,9 +289,22 @@ DWORD Start(const AuthoredTriggerFixtureTargets& targets, bool controlled) noexc
     installed_mask.fetch_or(8, std::memory_order_relaxed);
     if (MH_QueueEnableHook(reinterpret_cast<void*>(targets.consume)) != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
   }
+  bool execute_hooked = false;
+  if (targets.motion_execute) {
+    if (MH_CreateHook(reinterpret_cast<void*>(targets.motion_execute), Bits(&ScaleMotionExecute), &trampoline) == MH_OK) {
+      original_execute.store(Function<Execute>(trampoline), std::memory_order_release);
+      if (MH_QueueEnableHook(reinterpret_cast<void*>(targets.motion_execute)) == MH_OK) {
+        installed_mask.fetch_or(16, std::memory_order_relaxed);
+        execute_hooked = true;
+      } else {
+        MH_RemoveHook(reinterpret_cast<void*>(targets.motion_execute));
+      }
+    }
+  }
   for (const auto address : {targets.common_init, targets.frame_update, targets.term})
     if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
   if (MH_ApplyQueued() != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
+  owns_execute.store(execute_hooked, std::memory_order_release);
   accepting.store(true, std::memory_order_release);
   error.store(ERROR_SUCCESS, std::memory_order_release);
   return ERROR_SUCCESS;
@@ -271,6 +339,11 @@ DWORD AuthoredTriggersStart(std::uintptr_t image, std::size_t size, bool verifie
   targets.init_return = image + authored_trigger_profile::init_return_rva;
   targets.vtable = image + authored_trigger_profile::vtable_rva;
   targets.consume = image + 0x4d05ad0;
+  if (execute_rva <= size && execute_signature.size() <= size - execute_rva &&
+      Match(image + execute_rva, execute_signature)) {
+    targets.motion_execute = image + execute_rva;
+    verified_image_base = image;
+  }
   return Start(targets, false);
 }
 DWORD AuthoredTriggersStartControlledFixture(const AuthoredTriggerFixtureTargets& targets) noexcept {
@@ -279,7 +352,15 @@ DWORD AuthoredTriggersStartControlledFixture(const AuthoredTriggerFixtureTargets
   for (std::size_t i = 0; i < addresses.size(); ++i)
     if (!Match(addresses[i], targets.signatures[i])) return Fail(ERROR_REVISION_MISMATCH);
   if (targets.consume && !Match(targets.consume, targets.consume_signature)) return Fail(ERROR_REVISION_MISMATCH);
+  if (targets.motion_execute && !Match(targets.motion_execute, targets.motion_execute_signature))
+    return Fail(ERROR_REVISION_MISMATCH);
   return Start(targets, true);
+}
+bool AuthoredTriggersOwnsMotionExecute() noexcept {
+  return owns_execute.load(std::memory_order_acquire);
+}
+void AuthoredTriggersSetMotionExecuteObserver(MotionExecuteObserver observer) noexcept {
+  execute_observer.store(observer, std::memory_order_release);
 }
 void AuthoredTriggersSetReady(bool value) noexcept {
   ready.store(value && accepting.load(std::memory_order_acquire), std::memory_order_release);

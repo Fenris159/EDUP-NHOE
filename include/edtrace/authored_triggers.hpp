@@ -34,13 +34,22 @@ void AuthoredTriggersStop() noexcept;
 AuthoredTriggerFrame AuthoredTriggersCurrentFrame() noexcept;
 AuthoredTriggerStats AuthoredTriggersGetStats() noexcept;
 
+using MotionExecuteObserver = void (*)(void* self, void* buffer) noexcept;
+// True when AuthoredTriggers installed the shared CAkMotionGenerator::Execute
+// detour (0x4d035f0) used to scale native Motion195 ship weapon voices by
+// spaceship_size_self; diagnostic tracing shares this hook via observer callback.
+bool AuthoredTriggersOwnsMotionExecute() noexcept;
+void AuthoredTriggersSetMotionExecuteObserver(MotionExecuteObserver observer) noexcept;
+
 // C++ owned-fixture seam only; do not export from any production .def file.
 // Explicit 32-byte fixture signatures never establish a verified game profile.
 struct AuthoredTriggerFixtureTargets {
   std::uintptr_t common_init = 0, frame_update = 0, term = 0;
   std::uintptr_t init_return = 0, vtable = 0;
   std::uintptr_t consume = 0;
+  std::uintptr_t motion_execute = 0;
   std::array<unsigned char, 32> consume_signature{};
+  std::array<unsigned char, 32> motion_execute_signature{};
   std::array<std::array<unsigned char, 32>, 3> signatures{};
 };
 DWORD AuthoredTriggersStartControlledFixture(const AuthoredTriggerFixtureTargets& targets) noexcept;

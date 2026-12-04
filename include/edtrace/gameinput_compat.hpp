@@ -30,5 +30,8 @@ DWORD GameInputCompatStart(HMODULE native_runtime, void* v4_input) noexcept;
 void GameInputCompatPoll() noexcept;
 // Unregisters outside locks. Installed trampolines remain resident/inactive.
 void GameInputCompatStop() noexcept;
+// Returns the currently bound IGameInputDevice* when the verified Elite Series 2
+// HID trigger transport is active and ready; otherwise nullptr.
+void* GameInputCompatSelectedDevice() noexcept;
 GameInputCompatStats GameInputCompatGetStats() noexcept;
 }

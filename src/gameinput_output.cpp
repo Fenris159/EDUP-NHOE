@@ -36,16 +36,42 @@ void StopSelected() noexcept {
   selected->Release(); selected = nullptr;
 }
 gi::IGameInputDevice* Unique() noexcept {
-  matches = 0; gi::IGameInputDevice* candidate = nullptr;
+  matches = 0;
   if (overflowed) return nullptr;
+  // Prefer the independently verified physical Xbox Elite Series 2 when the
+  // HID trigger compat transport is active, even if an emulated/VR controller
+  // occupies XInput slot 0 and shifted the Elite onto slot 1..3.
+  if (auto* compat = static_cast<gi::IGameInputDevice*>(GameInputCompatSelectedDevice())) {
+    for (auto* device : devices) {
+      if (device == compat && device->IsConnected() && (device->GetSupportedRumbleMotors() & 15) == 15) {
+        matches = 1;
+        return device;
+      }
+    }
+  }
+  gi::IGameInputDevice* candidate = nullptr;
+  gi::IGameInputDevice* four_motor_candidate = nullptr;
+  unsigned four_motor_matches = 0;
   for (auto* device : devices) {
     if (!device || !device->IsConnected()) continue;
     std::uint32_t index = 99;
-    if (!device->GetXInputDeviceIndex(&index) || index != 0 ||
-        (device->GetSupportedRumbleMotors() & 3) != 3) continue;
-    ++matches; candidate = device;
+    const auto motors = device->GetSupportedRumbleMotors();
+    if (!device->GetXInputDeviceIndex(&index) || index != 0 || (motors & 3) != 3) continue;
+    ++matches;
+    candidate = device;
+    if ((motors & 15) == 15) {
+      ++four_motor_matches;
+      four_motor_candidate = device;
+    }
   }
-  return matches == 1 ? candidate : nullptr;
+  if (matches == 1) return candidate;
+  // If multiple devices report slot 0 (e.g. a 4-motor Xbox Elite/Series controller
+  // alongside a 2-motor emulated Xbox 360), prefer the unique 4-motor controller.
+  if (matches > 1 && four_motor_matches == 1) {
+    matches = 1;
+    return four_motor_candidate;
+  }
+  return nullptr;
 }
 void CALLBACK Device(gi::GameInputCallbackToken, void*, gi::GameInputDeviceEvent event, gi::IGameInputDevice* device) noexcept {
   AcquireSRWLockExclusive(&cache_lock);
@@ -113,7 +139,11 @@ void GameInputOutputPoll(bool requested, bool focused) noexcept {
   if (candidate != selected) {
     StopSelected();
     if (candidate) {
-      if (native_output && !GameInputCompatGetStats().output_owned) { XINPUT_VIBRATION zero{}; native_output(0, &zero); }
+      std::uint32_t index = 99;
+      if (native_output && !GameInputCompatGetStats().output_owned &&
+          candidate->GetXInputDeviceIndex(&index) && index == 0) {
+        XINPUT_VIBRATION zero{}; native_output(0, &zero);
+      }
       candidate->AddRef(); selected = candidate;
     }
   }

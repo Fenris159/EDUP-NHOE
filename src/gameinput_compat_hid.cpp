@@ -1,4 +1,5 @@
 #include "edtrace/gameinput_compat_hid.hpp"
+#include "edtrace/gameinput_compat_policy.hpp"
 #include <bcrypt.h>
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,7 @@ SRWLOCK lifecycle = SRWLOCK_INIT, state_lock = SRWLOCK_INIT;
 GameInputCompatHidStats stats{};
 HANDLE worker = nullptr, wake = nullptr, device = INVALID_HANDLE_VALUE;
 std::atomic<bool> running{false}, stop_requested{false}, poll_requested{false}, ready{false};
+std::atomic<bool> exclusive_physical_elite{false};
 bool pending = false, zero_pending = false;
 std::array<unsigned char, 9> pending_report{};
 std::string pinned_address;
@@ -94,6 +96,37 @@ void PublishError(DWORD error) noexcept {
   AcquireSRWLockExclusive(&state_lock); stats.error = error; stats.ready = false;
   pending = false; zero_pending = false; ReleaseSRWLockExclusive(&state_lock);
   ready.store(false, std::memory_order_release);
+  exclusive_physical_elite.store(false, std::memory_order_release);
+}
+bool HasCompetingPhysicalGamepad() {
+  WIN32_FIND_DATAW found{};
+  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\input\\js*", &found);
+  if (search == INVALID_HANDLE_VALUE) return false;
+  bool competing = false;
+  do {
+    std::vector<unsigned char> data;
+    if (ReadFileBytes(L"Z:\\sys\\class\\input\\" + std::wstring(found.cFileName) + L"\\device\\uevent", data, 4096) &&
+        IsCompetingPhysicalGamepadUevent(reinterpret_cast<const char*>(data.data()), data.size())) {
+      competing = true;
+      break;
+    }
+  } while (FindNextFileW(search, &found));
+  FindClose(search);
+  return competing;
+}
+bool ProbeExclusiveEliteSync() {
+  WIN32_FIND_DATAW found{};
+  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\hidraw\\hidraw*", &found);
+  if (search == INVALID_HANDLE_VALUE) return false;
+  std::vector<Endpoint> endpoints;
+  do {
+    Endpoint endpoint;
+    if (Identity(found.cFileName, endpoint)) endpoints.push_back(endpoint);
+  } while (FindNextFileW(search, &found));
+  FindClose(search);
+  if (endpoints.size() != 1) return false;
+  if (!Descriptor(endpoints.front().name)) return false;
+  return !HasCompetingPhysicalGamepad();
 }
 bool WriteReport(const std::array<unsigned char, 9>& report) noexcept {
   DWORD written = 0; SetLastError(ERROR_SUCCESS);
@@ -154,9 +187,14 @@ DWORD Discover() {
 }
 void Refresh() noexcept {
   DWORD error = ERROR_NOT_ENOUGH_MEMORY;
-  try { error = Discover(); } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
+  bool exclusive = false;
+  try {
+    error = Discover();
+    if (!error) exclusive = !HasCompetingPhysicalGamepad();
+  } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
   if (error) { CloseDevice(true); PublishError(error); }
   else {
+    exclusive_physical_elite.store(exclusive, std::memory_order_release);
     AcquireSRWLockExclusive(&state_lock); stats.error = ERROR_SUCCESS; stats.ready = true;
     ReleaseSRWLockExclusive(&state_lock); ready.store(true, std::memory_order_release);
   }
@@ -225,6 +263,14 @@ void GameInputCompatHidPoll() noexcept {
   ReleaseSRWLockShared(&lifecycle);
 }
 bool GameInputCompatHidReady() noexcept { return running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire); }
+bool GameInputCompatHidExclusivePhysicalElite() noexcept {
+  return running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) &&
+         exclusive_physical_elite.load(std::memory_order_acquire);
+}
+bool GameInputCompatHidProbeExclusiveElite() noexcept {
+  if (running.load(std::memory_order_acquire)) return GameInputCompatHidExclusivePhysicalElite();
+  try { return ProbeExclusiveEliteSync(); } catch (...) { return false; }
+}
 bool GameInputCompatHidSubmit(float low, float high, float left, float right) noexcept {
   unsigned invalid = 0; const auto report = Encode(low, high, left, right, invalid);
   AcquireSRWLockShared(&lifecycle);

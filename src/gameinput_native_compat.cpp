@@ -8,12 +8,15 @@ namespace edtrace {
 DWORD GameInputCompatStart(HMODULE, void*) noexcept { return ERROR_NOT_SUPPORTED; }
 void GameInputCompatPoll() noexcept {}
 void GameInputCompatStop() noexcept {}
+void* GameInputCompatSelectedDevice() noexcept { return nullptr; }
 GameInputCompatStats GameInputCompatGetStats() noexcept {
   GameInputCompatStats value; value.error = ERROR_NOT_SUPPORTED; return value;
 }
 DWORD GameInputCompatHidStart(DWORD, DWORD) noexcept { return ERROR_NOT_SUPPORTED; }
 void GameInputCompatHidPoll() noexcept {}
 bool GameInputCompatHidReady() noexcept { return false; }
+bool GameInputCompatHidExclusivePhysicalElite() noexcept { return false; }
+bool GameInputCompatHidProbeExclusiveElite() noexcept { return false; }
 bool GameInputCompatHidSubmit(float, float, float, float) noexcept { return false; }
 void GameInputCompatHidStop() noexcept {}
 GameInputCompatHidStats GameInputCompatHidGetStats() noexcept {

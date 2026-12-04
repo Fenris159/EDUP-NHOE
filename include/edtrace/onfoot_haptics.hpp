@@ -63,7 +63,9 @@ class OnFootHaptics {
     CodexScan,
     LimpetAttach,
     LimpetHatchBreaker,
-    MotherlodeScan
+    MotherlodeScan,
+    ShipShieldBeam,
+    ShipShieldMultiBeam
   };
   struct Actor {
     std::uint64_t object = 0;
@@ -99,6 +101,7 @@ class OnFootHaptics {
     LoopKind kind = LoopKind::None;
     bool stopping = false;
     HapticFrame cutoff_value{};
+    float azimuth = 0.0f;
   };
   Actor* Find(std::uint64_t object) noexcept;
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
@@ -116,7 +119,8 @@ class OnFootHaptics {
   void StartJetpack(std::uint64_t object, std::uint64_t now) noexcept;
   void StopJetpack(std::uint64_t object, std::uint64_t now) noexcept;
   HapticFrame LoopValue(const Loop& loop, std::uint64_t now) noexcept;
-  void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
+  void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms,
+                 float azimuth = 0.0f) noexcept;
   void RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   bool StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
@@ -154,6 +158,9 @@ class OnFootHaptics {
   float scooping_rate_ = 0.5f;
   float codex_scan_progress_ = 0.0f;
   float ship_size_ = 0.0f;
+  bool ship_shield_known_ = false;
+  bool ship_shield_percent_scale_ = false;
+  float ship_shield_strength_ = 1.0f;
   float drone_task_progress_ = 0.0f;
   float motherlode_scan_prop_ = 0.0f;
   bool active_ = false;

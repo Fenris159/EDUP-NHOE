@@ -193,10 +193,10 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     case 1388484707u: case 3699802247u: case 3053514637u: case 4207120708u:
     case 1170945824u: case 234632433u: case 3223710771u: case 2878445293u: case 3540969256u:
     case 3657355633u: case 3320563394u: case 3718425602u: case 1240376926u:
-    // Post-Horizons SCO, Caustic, Anti-Guardian Zone, Fuel Scoop, Composition Scanner, Ship Size & Limpets
+    // Post-Horizons SCO, Caustic, Anti-Guardian Zone, Fuel Scoop, Composition Scanner, Ship Size/Shields & Limpets
     case 1582950663u: case 2952422809u: case 885305548u: case 2096242291u:
     case 115412744u: case 1704060084u: case 3065523646u: case 2769145709u:
-    case 2581544578u: case 592520120u: case 545877012u:
+    case 2581544578u: case 1326349511u: case 592520120u: case 545877012u:
       return true;
     default:
       return false;

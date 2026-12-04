@@ -53,6 +53,7 @@ constexpr std::uint32_t kRtpcScoopingRate = 3065523646u;
 constexpr std::uint32_t kRtpcCodexScanProgress = 2769145709u;
 constexpr std::uint32_t kRtpcHumanoidOxygenProp = 2878445293u;
 constexpr std::uint32_t kRtpcSpaceshipSizeSelf = 2581544578u;
+constexpr std::uint32_t kRtpcShieldStrengthSelf = 1326349511u;
 constexpr std::uint32_t kRtpcProgressDroneTask = 592520120u;
 constexpr std::uint32_t kRtpcProspectorMotherlodeProp = 545877012u;
 
@@ -557,6 +558,17 @@ constexpr std::uint32_t kEvLimpetProspectorDataStart = 3071960949u;
 constexpr std::uint32_t kEvLimpetProspectorDataStop = 3071960946u;
 constexpr std::uint32_t kEvLimpetMotherlodeScanStart = 3418977475u;
 constexpr std::uint32_t kEvLimpetMotherlodeScanStop = 3418977476u;
+
+// Incoming Player Ship Shield Impacts (physics_vehicles_shared_f4586f78 — audio-only in Frontier's banks).
+// Native ownership verified in FUN_1440ce980 + FUN_1440aa120 (IsLocalPlayer bit 2) and FUN_144234e80
+// (owner vtable +0x140 == 1): only _s / _bs / _es variants fire on the local player's ship shield bubble.
+// _i_ (player inflicted on NPC), _o_ (NPC vs NPC), _Collision/_Friction (native PhysicsShip/ShipCockpit
+// Motion195 exists), and ShipMetal_s_* (native Motion195 exists) are intentionally excluded.
+constexpr std::uint32_t kEvShipShieldImpactSelf = 285258775u;       // ShipShield_s_Impact
+constexpr std::uint32_t kEvShipShieldBeamStart = 1618490375u;       // ShipShield_bs_Impact
+constexpr std::uint32_t kEvShipShieldBeamStop = 718417072u;         // ShipShield_es_Impact
+constexpr std::uint32_t kEvShipShieldMultiBeamStart = 982173344u;   // ShipShield_bs_Impact_multibeam
+constexpr std::uint32_t kEvShipShieldMultiBeamStop = 702593759u;    // ShipShield_es_Impact_multibeam
 
 // Reloads, weapon handling, melee swings & pickups helpers
 constexpr bool IsLightFpReload(std::uint32_t id) noexcept {

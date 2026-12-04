@@ -94,6 +94,28 @@ float ShipCargoHullScale(float ship_size, float exponent = 0.30f, float min_gain
   return ClampRange(std::pow(36.0f / hull, exponent), min_gain, max_gain);
 }
 
+// Applies hull-mass insulation, shield-strength urgency (stronger as shields weaken,
+// mirroring Frontier's shield_strength_self attenuation direction), and optional
+// directional azimuth panning for incoming player ship shield impacts.
+HapticFrame ScaleShipShieldImpact(HapticFrame base, float ship_size, bool shield_known,
+                                  float shield_strength, float azimuth) noexcept {
+  const float low_hull = ShipCargoHullScale(ship_size, 0.36f, 0.68f, 1.18f);
+  const float high_hull = ShipCargoHullScale(ship_size, 0.18f, 0.82f, 1.10f);
+  const float shield_gain = shield_known ? (0.85f + 0.35f * (1.0f - ClampUnit(shield_strength))) : 1.0f;
+  float wl = 1.0f, wr = 1.0f;
+  if (std::isfinite(azimuth) && azimuth != 0.0f) {
+    const float az = ClampRange(azimuth, -1.0f, 1.0f);
+    if (az > 0.0f) wl = 1.0f - 0.25f * az;
+    else if (az < 0.0f) wr = 1.0f - 0.25f * (-az);
+  }
+  return {
+    HapticUnit(base.low * low_hull * shield_gain * wl),
+    HapticUnit(base.high * high_hull * shield_gain * wr),
+    HapticUnit(base.left * high_hull * shield_gain * wl),
+    HapticUnit(base.right * high_hull * shield_gain * wr)
+  };
+}
+
 }  // namespace
 
 void OnFootHaptics::SetActive(bool active) noexcept {
@@ -116,7 +138,8 @@ void OnFootHaptics::Reset() noexcept {
   player_health_level_ = 1.0f; global_shield_prop_ = 0.5f; global_lockon_prop_ = 0.5f;
   caustic_strength_ = 0.5f; cz_capture_progress_ = 0.0f; oxygen_prop_ = 0.5f;
   scooping_rate_ = 0.5f; codex_scan_progress_ = 0.0f;
-  ship_size_ = 0.0f; drone_task_progress_ = 0.0f; motherlode_scan_prop_ = 0.0f;
+  ship_size_ = 0.0f; ship_shield_known_ = false; ship_shield_percent_scale_ = false;
+  ship_shield_strength_ = 1.0f; drone_task_progress_ = 0.0f; motherlode_scan_prop_ = 0.0f;
   active_ = false;
 }
 
@@ -207,7 +230,8 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
   if (loop.stopping) {
     const std::uint64_t fade = loop.kind == LoopKind::Turbolift ? 280
                              : loop.kind == LoopKind::FsdSupercharge ? 140
-                             : loop.kind == LoopKind::FuelScoop ? 120 : 100;
+                             : loop.kind == LoopKind::FuelScoop ? 120
+                             : (loop.kind == LoopKind::ShipShieldBeam || loop.kind == LoopKind::ShipShieldMultiBeam) ? 60 : 100;
     if (now < loop.cutoff || now - loop.cutoff >= fade) return {};
     return HapticScale(loop.cutoff_value, static_cast<float>(fade - (now - loop.cutoff)) / static_cast<float>(fade));
   }
@@ -336,22 +360,40 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       const float gate = (elapsed % 220) < 110 ? 1.0f : 0.35f;
       return HapticScale({.08f + .10f * p, .14f + .14f * p, .06f + .08f * p, .06f + .08f * p}, gate);
     }
+    case LoopKind::ShipShieldBeam: {
+      // Sustained enemy beam hitting player ship shields (ShipShield_bs_Impact):
+      // crisp onset contact tapering into ~9 Hz shield-capacitor shimmer.
+      const HapticFrame raw = elapsed < 50
+          ? HapticFrame{.22f, .34f, .16f, .16f}
+          : HapticFrame{.16f, .24f + .06f * TriangleWave(elapsed, 110), .12f, .12f};
+      return ScaleShipShieldImpact(raw, ship_size_, ship_shield_known_, ship_shield_strength_, loop.azimuth);
+    }
+    case LoopKind::ShipShieldMultiBeam: {
+      // Multiple enemy beams draining player ship shields (ShipShield_bs_Impact_multibeam):
+      // heavier overload shimmer across main and trigger motors.
+      const HapticFrame raw = elapsed < 60
+          ? HapticFrame{.30f, .44f, .22f, .22f}
+          : HapticFrame{.24f, .34f + .08f * TriangleWave(elapsed, 90), .18f, .18f};
+      return ScaleShipShieldImpact(raw, ship_size_, ship_shield_known_, ship_shield_strength_, loop.azimuth);
+    }
     default:
       return {};
   }
 }
 
-void OnFootHaptics::StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept {
+void OnFootHaptics::StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms,
+                              float azimuth) noexcept {
+  const float az = std::isfinite(azimuth) ? ClampRange(azimuth, -1.0f, 1.0f) : 0.0f;
   for (auto& value : loops_) {
     if (value.object == object && value.kind == kind) {
-      if (!value.stopping && now < value.deadline) { value.deadline = now + watchdog_ms; return; }
-      value = {object, now, now + watchdog_ms, 0, kind, false, {}}; return;
+      if (!value.stopping && now < value.deadline) { value.deadline = now + watchdog_ms; value.azimuth = az; return; }
+      value = {object, now, now + watchdog_ms, 0, kind, false, {}, az}; return;
     }
   }
   for (auto& value : loops_) {
     if (value.kind == LoopKind::None || now >= value.deadline ||
         (value.stopping && now >= value.cutoff && now - value.cutoff >= 280)) {
-      value = {object, now, now + watchdog_ms, 0, kind, false, {}}; return;
+      value = {object, now, now + watchdog_ms, 0, kind, false, {}, az}; return;
     }
   }
   ++stats_.rejected;
@@ -463,6 +505,16 @@ void OnFootHaptics::HandleGlobalParameter(const OnFootInput& input, bool effects
     oxygen_prop_ = NormalizeUnitOrPercent(input.value);
   } else if (input.id == odyssey::kRtpcSpaceshipSizeSelf) {
     ship_size_ = input.value > 0.5f ? input.value : 0.0f;
+    if (ship_size_ == 0.0f) {
+      ship_shield_known_ = false;
+      ship_shield_percent_scale_ = false;
+      ship_shield_strength_ = 1.0f;
+    }
+  } else if (input.id == odyssey::kRtpcShieldStrengthSelf) {
+    if (input.value > 1.5f) ship_shield_percent_scale_ = true;
+    ship_shield_strength_ = ship_shield_percent_scale_
+        ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
+    ship_shield_known_ = true;
   } else if (input.id == odyssey::kRtpcProgressDroneTask) {
     drone_task_progress_ = NormalizeUnitOrPercent(input.value);
     if (drone_task_progress_ > 0.0f) {
@@ -520,6 +572,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::LimpetAttach, input.milliseconds, 80);
       StopLoopByKind(LoopKind::LimpetHatchBreaker, input.milliseconds, 80);
       StopLoopByKind(LoopKind::MotherlodeScan, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::ShipShieldBeam, input.milliseconds, 60);
+      StopLoopByKind(LoopKind::ShipShieldMultiBeam, input.milliseconds, 60);
     }
     if (entering_shutdown && active_ && effects_permitted) {
       if (Cue(input.milliseconds, 25, 250)) {
@@ -654,6 +708,8 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       StopLoopByKind(LoopKind::LimpetAttach, now, 80);
       StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
       StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+      StopLoopByKind(LoopKind::ShipShieldBeam, now, 60);
+      StopLoopByKind(LoopKind::ShipShieldMultiBeam, now, 60);
     }
     return true;
   }
@@ -901,6 +957,50 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     case odyssey::kEvLimpetMotherlodeScanStop:
       if (!StopLoop(input.object, LoopKind::MotherlodeScan, now, 80))
         StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+      ++stats_.accepted;
+      return true;
+
+    // Incoming Player Ship Shield Impacts (self-scoped _s / _bs / _es verified in
+    // FUN_1440ce980 + FUN_1440aa120 + FUN_144234e80; transient registered emitters
+    // never carry AttachedToPlayer=1, so ownership is enforced by the engine's _s
+    // event selection plus !explicitly_non_player and !docked_in_ship).
+    case odyssey::kEvShipShieldImpactSelf: {
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) {
+        ++stats_.rejected; return true;
+      }
+      if (Cue(now, 44, 35)) {
+        const float az = (input.distance >= 0.0f && std::isfinite(input.azimuth)) ? input.azimuth : 0.0f;
+        const auto peak = ScaleShipShieldImpact({.32f, .44f, .22f, .22f}, ship_size_,
+                                                ship_shield_known_, ship_shield_strength_, az);
+        PulseFor(input.object, now, 115, peak, 0, 20);
+        ++stats_.accepted;
+      }
+      return true;
+    }
+    case odyssey::kEvShipShieldBeamStart: {
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) {
+        ++stats_.rejected; return true;
+      }
+      const float az = (input.distance >= 0.0f && std::isfinite(input.azimuth)) ? input.azimuth : 0.0f;
+      StartLoop(input.object, LoopKind::ShipShieldBeam, now, 6000, az);
+      ++stats_.accepted;
+      return true;
+    }
+    case odyssey::kEvShipShieldBeamStop:
+      StopLoop(input.object, LoopKind::ShipShieldBeam, now, 60);
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvShipShieldMultiBeamStart: {
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) {
+        ++stats_.rejected; return true;
+      }
+      const float az = (input.distance >= 0.0f && std::isfinite(input.azimuth)) ? input.azimuth : 0.0f;
+      StartLoop(input.object, LoopKind::ShipShieldMultiBeam, now, 6000, az);
+      ++stats_.accepted;
+      return true;
+    }
+    case odyssey::kEvShipShieldMultiBeamStop:
+      StopLoop(input.object, LoopKind::ShipShieldMultiBeam, now, 60);
       ++stats_.accepted;
       return true;
 
@@ -1375,6 +1475,13 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
           RenewLoop(input.object, LoopKind::MotherlodeScan, input.milliseconds, 12000);
         }
       }
+    } else if (input.id == odyssey::kRtpcShieldStrengthSelf) {
+      if (!explicitly_non_player) {
+        if (input.value > 1.5f) ship_shield_percent_scale_ = true;
+        ship_shield_strength_ = ship_shield_percent_scale_
+            ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
+        ship_shield_known_ = true;
+      }
     } else if (input.id == odyssey::kRtpcHealthLevel) {
       actor->health_level = NormalizeUnitOrPercent(input.value);
       if (fp_or_hud) {
@@ -1653,7 +1760,8 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
     if (now >= loop.deadline) { loop = {}; ++stats_.expired_holds; continue; }
     const std::uint64_t fade = loop.kind == LoopKind::Turbolift ? 280
                              : loop.kind == LoopKind::FsdSupercharge ? 140
-                             : loop.kind == LoopKind::FuelScoop ? 120 : 100;
+                             : loop.kind == LoopKind::FuelScoop ? 120
+                             : (loop.kind == LoopKind::ShipShieldBeam || loop.kind == LoopKind::ShipShieldMultiBeam) ? 60 : 100;
     if (loop.stopping && now >= loop.cutoff && now - loop.cutoff >= fade) { loop = {}; continue; }
     result = HapticMaximum(result, LoopValue(loop, now));
   }
