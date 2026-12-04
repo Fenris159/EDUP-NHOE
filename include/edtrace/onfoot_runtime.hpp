@@ -21,8 +21,8 @@ void StartOnFootFeedback(float strength, bool ship_enabled = false, float ship_s
 void SetOnFootFeedbackStrength(float strength) noexcept;
 void SetShipWeaponFeedbackStrength(float strength) noexcept;
 void SetScoFeedbackStrength(float strength) noexcept;
-// Applies all per-domain and per-aspect multipliers from nhoe.ini (or legacy
-// ed-onfoot-haptics.ini) live on the policy worker (safe on startup & hot-reload).
+// Applies all per-domain and per-aspect multipliers from nhoe.ini live on the
+// policy worker (safe to call on startup and hot-reload).
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept;
 ShipWeaponAdmission BeginShipWeaponInput(OnFootInputKind kind, std::uint64_t object, std::uint32_t id) noexcept;
 // Policy-worker check while its submission gate is held. Native adapters

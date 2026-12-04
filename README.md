@@ -54,7 +54,7 @@ These features use new haptic patterns keyed to mapped gameplay cues. An existin
 
 ## Settings
 
-The supplied [`nhoe.ini`](config/nhoe.ini) (with automatic fallback to legacy `ed-onfoot-haptics.ini` if `nhoe.ini` is absent) is organized into clearly labeled, commented sections separating **native restored Elite Dangerous vibrations** from **added Odyssey, ship combat, SCO, space, and SRV haptics**:
+The supplied [`nhoe.ini`](config/nhoe.ini) is organized into clearly labeled, commented sections separating **native restored Elite Dangerous vibrations** from **added Odyssey, ship combat, SCO, space, and SRV haptics**:
 
 - **Part 1 — Native (`[Native]`, `[Native.Categories]`):** Lightweight output-stage (`Strength`, `MainMotors`, `TriggerMotors`, `0..200`, default `100`) and per-voice Wwise category scaling (`ShipWeapons`, `ShipImpacts`, `ShipEnginesAndModules`, `FsdAndSupercruise`, `DockingAndStations`, `Srv`, `Explosions`, `ThargoidAndEnvironment`, `TransitionsAndUI`, `Other`) without modifying native game code.
 - **Part 2 — On-Foot (`[OnFoot]`, `[OnFoot.Movement]`, `[OnFoot.Combat]`, `[OnFoot.Tools]`, `[OnFoot.SuitAndWorld]`):** Master `Enabled` / `Strength` (`0..100`, default `60`) plus individual `0..200` multipliers for every movement, combat, tool, vital, and world cue.

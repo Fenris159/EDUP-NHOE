@@ -197,7 +197,7 @@ struct HapticsConfig {
   }
 };
 
-// Pure, allocation-free, noexcept INI parser for nhoe.ini (and legacy ed-onfoot-haptics.ini).
+// Pure, allocation-free, noexcept INI parser for nhoe.ini.
 // Supports CRLF/LF, UTF-8/UTF-16LE BOM, ';' and '#' comments (full-line and
 // inline), case-insensitive section/key names, and safe default fallbacks.
 HapticsConfig ParseHapticsConfigIni(const char* data, std::size_t length) noexcept;

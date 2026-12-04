@@ -125,7 +125,7 @@ def collect(platform, windows, linux, gamepad, native_mac):
                 "mac_physical_output_verified": False, "mac_native_companion_included": mac, "vr_included": not mac,
                 "output_routing": "game-slots" if mac else "xinput-detour",
                 "linux_hid_compat_included": not mac,
-                "preserve_existing": ["nhoe.ini", "ed-onfoot-haptics.ini", "ed-vr-haptics.ini"],
+                "preserve_existing": ["nhoe.ini", "ed-vr-haptics.ini"],
                 "supplied_files_sha256": {name: digest(data) for name, data in sorted(files.items())}}
     files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     return files

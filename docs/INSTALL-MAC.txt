@@ -13,15 +13,14 @@ INSTALL
    mod or a chained installation, keep it in place and stop here. For a
    standalone install or upgrade from this Mac package, copy the five loose
    files and ed-macos-haptics.app from Copy-to-game beside EliteDangerous64.exe.
-   Keep the app intact and retain your existing nhoe.ini (or legacy ed-onfoot-haptics.ini).
+   Keep the app intact and retain your existing nhoe.ini.
 3. In the SAME bottle, open Wine Configuration (Control Panels), Libraries.
    Add/select dinput8, click Edit, choose Native then Builtin, and save.
    Record any previous override before changing it. An existing correct
    override does not need to be changed again.
 4. Connect your controller in its default XInput mode. Choose an Output value
    from RECOMMENDED CONFIGURATION and set it under [Controller] in
-   nhoe.ini. Use the configuration beside EliteDangerous64.exe (if nhoe.ini is
-   absent, a legacy ed-onfoot-haptics.ini is still read).
+   nhoe.ini. Use the configuration beside EliteDangerous64.exe.
 5. For Output=auto or Output=macos, open ed-macos-haptics.app in Finder once.
    The capability check allows up to three seconds for discovery and sends no
    vibration. If macOS blocks the ad hoc signed app, use System Settings >
