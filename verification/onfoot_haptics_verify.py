@@ -65,6 +65,10 @@ def main():
             "ship_cargo_size_scaling_ignored": ("return ClampRange(std::pow(36.0f / hull, exponent), min_gain, max_gain);", "return (hull + exponent + min_gain + max_gain) > 0.0f ? 1.0f : 1.0f;"),
             "ship_shield_strength_scaling_ignored": ("const float shield_gain = shield_known ? (0.85f + 0.35f * (1.0f - ClampUnit(shield_strength))) : 1.0f;", "const float shield_gain = (shield_known && shield_strength >= 0.0f) ? 1.0f : 1.0f;"),
             "ship_shield_beam_stops_all_attackers": ("StopLoop(input.object, LoopKind::ShipShieldBeam, now, 60);", "StopLoopByKind(LoopKind::ShipShieldMultiBeam, now, 60); StopLoop(input.object, LoopKind::ShipShieldBeam, now, 60);"),
+            "scarab_turret_ignores_attachment": ("!actor->attached || actor->first || PlayerDockedInShip()", "actor->first || PlayerDockedInShip()"),
+            "srv_thruster_ignores_deadband": ("if (!std::isfinite(value) || value < 10.0f) return 0.0f;", "if (!std::isfinite(value) || value < 0.0f) return 0.0f;"),
+            "rhino_rig_ignores_proximity": ("if (input.distance > 30.0f) return 0.0f;", "if (input.distance > 3000.0f) return 0.0f;"),
+            "srv_cargo_scoop_ignores_docked": ("case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship)", "case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player)"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

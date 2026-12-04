@@ -272,9 +272,13 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
   if (EqualsIgnoreCase(section, "SRV")) {
     if (EqualsIgnoreCase(key, "Enabled")) { if (ParseBool(value, config.srv_enabled)) srv_enabled_set = true; }
     else if (EqualsIgnoreCase(key, "Strength")) { if (ParsePercent(value, 100, config.srv_strength)) srv_strength_set = true; }
+    else if (EqualsIgnoreCase(key, "ScarabTurret")) ParsePercent(value, 200, config.onfoot_scales.scarab_turret);
     else if (EqualsIgnoreCase(key, "ScorpionTurret")) ParsePercent(value, 200, config.onfoot_scales.scorpion_turret);
     else if (EqualsIgnoreCase(key, "ScorpionMissile")) ParsePercent(value, 200, config.onfoot_scales.scorpion_missile);
+    else if (EqualsIgnoreCase(key, "SrvThrusters")) ParsePercent(value, 200, config.onfoot_scales.srv_thrusters);
+    else if (EqualsIgnoreCase(key, "SrvCargoScoop")) ParsePercent(value, 200, config.onfoot_scales.srv_cargo_scoop);
     else if (EqualsIgnoreCase(key, "SrvShields")) ParsePercent(value, 200, config.onfoot_scales.srv_shields);
+    else if (EqualsIgnoreCase(key, "RhinoMiningRig")) ParsePercent(value, 200, config.onfoot_scales.rhino_mining_rig);
     return;
   }
   if (EqualsIgnoreCase(section, "Controller")) {

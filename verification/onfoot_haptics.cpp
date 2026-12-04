@@ -721,5 +721,155 @@ int main() {
     Post(sh,900,odyssey::kEvShipShieldBeamStart,10605);
     Frame(sh.Sample(10620),{},"docked-in-ship guard suppresses ShipShield_s events");
   }
-  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV-shield/ship-shield-impacts/hull-size/interdiction & channel mixing");
+  // --- SRV Expansion: Scarab Turret, All-SRV Cargo Scoop & Thrusters, MEV Rhino Mining Rig ---
+  {
+    OnFootHaptics srv; srv.SetActive(true);
+    // 1. Scarab dual plasma repeater turret (4004765271 / 4004765270; Goliath 682275130 excluded)
+    Registered(srv,1000);
+    Parameter(srv,1000,1497268741u,1.0f,10);
+    Switch(srv,1000,1979902012u,931160808u,10);  // Third (vehicle mount)
+    Post(srv,1000,odyssey::kEvScarabTurretFireLod0,100);
+    Frame(srv.Sample(110),{.08f,.13f,.04f,.30f},"Scarab plasma repeater lod0 fires crisp trigger+chassis kick");
+    // Simultaneous lod1 duplicate within 45 ms is deduped, then lod1 fires cleanly after 45 ms
+    const auto dup_before = srv.Stats().duplicate_cues;
+    Post(srv,1000,odyssey::kEvScarabTurretFireLod1,115);
+    Check(srv.Stats().duplicate_cues == dup_before + 1, "Scarab turret dedupes simultaneous lod0/lod1");
+    Frame(srv.Sample(175),{},"Scarab turret shot finishes cleanly after 70 ms");
+    Post(srv,1000,odyssey::kEvScarabTurretFireLod1,200);
+    Frame(srv.Sample(210),{.08f,.13f,.04f,.30f},"Scarab plasma repeater lod1 fires for local attached SRV");
+
+    // Unattached NPC Scarab, on-foot 1P, and native Goliath turret (682275130) stay silent
+    Registered(srv,1001);
+    Parameter(srv,1001,1497268741u,0.0f,250);
+    Switch(srv,1001,1979902012u,931160808u,250);
+    Post(srv,1001,odyssey::kEvScarabTurretFireLod0,280);
+    Registered(srv,1002);  // attached_known=false -> attached=false
+    Post(srv,1002,odyssey::kEvScarabTurretFireLod0,285);
+    Post(srv,1000,682275130u,290);  // native Motion195 Goliath large turret
+    Frame(srv.Sample(295),{},"unattached NPC Scarab and native Goliath turret 682275130 stay silent");
+
+    // 2. All-SRV Cargo Scoop Deploy & Retract (1194026000 / 3352292318; native 3689381450 / 1822880502 excluded)
+    Registered(srv,1010);  // gui_shared_ship_and_srv local UI emitter (no attached/inside required)
+    Post(srv,1010,odyssey::kEvSrvCargoScoopDeployed,400);
+    Frame(srv.Sample(410),{.14f,.22f,.18f,.18f},"SRV cargo scoop deploy stage 1: latch release");
+    Frame(srv.Sample(480),{},"SRV cargo scoop deploy has crisp inter-stage mechanical gap");
+    Frame(srv.Sample(535),{.28f,.16f,.10f,.10f},"SRV cargo scoop deploy stage 2: drop-down clunk");
+    Frame(srv.Sample(670),{},"SRV cargo scoop deploy completes cleanly");
+
+    Post(srv,1010,odyssey::kEvSrvCargoScoopRetracted,800);
+    Frame(srv.Sample(820),{.18f,.16f,.12f,.12f},"SRV cargo scoop retract stage 1: hydraulic pull-up");
+    Frame(srv.Sample(940),{.22f,.28f,.20f,.20f},"SRV cargo scoop retract stage 2: stowed lock clunk");
+    Frame(srv.Sample(1050),{},"SRV cargo scoop retract completes cleanly");
+
+    // Native faint vehicle-side cargo scoop Motion195 events and explicitly non-player UI emitters are rejected
+    Post(srv,1010,3689381450u,1100);
+    Post(srv,1010,1822880502u,1105);
+    Post(srv,1001,odyssey::kEvSrvCargoScoopDeployed,1110);
+    Frame(srv.Sample(1120),{},"native vehicle cargo scoop Motion195 and unattached emitters stay silent");
+
+    // 3. All-SRV Vertical Jump & Attitude Wheel Thrusters (Trigger/Pitch/Roll_selfVehicle)
+    Registered(srv,1020);  // AudioVehicleInternalReporter emitter
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,9.9f,1500);
+    Parameter(srv,1020,odyssey::kRtpcSrvPitchThruster,-9.5f,1500);
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,9.5f,1500);
+    Frame(srv.Sample(1510),{},"SRV thruster deadband (< 10) stays silent");
+
+    // Cross >= 10 -> ignition thump + scaled sustain
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,30.0f,1600);
+    const auto ign = srv.Sample(1620);
+    Check(ign.low > 0.40f && ign.high > 0.25f && ign.left > 0.14f,
+          "SRV vertical thruster Off->On fires jump-jet ignition thump");
+    const auto low_burn = srv.Sample(1750);
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,1800);
+    const auto full_burn = srv.Sample(1840);
+    Check(full_burn.low > low_burn.low + 0.14f && full_burn.left > low_burn.left + 0.05f,
+          "SRV vertical thruster sustain scales with TriggerThruster_selfVehicle");
+
+    // Release vertical, test attitude roll panning left vs right
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,0.0f,1900);
+    Check(HapticNonzero(srv.Sample(1950)),"SRV thruster release fades smoothly over 110 ms");
+    Frame(srv.Sample(2020),{},"SRV vertical thruster reaches silence after 110 ms fade");
+
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,-90.0f,2100);
+    const auto roll_left = srv.Sample(2130);
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,90.0f,2200);
+    const auto roll_right = srv.Sample(2230);
+    Check(roll_left.left > roll_left.right * 1.2f && roll_right.right > roll_right.left * 1.2f,
+          "SRV roll wheel thruster subtly pans left/right balance");
+
+    // 1.2 s watchdog clears stuck thruster if RTPC stops updating
+    Check(HapticNonzero(srv.Sample(3380)),"SRV thruster stays active inside 1.2 s watchdog");
+    Frame(srv.Sample(3410),{},"SRV thruster watchdog expires cleanly at 1.2 s");
+
+    // Explicitly unattached emitter cannot drive thrusters; unregistering SRV emitter clears immediately
+    Parameter(srv,1001,odyssey::kRtpcSrvTriggerThruster,100.0f,3500);
+    Frame(srv.Sample(3520),{},"explicitly unattached emitter cannot drive SRV thrusters");
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,80.0f,3600);
+    Check(HapticNonzero(srv.Sample(3620)),"SRV thruster re-ignites cleanly after watchdog");
+    srv.Accept({OnFootInputKind::Unregister,1020,3650,0,0,0,1});
+    Frame(srv.Sample(3660),{},"unregistering SRV emitter immediately clears thrusters");
+
+    // 4. MEV Rhino Mining Rig Deploy Bar, Eject+Ground Plop, Unpack & Pack/Retract
+    Registered(srv,1030);  // Rhino HUD emitter
+    Registered(srv,1031);  // MiningRig entity emitter
+    Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,4000);
+    const auto bar_early = srv.Sample(4050);
+    const auto bar_late = srv.Sample(5200);
+    Check(bar_late.low > bar_early.low + 0.08f && bar_late.left > bar_early.left + 0.10f,
+          "MEV Rhino deploy bar ramps clamp pressurization while held");
+    Post(srv,1030,odyssey::kEvMiningRigDeployBarStop,5300);
+    Frame(srv.Sample(5370),{},"MEV Rhino deploy bar stop fades out cleanly");
+
+    // Spawned at close proximity (4 m): 3-stage eject snap -> drop gap -> heavy ground plop -> settle
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,5400,1,4.0f,0.0f);
+    Frame(srv.Sample(5410),{.34f,.54f,.42f,.42f},"MEV Rhino rig eject stage 1: quick pneumatic clamp snap");
+    Frame(srv.Sample(5470),{},"MEV Rhino rig eject has brief 50 ms drop gap before ground impact");
+    Frame(srv.Sample(5525),{.86f,.38f,.24f,.24f},"MEV Rhino rig eject stage 2: heavy ground plop");
+    Frame(srv.Sample(5695),{.24f,.10f,.06f,.06f},"MEV Rhino rig eject stage 3: damped chassis settle");
+    Frame(srv.Sample(5775),{},"MEV Rhino rig eject completes cleanly");
+
+    // Duplicate Spawned post within 500 ms (PlanetaryMiningModule + MiningRig) is deduped
+    const auto rig_dups = srv.Stats().duplicate_cues;
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,5500,1,4.0f,0.0f);
+    Check(srv.Stats().duplicate_cues == rig_dups + 1, "MEV Rhino rig Spawned dedupes dual-entity posts within 500 ms");
+
+    // Unpack loop -> anchor-seated thump; Pack onset + loop -> stowed lock clunk
+    Post(srv,1031,odyssey::kEvMiningRigUnpackStart,6000,1,6.0f,0.0f);
+    const auto unpack_hum = srv.Sample(6100);
+    Check(unpack_hum.low > 0.12f && unpack_hum.high > 0.16f && unpack_hum.left > 0.08f,
+          "MEV Rhino rig Unpack_b drives hydraulic leg-extension hum");
+    Post(srv,1031,odyssey::kEvMiningRigUnpackStop,6400,1,6.0f,0.0f);
+    const auto anchor_thump = srv.Sample(6415);
+    Check(anchor_thump.low > 0.40f && anchor_thump.high > 0.24f,
+          "MEV Rhino rig Unpack_e stops loop and fires anchor-seated thump");
+    Frame(srv.Sample(6570),{},"MEV Rhino rig Unpack_e finishes cleanly");
+
+    Post(srv,1031,odyssey::kEvMiningRigPackStart,7000,1,6.0f,0.0f);
+    const auto pack_start = srv.Sample(7010);
+    Check(pack_start.low > 0.24f && pack_start.high > 0.32f,"MEV Rhino rig Pack_b fires unclamp winch kick");
+    Check(HapticNonzero(srv.Sample(7200)),"MEV Rhino rig Pack_b sustains retract hydraulic hum");
+    Post(srv,1031,odyssey::kEvMiningRigPackStop,7500,1,6.0f,0.0f);
+    const auto stow_clunk = srv.Sample(7520);
+    Check(stow_clunk.low > 0.46f && stow_clunk.high > 0.34f && stow_clunk.left > 0.26f,
+          "MEV Rhino rig Pack_e stops loop and fires stowed lock clunk");
+    Frame(srv.Sample(7680),{},"MEV Rhino rig Pack_e finishes cleanly");
+
+    // Proximity & ownership guards: >30 m rejected, unpositioned without recent deploy bar rejected, docked rejected
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,9000,1,35.0f,0.0f);
+    Post(srv,1031,odyssey::kEvMiningRigUnpackStart,9005,1,35.0f,0.0f);
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,9010,1,-1.0f,0.0f);  // > 2.5 s after last deploy bar
+    Post(srv,1001,odyssey::kEvMiningRigSpawned,9015,1,3.0f,0.0f);   // explicitly unattached
+    Frame(srv.Sample(9025),{},"distant (>30 m), stale unpositioned, and unattached mining rigs stay silent");
+
+    // Docked-in-ship suppresses Scarab turret, SRV cargo scoop, thrusters, and Rhino mining rig
+    State(srv,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,9500);
+    State(srv,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,9500);
+    Post(srv,1000,odyssey::kEvScarabTurretFireLod0,9600);
+    Post(srv,1010,odyssey::kEvSrvCargoScoopDeployed,9605);
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,9610);
+    Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,9615);
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,9620,1,3.0f,0.0f);
+    Frame(srv.Sample(9630),{},"docked-in-ship guard suppresses all new SRV and Rhino mining rig cues");
+  }
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction & channel mixing");
 }

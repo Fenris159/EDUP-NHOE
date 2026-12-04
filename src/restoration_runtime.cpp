@@ -119,27 +119,39 @@ bool Profile(std::uintptr_t image, std::size_t& size) noexcept {
 }
 struct ConfigFileStamp {
   bool exists = false;
+  bool using_legacy = false;
   DWORD size_low = 0, size_high = 0;
   FILETIME write_time{};
 };
-bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
-                           HapticsConfig& config, bool force) noexcept {
+bool RegularConfigFileExists(const std::wstring& path, WIN32_FILE_ATTRIBUTE_DATA& info) noexcept {
+  return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) != 0 &&
+         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+bool LoadActiveHapticsConfig(const std::wstring& primary_path, const std::wstring& legacy_path,
+                             ConfigFileStamp& stamp, HapticsConfig& config, bool force) noexcept {
   try {
     WIN32_FILE_ATTRIBUTE_DATA info{};
-    const bool exists = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) != 0 &&
-                        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    bool exists = RegularConfigFileExists(primary_path, info);
+    bool using_legacy = false;
+    const std::wstring* active_path = &primary_path;
+    if (!exists && RegularConfigFileExists(legacy_path, info)) {
+      exists = true;
+      using_legacy = true;
+      active_path = &legacy_path;
+    }
     if (!exists) {
       const bool changed = force || stamp.exists;
       stamp = {};
       if (changed) config = HapticsConfig{};
       return changed;
     }
-    const bool same = !force && stamp.exists &&
+    const bool same = !force && stamp.exists && stamp.using_legacy == using_legacy &&
                       stamp.size_low == info.nFileSizeLow && stamp.size_high == info.nFileSizeHigh &&
                       stamp.write_time.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
                       stamp.write_time.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime;
     if (same) return false;
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    HANDLE file = CreateFileW(active_path->c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
       if (force) { stamp = {}; config = HapticsConfig{}; return true; }
@@ -162,7 +174,7 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
       if (force) { stamp = {}; config = HapticsConfig{}; return true; }
       return false;
     }
-    stamp = {true, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime};
+    stamp = {true, using_legacy, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime};
     config = ParseHapticsConfigIni(contents.data(), contents.size());
     return true;
   } catch (...) {
@@ -309,10 +321,11 @@ DWORD WINAPI Run(void*) noexcept {
 #endif
     const auto executable = Path(nullptr);
     const auto directory = executable.substr(0, executable.find_last_of(L"\\/"));
-    const auto onfoot_config = directory + L"\\ed-onfoot-haptics.ini";
+    const auto primary_config = directory + L"\\nhoe.ini";
+    const auto legacy_config = directory + L"\\ed-onfoot-haptics.ini";
     ConfigFileStamp config_stamp{};
     HapticsConfig config{};
-    LoadHapticsConfigFile(onfoot_config, config_stamp, config, true);
+    LoadActiveHapticsConfig(primary_config, legacy_config, config_stamp, config, true);
     ApplyNativeConfig(config);
     std::array<wchar_t,16> output_mode{};
     for (std::size_t i = 0; i + 1 < output_mode.size() && config.controller_output[i]; ++i) {
@@ -468,7 +481,7 @@ DWORD WINAPI Run(void*) noexcept {
       ServiceAuthoredShipMotion();
       if (++control_ticks >= 25) {
         control_ticks = 0;
-        if (LoadHapticsConfigFile(onfoot_config, config_stamp, config, false)) {
+        if (LoadActiveHapticsConfig(primary_config, legacy_config, config_stamp, config, false)) {
           ApplyNativeConfig(config);
           if (supplemental_requested) {
             ApplyHapticsConfig(config);

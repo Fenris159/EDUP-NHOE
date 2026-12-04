@@ -121,7 +121,7 @@ Other backends need their own capability checks. The Mac native bridge and VR ad
 
 The runtime mixes added feedback with authored output by per-channel maximum across all four actuators (`low`, `high`, `left`, `right`). With additions enabled, a felt trigger pulse may therefore be our expanded design. The [roadmap's native and added-effect sections](../README.md#developer-roadmap) distinguish those origins.
 
-To isolate the baseline restoration, set `Enabled=0` in `[OnFoot]`, `[SCO]` and `[ShipCombat]` in `ed-onfoot-haptics.ini`, then restart. This also disables the optional weapon relinks. Leaving ordinary authored Motion enabled does not force the unresolved original trigger selectors to become active.
+To isolate the baseline restoration, set `Enabled=0` in `[OnFoot]`, `[SCO]`, `[ShipCombat]`, `[Space]`, and `[SRV]` in `nhoe.ini`, then restart. This also disables the optional weapon relinks. Leaving ordinary authored Motion enabled does not force the unresolved original trigger selectors to become active.
 
 ## What a test can establish
 

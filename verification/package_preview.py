@@ -70,17 +70,17 @@ class PackageContract(unittest.TestCase):
         self.assertEqual(set(archives), {"windows-x64", "linux-proton-x64", "macos-crossover-x64"})
         for files in archives.values():
             self.assertIn(b"[ShipCombat]\r\nEnabled=1\r\nStrength=60\r\n",
-                          files["Copy-to-game/ed-onfoot-haptics.ini"])
+                          files["Copy-to-game/nhoe.ini"])
         mac = archives["macos-crossover-x64"]
         self.assertEqual(set(mac), {"Copy-to-game/dinput8.dll", "Copy-to-game/GameInputRedist.dll",
-                         "Copy-to-game/GameInputRawInputProxy.exe", "Copy-to-game/ed-onfoot-haptics.ini",
+                         "Copy-to-game/GameInputRawInputProxy.exe", "Copy-to-game/nhoe.ini",
                          "Copy-to-game/ed-vr-haptics.ini", "INSTALL.txt", "notices/GameInput.txt",
                          "notices/MinHook.txt", "manifest.json", "Copy-to-game/ed-macos-haptics.app/Contents/Info.plist",
                          "Copy-to-game/ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics",
                          "Copy-to-game/ed-macos-haptics.app/Contents/_CodeSignature/CodeResources"})
         self.assertEqual(mac["Copy-to-game/dinput8.dll"], (self.gamepad / "crossover-dinput8/dinput8.dll").read_bytes())
         self.assertEqual(mac["Copy-to-game/ed-vr-haptics.ini"], b"[VR]\r\nEnabled=0\r\n")
-        self.assertIn(b"Output=auto", mac["Copy-to-game/ed-onfoot-haptics.ini"])
+        self.assertIn(b"Output=auto", mac["Copy-to-game/nhoe.ini"])
         self.assertIn(b"Native then Builtin", mac["INSTALL.txt"])
         self.assertFalse(json.loads(mac["manifest.json"])["mac_physical_output_verified"])
         windows, linux = archives["windows-x64"], archives["linux-proton-x64"]

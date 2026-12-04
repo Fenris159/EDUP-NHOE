@@ -107,9 +107,13 @@ struct OnFootCategoryScales {
   float escape_pod = 1.0f;
 
   // [SRV]
+  float scarab_turret = 1.0f;
   float scorpion_turret = 1.0f;
   float scorpion_missile = 1.0f;
+  float srv_thrusters = 1.0f;
+  float srv_cargo_scoop = 1.0f;
   float srv_shields = 1.0f;
+  float rhino_mining_rig = 1.0f;
 };
 
 struct ShipWeaponCategoryScales {
@@ -193,7 +197,7 @@ struct HapticsConfig {
   }
 };
 
-// Pure, allocation-free, noexcept INI parser for ed-onfoot-haptics.ini.
+// Pure, allocation-free, noexcept INI parser for nhoe.ini (and legacy ed-onfoot-haptics.ini).
 // Supports CRLF/LF, UTF-8/UTF-16LE BOM, ';' and '#' comments (full-line and
 // inline), case-insensitive section/key names, and safe default fallbacks.
 HapticsConfig ParseHapticsConfigIni(const char* data, std::size_t length) noexcept;

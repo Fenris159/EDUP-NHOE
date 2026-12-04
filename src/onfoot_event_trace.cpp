@@ -197,6 +197,8 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     case 1582950663u: case 2952422809u: case 885305548u: case 2096242291u:
     case 115412744u: case 1704060084u: case 3065523646u: case 2769145709u:
     case 2581544578u: case 1326349511u: case 592520120u: case 545877012u:
+    // All-SRV vertical & attitude wheel thrusters (TriggerThruster/PitchWheelThruster/RollWheelThruster_selfVehicle)
+    case 1192416683u: case 269521198u: case 4277479149u:
       return true;
     default:
       return false;

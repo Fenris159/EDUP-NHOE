@@ -81,9 +81,13 @@ class OnFootHaptics {
     Interdiction,
     CausticAndThargoid,
     EscapePod,
+    ScarabTurret,
     ScorpionTurret,
     ScorpionMissile,
-    SrvShields
+    SrvThrusters,
+    SrvCargoScoop,
+    SrvShields,
+    RhinoMiningRig
   };
   enum class LoopKind : std::uint8_t {
     None = 0,
@@ -109,7 +113,10 @@ class OnFootHaptics {
     LimpetHatchBreaker,
     MotherlodeScan,
     ShipShieldBeam,
-    ShipShieldMultiBeam
+    ShipShieldMultiBeam,
+    SrvThrusters,
+    MiningRigDeployCharge,
+    MiningRigMechanism
   };
   struct Actor {
     std::uint64_t object = 0;
@@ -147,6 +154,7 @@ class OnFootHaptics {
     bool stopping = false;
     HapticFrame cutoff_value{};
     float azimuth = 0.0f;
+    float gain = 1.0f;
   };
   Actor* Find(std::uint64_t object) noexcept;
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
@@ -167,12 +175,14 @@ class OnFootHaptics {
   void StopJetpack(std::uint64_t object, std::uint64_t now) noexcept;
   HapticFrame LoopValue(const Loop& loop, std::uint64_t now) noexcept;
   void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms,
-                 float azimuth = 0.0f) noexcept;
+                 float azimuth = 0.0f, float gain = 1.0f) noexcept;
   void RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   bool StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void SyncVitalsHeartbeat(std::uint64_t object, std::uint64_t now, bool effects_permitted) noexcept;
+  void UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_id, float raw_value,
+                          std::uint64_t now, bool effects_permitted) noexcept;
   void HandleGlobalParameter(const OnFootInput& input, bool effects_permitted) noexcept;
   bool HandleSpatialPost(const OnFootInput& input, Actor* actor) noexcept;
   bool HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* actor) noexcept;
@@ -184,8 +194,8 @@ class OnFootHaptics {
   std::array<Held, 8> held_{};
   std::array<Jetpack, 8> jetpacks_{};
   std::array<Loop, 16> loops_{};
-  std::array<std::uint64_t, 48> last_cue_{};
-  std::array<bool, 48> cue_seen_{};
+  std::array<std::uint64_t, 56> last_cue_{};
+  std::array<bool, 56> cue_seen_{};
   std::uint32_t location_state_ = 0;
   std::uint32_t player_location_ = 0;
   std::uint32_t death_state_ = 0;
@@ -210,6 +220,12 @@ class OnFootHaptics {
   float ship_shield_strength_ = 1.0f;
   float drone_task_progress_ = 0.0f;
   float motherlode_scan_prop_ = 0.0f;
+  float srv_trigger_thruster_ = 0.0f;
+  float srv_pitch_thruster_ = 0.0f;
+  float srv_roll_thruster_ = 0.0f;
+  bool srv_thruster_active_ = false;
+  bool rig_deploy_bar_seen_ = false;
+  std::uint64_t last_rig_deploy_bar_ms_ = 0;
   bool active_ = false;
   OnFootCategoryScales scales_{};
   OnFootHapticsStats stats_{};

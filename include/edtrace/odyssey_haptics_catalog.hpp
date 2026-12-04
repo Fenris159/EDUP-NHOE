@@ -56,6 +56,11 @@ constexpr std::uint32_t kRtpcSpaceshipSizeSelf = 2581544578u;
 constexpr std::uint32_t kRtpcShieldStrengthSelf = 1326349511u;
 constexpr std::uint32_t kRtpcProgressDroneTask = 592520120u;
 constexpr std::uint32_t kRtpcProspectorMotherlodeProp = 545877012u;
+// All-SRV (Scarab, Scorpion, MEV Rhino) vertical jump & attitude wheel thrusters
+// (emitted exclusively by AudioVehicleInternalReporter for local player SRV).
+constexpr std::uint32_t kRtpcSrvTriggerThruster = 1192416683u;  // TriggerThruster_selfVehicle (0..9.97 Off, >=10 On)
+constexpr std::uint32_t kRtpcSrvPitchThruster = 269521198u;     // PitchWheelThruster_selfVehicle (-100..-10 / +10..+100)
+constexpr std::uint32_t kRtpcSrvRollThruster = 4277479149u;     // RollWheelThruster_selfVehicle (-100..-10 / +10..+100)
 
 // --- Verified Wwise Switch Groups & Values ---
 constexpr std::uint32_t kSwFirstPerson = 1979902012u;
@@ -140,6 +145,10 @@ constexpr bool IsExcludedNativeMotionEvent(std::uint32_t id) noexcept {
     case 1530964248u: case 604001568u:
     // Native SRV BreakShield_srv Motion195 (Scarab, Scorpion, MEV Rhino -> Motion Sound 614190459)
     case 2559411847u:
+    // Native Goliath/settlement large turret Hold_b_Hpt_Vehicle_Turret_Large_lod0 (Motion Sound 128642631)
+    case 682275130u:
+    // Faint native vehicle-side CargoScoopLowered_Vehicle / CargoScoopRetracted_Vehicle Motion195
+    case 3689381450u: case 1822880502u:
       return true;
     default:
       return false;
@@ -535,6 +544,25 @@ constexpr std::uint32_t kEvInterdictionSuccess = 1383937157u;
 // SRV Shields (Scarab, Scorpion & MEV Rhino — zero native Motion195; BreakShield_srv 2559411847u is excluded above)
 constexpr std::uint32_t kEvSrvShieldReform = 3872299909u;
 constexpr std::uint32_t kEvSrvShieldTurnOff = 3822146890u;
+
+// Scarab Dual Plasma Repeater Turret (hpt_vehicle_plasmagun_lod0/lod1 — zero native Motion195;
+// large settlement turret 682275130u is excluded above)
+constexpr std::uint32_t kEvScarabTurretFireLod0 = 4004765271u;  // Firing_Hpt_Vehicle_Turret_lod0
+constexpr std::uint32_t kEvScarabTurretFireLod1 = 4004765270u;  // Firing_Hpt_Vehicle_Turret_lod1
+
+// All-SRV Cargo Scoop Deploy & Retract (Scarab, Scorpion, MEV Rhino — gui_shared_ship_and_srv,
+// zero native Motion195; vehicle-side 3689381450u / 1822880502u are excluded above)
+constexpr std::uint32_t kEvSrvCargoScoopDeployed = 1194026000u;   // CargoScoop_Deployed_SRV
+constexpr std::uint32_t kEvSrvCargoScoopRetracted = 3352292318u;  // CargoScoop_Retracted_SRV
+
+// MEV Rhino Mining Rig Deploy & Retract (gui_shared_ship_and_srv + scarab_self/other — zero native Motion195)
+constexpr std::uint32_t kEvMiningRigDeployBarStart = 4210552952u;  // surfaceMiningDrill_GUIDeployBar_b
+constexpr std::uint32_t kEvMiningRigDeployBarStop = 4210552959u;   // surfaceMiningDrill_GUIDeployBar_e
+constexpr std::uint32_t kEvMiningRigSpawned = 1588410310u;         // surfaceMiningDrill_Spawned
+constexpr std::uint32_t kEvMiningRigUnpackStart = 677351325u;      // surfaceMiningDrill_Unpack_b
+constexpr std::uint32_t kEvMiningRigUnpackStop = 677351322u;       // surfaceMiningDrill_Unpack_e
+constexpr std::uint32_t kEvMiningRigPackStart = 138697364u;        // surfaceMiningDrill_Pack_b
+constexpr std::uint32_t kEvMiningRigPackStop = 138697363u;         // surfaceMiningDrill_Pack_e
 
 // Limpets (limpets_shared_9bae9000 & limpets_specific_b9bc151c — zero native Motion195 across all 88 events)
 // Collector delivery directly into player ship cargo bay (ShipAudio)

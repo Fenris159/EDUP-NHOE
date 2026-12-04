@@ -5,7 +5,7 @@ INSTALL
    EliteDangerous64.exe, normally Products/elite-dangerous-odyssey-64.
 2. Back up any existing files with the same names before copying. Copy the
    CONTENTS of Copy-to-game into that folder. Keep the ed-vr-haptics subfolder
-   intact. Keep your existing ed-onfoot-haptics.ini if you have one.
+   intact. Keep your existing nhoe.ini (or legacy ed-onfoot-haptics.ini) if you have one.
 3. In that game folder, run:
      chmod +x ed-vr-haptics/ed-vr-haptics
 4. Save your existing Steam Launch Options. If they are empty, use this line,
@@ -55,7 +55,8 @@ frequency. No button, axis, pose or trigger-pressure input is read.
 The OpenXR instance API version and enabled extension list are preserved.
 
 SETTINGS AND CONTROLLERS
-ed-onfoot-haptics.ini enables the added effects at 60% on a clean install.
+nhoe.ini enables the added effects at 60% on a clean install (if nhoe.ini is
+absent, a legacy ed-onfoot-haptics.ini beside the EXE is still read).
 SCO feedback is enabled at 60%, including with a preserved older INI.
 It hooks the game's native Wwise SCOBoost switch and Supercruise_SCOInterference
 parameter directly (no Status.json polling). Engagement shakes the main motors

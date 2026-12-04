@@ -17,7 +17,7 @@ RELEASE_PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 def expected_members(platform):
     # Keep this contract independent of the assembler and archive manifest.
     common = {"Copy-to-game/dinput8.dll", "Copy-to-game/GameInputRedist.dll",
-              "Copy-to-game/GameInputRawInputProxy.exe", "Copy-to-game/ed-onfoot-haptics.ini",
+              "Copy-to-game/GameInputRawInputProxy.exe", "Copy-to-game/nhoe.ini",
               "INSTALL.txt", "manifest.json", "notices/GameInput.txt", "notices/MinHook.txt"}
     if platform == "macos-crossover-x64":
         return common | {"Copy-to-game/ed-vr-haptics.ini", "Copy-to-game/ed-macos-haptics.app/Contents/Info.plist",

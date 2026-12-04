@@ -51,7 +51,7 @@ def main():
                      "gameinput_compat_policy", "sco_haptics", "openxr_output"):
             run(name, build / (name + "_verification.exe"))
         run("haptics_config", build / "haptics_config_verification.exe",
-            [windows(Path(__file__).resolve().parents[1] / "config/ed-onfoot-haptics.ini")])
+            [windows(Path(__file__).resolve().parents[1] / "config/nhoe.ini")])
         run("session_retention", build / "session_retention_verification.exe", [windows(owned / "session-retention")])
         run("ship_motion_ordering", build / "ship_motion_ordering_verification.exe")
         trace = owned / "native-impact-recording"

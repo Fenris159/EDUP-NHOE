@@ -120,7 +120,8 @@ void TestFullParsingEdgeCasesAndBoms() {
       "CompositionScanner=85\r\nLimpets=95\r\nHatchBreakerAlarm=180\r\nInterdiction=150\r\n"
       "CausticAndThargoid=110\r\nEscapePod=125\r\n"
       "[SRV]\r\n"
-      "Enabled=0\r\nStrength=35\r\nScorpionTurret=110\r\nScorpionMissile=140\r\nSrvShields=75\r\n"
+      "Enabled=0\r\nStrength=35\r\nScarabTurret=125\r\nScorpionTurret=110\r\nScorpionMissile=140\r\n"
+      "SrvThrusters=95\r\nSrvCargoScoop=130\r\nSrvShields=75\r\nRhinoMiningRig=160\r\n"
       "[Controller]\r\n"
       "Output=XINPUT\r\n";
 
@@ -185,8 +186,10 @@ void TestFullParsingEdgeCasesAndBoms() {
   Check(Near(cfg.onfoot_scales.caustic_and_thargoid, 1.10f) && Near(cfg.onfoot_scales.escape_pod, 1.25f), "Space caustic/escape");
 
   Check(!cfg.srv_enabled && Near(cfg.srv_strength, 0.35f), "SRV independent disabled master");
-  Check(Near(cfg.onfoot_scales.scorpion_turret, 1.10f) && Near(cfg.onfoot_scales.scorpion_missile, 1.40f) &&
-        Near(cfg.onfoot_scales.srv_shields, 0.75f), "SRV aspects");
+  Check(Near(cfg.onfoot_scales.scarab_turret, 1.25f) && Near(cfg.onfoot_scales.scorpion_turret, 1.10f) &&
+        Near(cfg.onfoot_scales.scorpion_missile, 1.40f) && Near(cfg.onfoot_scales.srv_thrusters, 0.95f) &&
+        Near(cfg.onfoot_scales.srv_cargo_scoop, 1.30f) && Near(cfg.onfoot_scales.srv_shields, 0.75f) &&
+        Near(cfg.onfoot_scales.rhino_mining_rig, 1.60f), "SRV aspects including Scarab/thrusters/scoop/Rhino");
   Check(std::strcmp(cfg.controller_output.data(), "xinput") == 0, "Output lowercased to xinput");
 
   // UTF-16LE BOM parsing check
@@ -205,7 +208,7 @@ void TestFullParsingEdgeCasesAndBoms() {
 
 void TestShippedTemplateFile(const char* path) {
   std::ifstream input(path, std::ios::binary);
-  Check(static_cast<bool>(input), "open shipped config/ed-onfoot-haptics.ini");
+  Check(static_cast<bool>(input), "open shipped config/nhoe.ini");
   if (!input) return;
   const std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   Check(data.find("[ShipCombat]\r\nEnabled=1\r\nStrength=60\r\n") != std::string::npos,
@@ -334,6 +337,25 @@ void TestOnFootSpaceSrvAndShieldScales() {
   const auto sh_unscaled = h.Sample(1205);
   Check(sh_unscaled.low > sh_scaled.low + 0.02f, "HullSizeScaling=0 removes large-hull damping on ShipShieldImpacts");
   Check(Near(sh_unscaled.low, 0.32f * 0.50f, 0.01f), "ShipShieldImpacts scales by ShipCombat master 50%");
+
+  // 5) New SRV aspect sliders: ScarabTurret, SrvCargoScoop, RhinoMiningRig & SrvThrusters
+  cfg.onfoot_scales.scarab_turret = 1.50f;
+  cfg.onfoot_scales.srv_cargo_scoop = 0.0f;
+  cfg.onfoot_scales.srv_thrusters = 1.20f;
+  cfg.onfoot_scales.rhino_mining_rig = 0.50f;
+  h.SetScales(cfg.EffectiveOnFootScales());
+  h.Accept({edtrace::OnFootInputKind::Post, 3, 1400, edtrace::odyssey::kEvScarabTurretFireLod0, 0, 7, 1, 0});
+  const auto scarab = h.Sample(1405);
+  Check(Near(scarab.right, 0.30f * 0.50f * 1.50f, 0.01f), "ScarabTurret=150 * SRV 50% = 75%");
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 1500, edtrace::odyssey::kEvSrvCargoScoopDeployed, 0, 8, 1, 0});
+  Check(!edtrace::HapticNonzero(h.Sample(1625)), "SrvCargoScoop=0 silences SRV cargo scoop");
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 1800, edtrace::odyssey::kEvMiningRigSpawned, 0, 9, 1, 0, {}, 4.0f, 0.0f});
+  const auto rig = h.Sample(1925);  // heavy ground plop (low 0.86) * 0.50 * 0.50 = 0.215
+  Check(Near(rig.low, 0.86f * 0.50f * 0.50f, 0.01f), "RhinoMiningRig=50 * SRV 50% = 25%");
+  h.Accept({edtrace::OnFootInputKind::Parameter, 2, 2400, edtrace::odyssey::kRtpcSrvTriggerThruster, 0, 0, 1, 100.0f});
+  const auto thr = h.Sample(2420);  // ignition peak low 0.54 * 0.50 * 1.20 = 0.324
+  Check(Near(thr.low, 0.54f * 0.50f * 1.20f, 0.015f), "SrvThrusters=120 * SRV 50% = 60%");
+  h.Accept({edtrace::OnFootInputKind::Parameter, 2, 2440, edtrace::odyssey::kRtpcSrvTriggerThruster, 0, 0, 1, 0.0f});
 }
 
 void TestShipWeaponAndScoAspectScales() {

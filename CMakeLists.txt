@@ -31,7 +31,7 @@ if(BUILD_TESTING)
   add_executable(haptics_config_verification verification/haptics_config.cpp src/haptics_config.cpp
     src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(haptics_config_verification)
-  add_test(NAME haptics_config COMMAND haptics_config_verification "${CMAKE_CURRENT_SOURCE_DIR}/config/ed-onfoot-haptics.ini")
+  add_test(NAME haptics_config COMMAND haptics_config_verification "${CMAKE_CURRENT_SOURCE_DIR}/config/nhoe.ini")
   add_executable(sco_haptics_verification verification/sco_haptics.cpp src/sco_haptics.cpp)
   trace_settings(sco_haptics_verification)
   add_test(NAME sco_haptics COMMAND sco_haptics_verification)
