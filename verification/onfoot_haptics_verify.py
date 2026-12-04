@@ -55,6 +55,11 @@ def main():
             "spatial_ignores_missing_distance": (": (local_self ? 0.0f : -1.0f);", ": (local_self ? 0.0f : 0.0f);"),
             "spatial_ignores_explicit_unattached": ("const bool explicitly_non_player = actor && actor->attached_known && !actor->attached;", "const bool explicitly_non_player = false;"),
             "spatial_ignores_docked_ship": ("const bool docked_in_ship = PlayerDockedInShip();", "const bool docked_in_ship = false;"),
+            "global_rtpc_dropped": ("HandleGlobalParameter(input, effects_permitted);", "/* copied fault: drop UINT64_MAX RTPC */"),
+            "fp_hud_blocked_without_attached": ("const bool fp_or_hud = actor && actor->inside && !explicitly_non_player;", "const bool fp_or_hud = actor && actor->attached && actor->inside;"),
+            "health_switch_ignored": ("if (input.state == odyssey::kSwHealthLow) {", "if (false) {"),
+            "caustic_nodamage_ignored": ("if (input.state == odyssey::kSwCausticNoDamage) {", "if (false) {"),
+            "plateau_without_attack_ignored": ("if ((pulse.attack || pulse.plateau) && pulse.attack + pulse.plateau < duration)", "if (pulse.attack && pulse.attack + pulse.plateau < duration)"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

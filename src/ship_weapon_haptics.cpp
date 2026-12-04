@@ -7,6 +7,8 @@ namespace edtrace {
 namespace {
 constexpr std::uint32_t kAttachedToPlayer = 1497268741;
 constexpr std::uint64_t kHeldTimeoutMs = 20000;
+constexpr std::uint64_t kChaffTimeoutMs = 4000;
+constexpr std::uint64_t kNeutraliserTimeoutMs = 8000;
 constexpr std::uint64_t kDuplicateMs = 20;
 constexpr std::uint64_t kMotionExpiryMs = 100;
 
@@ -76,8 +78,14 @@ constexpr Shape kShapes[] = {
     {92, 0, {.28f,.23f}, {}},           // Flak
     {105, 0, {.45f,.36f}, {}},          // Fragment cannon
     {115, 18, {.23f,.15f}, {}},         // Mine
-    {0, 65, {.08f,.14f}, {.04f,.08f}},  // Mining laser
-    {100, 14, {.27f,.23f}, {}},         // Seismic charge launcher
+    {0, 65, {.08f,.14f}, {.04f,.08f}},                     // Mining laser
+    {100, 14, {.27f,.23f}, {}},                            // Seismic charge launcher
+    {220, 18, {.24f,.42f,.18f,.18f}, {}},                  // Heat Sink Launcher (cryo vent + canister eject)
+    {240, 20, {.28f,.40f,.24f,.24f}, {}},                  // Caustic Sink Launcher (acid purge + eject)
+    {0, 40, {.12f,.32f,.10f,.10f}, {.08f,.22f,.06f,.06f}}, // Chaff Launcher (held metallic foil burst)
+    {320, 22, {.34f,.62f,.32f,.32f}, {}},                  // Electronic Countermeasure (EM shockwave)
+    {0, 75, {.24f,.38f,.18f,.18f}, {.18f,.28f,.14f,.14f}}, // Shutdown Field / Thargoid Pulse Neutraliser
+    {55, 0, {.10f,.24f}, {}},                              // Point Defence Turret (rapid hull chatter)
 };
 constexpr std::uint32_t kSizePercent[] = {65, 80, 100, 120, 140};
 const Shape& Pattern(const ShipWeaponProfile& profile) noexcept {
@@ -89,13 +97,20 @@ std::uint32_t SizePercent(const ShipWeaponProfile& profile) noexcept {
 std::uint64_t PulseDuration(const ShipWeaponProfile& profile) noexcept {
   return Pattern(profile).duration_ms * SizePercent(profile) / 100;
 }
+std::uint64_t HeldWatchdog(const ShipWeaponProfile& profile) noexcept {
+  if (profile.family == ShipWeaponFamily::Chaff) return kChaffTimeoutMs;
+  if (profile.family == ShipWeaponFamily::ShutdownNeutraliser) return kNeutraliserTimeoutMs;
+  return kHeldTimeoutMs;
+}
 std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
   const auto maximum = std::numeric_limits<std::uint64_t>::max();
   return now > maximum - duration ? maximum : now + duration;
 }
 HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float gain) noexcept {
   return {HapticUnit((from.low + balance * (to.low - from.low)) * gain),
-          HapticUnit((from.high + balance * (to.high - from.high)) * gain)};
+          HapticUnit((from.high + balance * (to.high - from.high)) * gain),
+          HapticUnit((from.left + balance * (to.left - from.left)) * gain),
+          HapticUnit((from.right + balance * (to.right - from.right)) * gain)};
 }
 }  // namespace
 
@@ -110,7 +125,7 @@ bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcep
       return FindCue(id) || FindMotionLink(id);
     case OnFootInputKind::StopPlayedEvent: {
       const auto* cue = FindCue(id);
-      return cue && cue->role == CueRole::Start && cue->profile->family == ShipWeaponFamily::Beam;
+      return cue && cue->role == CueRole::Start && Pattern(*cue->profile).duration_ms == 0;
     }
     default:
       return false;
@@ -258,7 +273,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     }
     return;
   }
-  voice = {&profile, now, Deadline(now, span ? span : kHeldTimeoutMs), true, input.id, input.playing};
+  voice = {&profile, now, Deadline(now, span ? span : HeldWatchdog(profile)), true, input.id, input.playing};
 }
 
 HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now) noexcept {

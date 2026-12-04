@@ -76,10 +76,13 @@ int main() {
   const auto turb = sco.Sample(3960);
   Check(turb.low > .20f && turb.high > .18f && turb.left > .08f && turb.right > .08f,
         "global Supercruise_SCOInterference RTPC adds dynamic turbulence while SCO is active");
-  // Also supports 0..100 scale cleanly
+  // Also supports 0..100 scale cleanly & modulates low/high asynchronously across periods
   ScoInterference(sco, 100.0f, 3970);
   const auto turb_max = sco.Sample(3980);
+  const auto turb_later = sco.Sample(4035);
   Check(turb_max.low > turb.low && turb_max.low <= 0.37f, "interference normalizes 0..100 domain safely");
+  Check(std::fabs((turb_max.low / turb_max.high) - (turb_later.low / turb_later.high)) > 0.02f,
+        "asymmetric turbulence modulates low and high motors out of phase");
 
   // Disengage starts the 2.5 s smooth slowdown and clears turbulence.
   ScoSwitch(sco, ody::kSwScoDisengage, 4000);

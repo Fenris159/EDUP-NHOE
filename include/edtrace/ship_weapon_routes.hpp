@@ -4,7 +4,8 @@
 
 namespace edtrace {
 enum class ShipWeaponFamily { Beam, Multicannon, Pulse, Burst, Plasma, Repeater,
-                              Missile, Torpedo, Flak, Fragment, Mine, MiningLaser, MiningCharge };
+                              Missile, Torpedo, Flak, Fragment, Mine, MiningLaser, MiningCharge,
+                              HeatSink, CausticSink, Chaff, Ecm, ShutdownNeutraliser, PointDefence };
 enum class ShipWeaponSize { Fighter, Small, Medium, Large, Huge };
 struct ShipWeaponCues {
   std::uint32_t start = 0, stop = 0, shot = 0;
@@ -131,5 +132,18 @@ inline constexpr ShipWeaponProfile kShipWeaponProfiles[] = {
     {ShipWeaponFamily::Fragment, ShipWeaponSize::Large, {{3010707494u, 0, 0}, {3010707495u, 0, 0}}},
     {ShipWeaponFamily::Fragment, ShipWeaponSize::Medium, {{1825384652u, 0, 0}, {1825384653u, 0, 0}}},
     {ShipWeaponFamily::Fragment, ShipWeaponSize::Small, {{3758730266u, 0, 0}, {3758730267u, 0, 0}}},
+    // Missing AX / Guardian / SLF hardpoints (zero native Motion195)
+    {ShipWeaponFamily::Fragment, ShipWeaponSize::Small, {{3874006401u, 0, 0}, {3874006400u, 0, 0}}},  // Guardian Shard Cannon Small
+    {ShipWeaponFamily::Plasma, ShipWeaponSize::Fighter, {{3522036739u, 0, 0}, {3522036738u, 0, 0}}},  // Guardian Gauss Cannon SLF
+    {ShipWeaponFamily::Flak, ShipWeaponSize::Small, {{3965844524u, 0, 0}, {3965844525u, 0, 0}}},      // Anti-Thargon Tiny
+    {ShipWeaponFamily::Missile, ShipWeaponSize::Medium, {{1149961013u, 0, 0}, {1149961012u, 0, 0}}},  // FtoA Missile Launcher
+    // Ship utilities & countermeasures (zero native Motion195, attachedToPlayer=1 gated)
+    {ShipWeaponFamily::HeatSink, ShipWeaponSize::Medium, {{1839322203u, 0, 0}, {1839322202u, 0, 0}}},
+    {ShipWeaponFamily::CausticSink, ShipWeaponSize::Medium, {{2989499213u, 0, 0}, {2989499212u, 0, 0}}},
+    {ShipWeaponFamily::Chaff, ShipWeaponSize::Medium, {{2061613070u, 4110817525u, 0}, {2061613071u, 4110817524u, 0}}},
+    {ShipWeaponFamily::Ecm, ShipWeaponSize::Medium, {{1272333429u, 0, 0}, {1272333428u, 0, 0}}},
+    {ShipWeaponFamily::ShutdownNeutraliser, ShipWeaponSize::Medium, {{2864606372u, 499211823u, 0}, {2864606373u, 499211822u, 0}}},
+    {ShipWeaponFamily::ShutdownNeutraliser, ShipWeaponSize::Large, {{3257270621u, 445133792u, 0}, {0, 0, 0}}},  // Thargoid Pulse Neutraliser V2
+    {ShipWeaponFamily::PointDefence, ShipWeaponSize::Medium, {{3342902490u, 0, 0}, {3342902491u, 0, 0}}},
 };
 }  // namespace edtrace

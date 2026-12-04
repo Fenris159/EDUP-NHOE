@@ -174,5 +174,56 @@ int main() {
         "pre-submit contention defers without a native attempt");
   engine.DispatchMotion(2440,&Post,nullptr);
   Check(posts == before_deferral+1, "a deferred correction retries within its original deadline");
+
+  // --- Ship utilities, countermeasures & newly added AX/Guardian/SLF profiles ---
+  {
+    ShipWeaponHaptics util;
+    util.SetActive(true);
+    // Unattached emitter MUST stay silent for utilities/countermeasures
+    util.Accept({OnFootInputKind::Register,99,1,0,0,0,1},true,false);
+    util.Accept({OnFootInputKind::Post,99,10,1839322203u,0,1},true,false);
+    Check(!edtrace::HapticNonzero(util.Sample(28)), "unattached HeatSink stays quiet");
+    // Attach emitter 99
+    util.Accept({OnFootInputKind::Parameter,99,15,player_attachment,0,0,1,1},true,false);
+    // Heat Sink Launcher (cryo vent + symmetric triggers)
+    util.Accept({OnFootInputKind::Post,99,100,1839322203u,0,2},true,false);
+    const auto hs = util.Sample(118);
+    Check(hs.low > 0.23f && hs.high > 0.41f && hs.left > 0.17f && hs.right > 0.17f,
+          "HeatSink fires 4-motor cryogenic eject burst");
+    Check(!edtrace::HapticNonzero(util.Sample(325)), "HeatSink finishes cleanly at 220 ms");
+    // Caustic Sink Launcher
+    util.Accept({OnFootInputKind::Post,99,500,2989499213u,0,3},true,false);
+    const auto cs = util.Sample(520);
+    Check(cs.low > 0.27f && cs.left > 0.23f && cs.right > 0.23f, "CausticSink fires 4-motor purge kick");
+    // Chaff Launcher (held burst with explicit _e stop + 4 s watchdog)
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, 2061613070u),
+          "Chaff observes StopPlayedEvent cancellation");
+    util.Accept({OnFootInputKind::Post,99,1000,2061613070u,0,4},true,false);
+    const auto chaff_hold = util.Sample(1100);
+    Check(chaff_hold.high > 0.20f && chaff_hold.left > 0.05f, "Chaff holds metallic foil flutter");
+    util.Accept({OnFootInputKind::Post,99,1200,4110817525u,0,5},true,false);
+    Check(!edtrace::HapticNonzero(util.Sample(1205)), "Chaff _e stops burst cleanly");
+    util.Accept({OnFootInputKind::Post,99,2000,2061613070u,0,6},true,false);
+    Check(edtrace::HapticNonzero(util.Sample(5999)) && !edtrace::HapticNonzero(util.Sample(6000)),
+          "Chaff enforces 4 s held watchdog");
+    // ECM
+    util.Accept({OnFootInputKind::Post,99,7000,1272333429u,0,7},true,false);
+    const auto ecm = util.Sample(7022);
+    Check(ecm.high > 0.60f && ecm.left > 0.30f, "ECM delivers EM shockwave across all 4 motors");
+    // Shutdown Field Neutraliser V1 & Thargoid Pulse Neutraliser V2 (StopPlayedEvent cancellation)
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, 3257270621u),
+          "Thargoid Pulse Neutraliser V2 observes StopPlayedEvent");
+    util.Accept({OnFootInputKind::Post,99,8000,3257270621u,0,8},true,false);
+    const auto sfn = util.Sample(8100);
+    Check(sfn.high > 0.30f && sfn.left > 0.15f, "Thargoid Pulse Neutraliser V2 sustains harmonic counter-field");
+    util.Accept({OnFootInputKind::StopPlayedEvent,99,8200,3257270621u,0,8,1},true,false);
+    Check(!edtrace::HapticNonzero(util.Sample(8205)), "StopPlayedEvent cancels active Neutraliser");
+    // Point Defence Turret & newly added AX/Guardian/SLF hardpoints
+    for (std::uint32_t id : {3342902490u, 3874006401u, 3522036739u, 3965844524u, 1149961013u}) {
+      Check(ShipWeaponHaptics::Observes(OnFootInputKind::Post, id), "observes newly added utility/hardpoint cue");
+    }
+    util.Accept({OnFootInputKind::Post,99,9000,3342902490u,0,9},true,false);
+    Check(util.Sample(9005).high > 0.20f && util.Sample(9005).left == 0.0f, "PointDefence fires rapid crisp hull chatter");
+  }
   return 0;
 }

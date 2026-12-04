@@ -189,12 +189,16 @@ HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
       phase_ = Phase::Idle;
       interference_ = 0.0f;
     } else if (interference_ > 0.01f && now >= active_start_) {
-      const float buffet = 0.85f + 0.15f * TriangleWave(now - active_start_, 140);
+      // Asymmetric multi-period buffeting avoids a repetitive single-frequency buzz.
+      const auto elapsed = now - active_start_;
+      const float buffet_low = 0.82f + 0.18f * TriangleWave(elapsed, 170);
+      const float buffet_high = 0.78f + 0.22f * TriangleWave(elapsed, 110);
+      const float buffet_trig = 0.80f + 0.20f * TriangleWave(elapsed, 130);
       const HapticFrame turbulence{
-          HapticUnit(0.36f * interference_ * buffet),
-          HapticUnit(0.30f * interference_ * buffet),
-          HapticUnit(0.16f * interference_ * buffet),
-          HapticUnit(0.16f * interference_ * buffet),
+          HapticUnit(0.36f * interference_ * buffet_low),
+          HapticUnit(0.30f * interference_ * buffet_high),
+          HapticUnit(0.16f * interference_ * buffet_trig),
+          HapticUnit(0.16f * interference_ * buffet_trig),
       };
       result = HapticMaximum(result, turbulence);
     }

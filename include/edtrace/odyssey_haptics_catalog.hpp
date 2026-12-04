@@ -49,6 +49,9 @@ constexpr std::uint32_t kRtpcCausticStrength = 885305548u;
 constexpr std::uint32_t kRtpcCausticBurnProp = 2096242291u;
 constexpr std::uint32_t kRtpcCausticPulseRate = 115412744u;
 constexpr std::uint32_t kRtpcAgzGlitch = 1704060084u;
+constexpr std::uint32_t kRtpcScoopingRate = 3065523646u;
+constexpr std::uint32_t kRtpcCodexScanProgress = 2769145709u;
+constexpr std::uint32_t kRtpcHumanoidOxygenProp = 2878445293u;
 
 // --- Verified Wwise Switch Groups & Values ---
 constexpr std::uint32_t kSwFirstPerson = 1979902012u;
@@ -70,7 +73,13 @@ constexpr std::uint32_t kSwShieldActiveGroup = 3320563394u;
 constexpr std::uint32_t kSwShieldActive = 1660748712u;
 constexpr std::uint32_t kSwShieldInactive = 1143734593u;
 constexpr std::uint32_t kSwShieldStatus = 2309735495u;
+constexpr std::uint32_t kSwShieldReformed = 177880859u;
+constexpr std::uint32_t kSwShieldPreReformed = 1782096541u;
 constexpr std::uint32_t kSwNoShield = 425807719u;
+constexpr std::uint32_t kSwShieldTimeout = 4043259814u;
+constexpr std::uint32_t kSwHealthLevel = 1170945824u;
+constexpr std::uint32_t kSwHealthLow = 545371365u;
+constexpr std::uint32_t kSwHealthOk = 1651971899u;
 constexpr std::uint32_t kSwBleedingOut = 3657355633u;
 constexpr std::uint32_t kSwYes = 979470758u;
 constexpr std::uint32_t kSwTrue = 3053630529u;
@@ -82,6 +91,8 @@ constexpr std::uint32_t kSwScoDisengage = 2458256566u;
 constexpr std::uint32_t kSwOn = 1651971902u;
 constexpr std::uint32_t kSwOff = 930712164u;
 constexpr std::uint32_t kSwCausticCockpit = 3524038386u;
+constexpr std::uint32_t kSwCausticNoDamage = 1078141303u;
+constexpr std::uint32_t kSwCausticDamaging = 1259131203u;
 
 // Verified in EliteDangerous64.exe (0x14414b320 / 0x144144860): SetSwitch on ship emitter
 constexpr std::uint32_t kSwDockStatus = 1685058861u;
@@ -296,6 +307,10 @@ inline bool MatchSpatialExplosionOrWorldEvent(std::uint32_t id, SpatialCueSpec& 
     case 3678338947u: case 4070957137u: case 237579963u:
       out = {15000.0f, {.90f, .70f, .25f, .25f}, 900, 35, 140, 18, true};
       return true;
+    // Ship Limpet Launch (ventral cargo hatch ~20-75 m from cockpit on Small..Large hulls)
+    case 2595013081u:
+      out = {160.0f, {.30f, .20f, .14f, .14f}, 140, 12, 25, 33, true};
+      return true;
     default:
       return false;
   }
@@ -344,6 +359,7 @@ constexpr std::uint32_t kEvObjectiveComplete = 2683903036u;
 constexpr std::uint32_t kEvJetpackStart = 3666194424u;
 constexpr std::uint32_t kEvJetpackStop = 3666194431u;
 constexpr std::uint32_t kEvJetpackBoostFail = 3458445304u;
+constexpr std::uint32_t kEvJetpackRecharged = 1053929888u;
 
 // Arc Cutter (Humanoid_RepairTool)
 constexpr std::uint32_t kEvArcCutterDraw = 1320726728u;
@@ -403,11 +419,12 @@ constexpr std::uint32_t kEvLockonStart = 3324657130u;
 constexpr std::uint32_t kEvLockonStop = 3324657133u;
 constexpr std::uint32_t kEvLockonAcquire = 304978749u;
 constexpr std::uint32_t kEvHitNotifySelf = 2322902225u;
-constexpr std::uint32_t kEvBulletImpactShieldSelf = 2486334748u;
 constexpr std::uint32_t kEvShieldBreakSelf = 4212463416u;
 constexpr std::uint32_t kEvShieldOffline = 2267508206u;
 constexpr std::uint32_t kEvShieldRechargeStart = 3953647322u;
 constexpr std::uint32_t kEvShieldRechargeStop = 4224845938u;
+constexpr std::uint32_t kEvShieldRechargeStartAlt = 3867612028u;
+constexpr std::uint32_t kEvShieldRechargeStopAlt = 3867612027u;
 constexpr std::uint32_t kEvShieldBlockGained = 119262432u;
 constexpr std::uint32_t kEvShieldReformed = 370556775u;
 constexpr std::uint32_t kEvShieldRecharged = 3231151574u;
@@ -418,10 +435,18 @@ constexpr std::uint32_t kEvEnemyShieldBreak = 1772487509u;
 constexpr std::uint32_t kEvKillConfirm = 2665963525u;
 constexpr std::uint32_t kEvMeleeImpactInflicted = 3597417569u;
 constexpr std::uint32_t kEvMeleeImpactSelf = 3625255819u;
+constexpr std::uint32_t kEvBountyIncurred = 2845667u;
 
 // Vitals, visor, airlocks, CZ, turbolift
+constexpr std::uint32_t kEvAlertHealthLowStart = 738507040u;
+constexpr std::uint32_t kEvAlertHealthLowStop = 738507047u;
 constexpr std::uint32_t kEvOxygenLowStart = 2115029183u;
 constexpr std::uint32_t kEvOxygenLowStop = 708016901u;
+constexpr std::uint32_t kEvOxygenLowStartAlt = 388116709u;
+constexpr std::uint32_t kEvOxygenLowStopAlt = 388116706u;
+constexpr std::uint32_t kEvOxygenRechargingStart = 527122721u;
+constexpr std::uint32_t kEvOxygenRechargingStop = 527122726u;
+constexpr std::uint32_t kEvOxygenRechargingFailed = 3011008170u;
 constexpr std::uint32_t kEvOxygenTankFull = 1318157046u;
 constexpr std::uint32_t kEvOxygenBreath = 3198586283u;
 constexpr std::uint32_t kEvEnergyLowStart = 4151019563u;
@@ -437,20 +462,26 @@ constexpr std::uint32_t kEvCzCapturingStart = 2537643393u;
 constexpr std::uint32_t kEvCzCapturingStop = 2537643398u;
 constexpr std::uint32_t kEvCzContestedStart = 132211621u;
 constexpr std::uint32_t kEvCzContestedStop = 132211618u;
+constexpr std::uint32_t kEvCzPause = 134471347u;
+constexpr std::uint32_t kEvCzReset = 2764133772u;
 constexpr std::uint32_t kEvCzCaptured = 3546506449u;
 constexpr std::uint32_t kEvCzWon = 434865330u;
 constexpr std::uint32_t kEvCzLost = 2898192956u;
 
-// Turbolift verified start/stop candidate pairs (proximity < 3.5 m & SocialSpace/Hangar)
+// Turbolift cabin travel verified via live concourse-to-hangar trace:
+// 1615066377 fires once 31 ms after entry doors latch; 601471944 (arrival chime)
+// and 667112334/336/351 (exit door open) end the ~6 s cabin ride.
+constexpr std::uint32_t kEvTurboliftTravelStart = 1615066377u;
+constexpr std::uint32_t kEvTurboliftArrivalChime = 601471944u;
 constexpr bool IsTurboliftStartEvent(std::uint32_t id) noexcept {
-  return id == 667112334u || id == 1538162987u || id == 2789506447u || id == 3868706564u;
+  return id == kEvTurboliftTravelStart;
 }
 constexpr bool IsTurboliftStopEvent(std::uint32_t id) noexcept {
-  return id == 667112336u || id == 667112351u || id == 1538162997u || id == 1538163002u ||
-         id == 2789506449u || id == 2789506462u || id == 4150731281u || id == 3868706563u;
+  return id == kEvTurboliftArrivalChime || id == 667112334u || id == 667112336u || id == 667112351u;
 }
 
-// Post-Horizons Space: Caustic, Thargoid Shutdown, Escape Pod
+// Post-Horizons Space: Caustic, Thargoid Shutdown, Escape Pod, Exploration (DSS/FSS),
+// Fuel Scooping, Neutron FSD Supercharge, Composition Scanner & Interdiction
 constexpr std::uint32_t kEvCausticStart = 11262528u;
 constexpr std::uint32_t kEvCausticStop = 11262535u;
 constexpr std::uint32_t kEvTitanDeathLargeStop = 2140158572u;
@@ -462,6 +493,38 @@ constexpr std::uint32_t kEvScoActivatedStart = 192980179u;
 constexpr std::uint32_t kEvScoActivatedStop = 192980180u;
 constexpr std::uint32_t kEvHyperdriveJump = 1436387846u;
 constexpr std::uint32_t kEvSupercruiseManualExit = 4169532219u;
+
+// Detailed Surface Scanner (DSS / gui_saa)
+constexpr std::uint32_t kEvSaaFireProbe = 2401123797u;
+constexpr std::uint32_t kEvSaaRingScanImpact = 4115771690u;
+constexpr std::uint32_t kEvSaaReload = 713856178u;
+constexpr std::uint32_t kEvDssComplete = 465457460u;
+
+// Full Spectrum System Scanner (FSS / supercruise)
+constexpr std::uint32_t kEvFssZoomInFull = 1292348648u;
+constexpr std::uint32_t kEvFssZoomInFractional = 3057877782u;
+constexpr std::uint32_t kEvFssZoomOutFull = 760106881u;
+constexpr std::uint32_t kEvFssTunedReticule = 4025397154u;
+
+// Fuel Scooping (supercruise)
+constexpr std::uint32_t kEvFuelScoopStart = 1379158245u;
+constexpr std::uint32_t kEvFuelReplenishStart = 80736983u;
+constexpr std::uint32_t kEvFuelReplenishStop = 80736976u;
+constexpr std::uint32_t kEvFuelTankFull = 3961532664u;
+
+// Neutron / White Dwarf FSD Supercharge (supercruise)
+constexpr std::uint32_t kEvFsdSuperchargeStart = 906422701u;
+constexpr std::uint32_t kEvFsdSuperchargeStop = 906422698u;
+
+// Composition Scanner (ship & SRV)
+constexpr std::uint32_t kEvCodexScanStart = 1126439313u;
+constexpr std::uint32_t kEvCodexScanStop = 1126439318u;
+constexpr std::uint32_t kEvCodexScanSuccess = 3875588490u;
+
+// Interdiction Resolution (supercruise)
+constexpr std::uint32_t kEvInterdictionCapture = 946008530u;
+constexpr std::uint32_t kEvInterdictionFail = 3045699576u;
+constexpr std::uint32_t kEvInterdictionSuccess = 1383937157u;
 
 // Reloads, weapon handling, melee swings & pickups helpers
 constexpr bool IsLightFpReload(std::uint32_t id) noexcept {
@@ -482,6 +545,7 @@ constexpr bool IsWeaponDrawOrHolster(std::uint32_t id) noexcept {
     case 3336524536u: case 3259287464u: case 3101869785u: case 63137464u:
     case 2097101633u: case 1042635740u: case 2144405188u:
     case 4097137979u: case 4097137957u: case 1162413106u: case 1162413100u:
+    case 1585479988u: case 1585479978u: case 2095904615u: case 2095904633u:
       return true;
     default:
       return false;

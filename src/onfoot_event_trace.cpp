@@ -191,11 +191,11 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     case 256174814u: case 240324253u: case 1521585405u: case 2334011267u: case 4079390106u:
     // On-foot combat, shields & vitals
     case 1388484707u: case 3699802247u: case 3053514637u: case 4207120708u:
-    case 1170945824u: case 234632433u: case 3223710771u: case 3540969256u:
+    case 1170945824u: case 234632433u: case 3223710771u: case 2878445293u: case 3540969256u:
     case 3657355633u: case 3320563394u: case 3718425602u: case 1240376926u:
-    // Post-Horizons SCO, Caustic & Anti-Guardian Zone
+    // Post-Horizons SCO, Caustic, Anti-Guardian Zone, Fuel Scoop & Composition Scanner
     case 1582950663u: case 2952422809u: case 885305548u: case 2096242291u:
-    case 115412744u: case 1704060084u:
+    case 115412744u: case 1704060084u: case 3065523646u: case 2769145709u:
       return true;
     default:
       return false;
@@ -209,6 +209,7 @@ bool ForwardedSwitch(U32 group) noexcept {
     case 2244323877u:  // PowerLink_State_Switch
     case 3320563394u:  // Humanoid_IsShieldActive
     case 2309735495u:  // shield_Status
+    case 1170945824u:  // Health_Level (Low / OK)
     case 3657355633u:  // Humanoid_IsBleedingOut
     case 1615599055u:  // SCOBoost
     case 3524038386u:  // CausticDamage_Cockpit

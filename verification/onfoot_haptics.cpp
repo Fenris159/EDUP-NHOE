@@ -121,8 +121,12 @@ int main() {
     Frame(engine.Sample(3000),{.30f,.16f,0,0},"another emitter cannot stop local thrust");
     Post(engine,7,3666194431,5000); Frame(engine.Sample(5050),{.15f,.08f,0,0},"native cutoff fades current jetpack contribution");
     Frame(engine.Sample(5100),{},"cutoff reaches silence at exactly 100 ms");
-    Post(engine,7,4217999457,5200); Post(engine,7,1053929888,5300);
-    Frame(engine.Sample(5300),{},"recharge UI never produces propulsion rumble");
+    Post(engine,7,4217999457,5200);
+    Frame(engine.Sample(5200),{},"recharge start UI stays silent");
+    Post(engine,7,1053929888,5300);
+    Frame(engine.Sample(5300),{.05f,.12f,0,0},"jumpAssist_Recharged plays crisp ready tick, not propulsion rumble");
+    Frame(engine.Sample(5319),{.05f,.12f,0,0},"ready tick holds 20 ms plateau across 50 Hz tick window");
+    Frame(engine.Sample(5355),{},"ready tick ends cleanly at 55 ms");
   }
   {
     OnFootHaptics engine; Local(engine,7,false); engine.SetActive(true);
@@ -288,10 +292,12 @@ int main() {
     Post(engine,7,3321269799,3000); Frame(engine.Sample(3025),{.22f,.14f,0,.24f},"Genetic Sampler bio-pulse");
     Post(engine,7,1823589538,3500);
     Check(HapticNonzero(engine.Sample(3510)) && HapticNonzero(engine.Sample(3595)), "Genetic Sampler ring fail plays double-tap");
-    // E-Breach detached port proximity gate (< 5 m vs > 5 m)
+    // E-Breach detached port proximity gate (< 5 m vs > 5 m) & progress acceleration
     Registered(engine,901);
     Post(engine,901,4269076513,4000,1,8.0f,0.0f); Frame(engine.Sample(4010),{},"distant E-Breach port > 5 m stays silent");
-    Post(engine,901,4269076513,4100,1,2.0f,0.0f); Frame(engine.Sample(4110),{.03f,.08f,0,0},"nearby E-Breach port ticks at 4 Hz");
+    Post(engine,901,4269076513,4100,1,2.0f,0.0f); Frame(engine.Sample(4110),{.06f,.12f,0,0},"nearby E-Breach port ticks crisply at 4 Hz");
+    Parameter(engine,901,odyssey::kRtpcEbreachProgress,1.0f,4120);
+    Frame(engine.Sample(4120),{.10f,.18f,0,0},"E-Breach intensifies as progress approaches completion");
     Post(engine,901,4269076518,4200,1,2.0f,0.0f); Frame(engine.Sample(4210),{},"E-Breach stop silences loop");
   }
 
@@ -309,31 +315,193 @@ int main() {
     State(engine,1141615480,779278001,2600);  // OnFootDeath = Death
     Frame(engine.Sample(2620),{.85f,.50f,0,0},"OnFootDeath plays collapse thud and clears loops");
     Frame(engine.Sample(3000),{},"after death collapse all loops remain cleared");
-    // Turbolift gated by SocialSpace/Hangar + distance < 3.5 m (works when disembarked even if ship was docked!)
-    Registered(engine,950);
+    // Turbolift gated by SocialSpace/Hangar + distance <= 4.5 m (1615066377 cabin travel only;
+    // door speaker 667112334 never starts a false buzz; arrival chime 601471944 on sibling emitter stops cleanly).
+    Registered(engine,950); Registered(engine,951);
     State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayOutpost,3900);
     State(engine,1686696083,3151861272,4000);  // OutsidePlanet
-    Post(engine,950,667112334,4000,1,1.0f,0.0f); Frame(engine.Sample(4250),{},"turbolift rejected OutsidePlanet");
+    Post(engine,950,odyssey::kEvTurboliftTravelStart,4000,1,1.0f,0.0f); Frame(engine.Sample(4250),{},"turbolift rejected OutsidePlanet");
     State(engine,1686696083,3684812586,4300);  // SocialSpace
-    Post(engine,950,667112334,4300,1,1.0f,0.0f); Frame(engine.Sample(4550),{.08f,.03f,0,0},"turbolift active inside SocialSpace < 3.5 m");
-    Post(engine,950,667112336,4600,1,1.0f,0.0f); Frame(engine.Sample(4900),{},"turbolift stops after 250 ms decel");
+    Post(engine,950,667112334,4300,1,1.0f,0.0f); Frame(engine.Sample(4550),{},"turbolift door-open speaker never starts cabin hum");
+    Post(engine,950,odyssey::kEvTurboliftTravelStart,4600,1,1.0f,0.0f); Frame(engine.Sample(4850),{.11f,.05f,0,0},"turbolift cabin travel active inside SocialSpace <= 4.5 m");
+    Post(engine,951,odyssey::kEvTurboliftArrivalChime,4900,1,1.0f,0.0f); Frame(engine.Sample(5200),{},"turbolift stops across sibling emitter after 280 ms decel");
   }
 
-  // --- Caustic Hull Burn, Titan Mega-Shockwave & Escape Pod ---
+  // --- Caustic Hull Burn (including cross-emitter Cockpit_Quad Switch), Titan Mega-Shockwave & Escape Pod ---
   {
     OnFootHaptics engine; Registered(engine,200); Parameter(engine,200,1497268741,1,1000); engine.SetActive(true);
-    // Caustic hull burn
-    Post(engine,200,11262528,3000); Parameter(engine,200,885305548,1.0f,3000);
-    Check(HapticNonzero(engine.Sample(3080)), "Caustic hull burn pulses cockpit corrosion");
-    Post(engine,200,11262535,3200); Frame(engine.Sample(3350),{},"Caustic burn stops on GaugePulse_CausticDamage_e");
+    // Caustic hull burn started on Cockpit_PlayerDamageData, modulated & stopped from Cockpit_Quad
+    Registered(engine,205);
+    Post(engine,200,11262528,3000); Parameter(engine,205,885305548,100.0f,3000);
+    Check(HapticNonzero(engine.Sample(3080)), "Caustic hull burn pulses cockpit corrosion with 0..100 RTPC on Cockpit_Quad");
+    Switch(engine,205,odyssey::kSwCausticCockpit,odyssey::kSwCausticNoDamage,3150);
+    Frame(engine.Sample(3300),{},"CausticDamage_Cockpit=NoDamage stops burn across emitters");
+    Post(engine,200,11262528,3400);
+    Post(engine,200,11262535,3500); Frame(engine.Sample(3650),{},"Caustic burn stops on GaugePulse_CausticDamage_e");
     // Titan Mega-Shockwave proximity
     Registered(engine,201);
     Post(engine,201,2943508331,4000,1,5000.0f,0.0f);
     Check(engine.Sample(4100).low > 0.65f, "Titan Mega-Shockwave scales over space radius");
-    // Escape Pod
-    Post(engine,200,2464460068,5000); Frame(engine.Sample(5025),{.75f,.55f,.20f,.20f},"Escape Pod launch jolt");
+    // Escape Pod (dedicated local sequence emitter without attached/inside)
+    Registered(engine,206);
+    Post(engine,206,2464460068,5000); Frame(engine.Sample(5025),{.75f,.55f,.20f,.20f},"Escape Pod launch jolt");
     Frame(engine.Sample(5500),{.22f,.14f,0,0},"Escape Pod sustain rumble");
-    Post(engine,200,2464460067,5600); Frame(engine.Sample(5750),{},"Escape Pod stop clears rumble");
+    Post(engine,206,2464460067,5600); Frame(engine.Sample(5750),{},"Escape Pod stop clears rumble");
   }
-  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, tools, combat, vitals, caustic, Titan & channel mixing");
+
+  // --- Audit Fixes: FP-only/HUD (inside=1 without attached), Global RTPCs, RTPC Scaling, Shield/Vitals Separation ---
+  {
+    OnFootHaptics engine; engine.SetActive(true);
+    constexpr std::uint64_t kGlobal = std::numeric_limits<std::uint64_t>::max();
+    // 1P Foley & HUD_Vitals emitters receive PlayerInsideAndEmitterAttached=1 WITHOUT AttachedToPlayer
+    Registered(engine,601); Parameter(engine,601,103566125,1,100);
+    Post(engine,601,1568017014,200);  // FOL_HUM_FP_Reload_AssaultRifle without attached or First
+    Frame(engine.Sample(215),{.06f,.16f,.18f,0},"1P reload works on inside=1 emitter without AttachedToPlayer");
+    Post(engine,601,1585479988,400);  // FOL_HUM_FP_Draw_Pistol_L
+    Frame(engine.Sample(415),{.06f,.12f,0,.08f},"1P pistol draw works on inside=1 emitter");
+    // Explicit attached=0 still blocks 1P/HUD emitters!
+    Registered(engine,602); Parameter(engine,602,1497268741,0,100); Parameter(engine,602,103566125,1,100);
+    Post(engine,602,1568017014,500); Frame(engine.Sample(510),{},"explicit attached=0 still blocks FP/HUD emitter");
+    // Health_Level Switch Low/OK & Humanoid_IsBleedingOut RTPC survive RTPC ticks on HUD_Vitals
+    Switch(engine,601,odyssey::kSwHealthLevel,odyssey::kSwHealthLow,600);
+    Parameter(engine,601,odyssey::kRtpcOxygenRemaining,80.0f,610);  // must NOT wipe loop on inside-only emitter!
+    Check(HapticNonzero(engine.Sample(620)), "Health_Level Switch=Low starts heartbeat on inside-only HUD_Vitals");
+    Switch(engine,601,odyssey::kSwHealthLevel,odyssey::kSwHealthOk,700);
+    Frame(engine.Sample(720),{},"Health_Level Switch=OK clears heartbeat cleanly");
+    Parameter(engine,601,odyssey::kSwBleedingOut,1.0f,800);
+    Check(HapticNonzero(engine.Sample(820)), "Humanoid_IsBleedingOut RTPC=1 starts heartbeat");
+    Parameter(engine,601,odyssey::kSwBleedingOut,0.0f,900);
+    Frame(engine.Sample(920),{},"Humanoid_IsBleedingOut RTPC=0 stops heartbeat");
+    // Oxygen_Recharging_b/e & Alert_HealthLowShieldsOffline_b/e
+    Post(engine,601,odyssey::kEvOxygenRechargingStart,1000);
+    Check(HapticNonzero(engine.Sample(1050)), "Oxygen_Recharging_b produces airy refill hum");
+    Post(engine,601,odyssey::kEvOxygenRechargingStop,1100);
+    Frame(engine.Sample(1110),{},"Oxygen_Recharging_e stops refill hum");
+    Post(engine,601,odyssey::kEvAlertHealthLowStart,1200);
+    Check(HapticNonzero(engine.Sample(1220)), "Alert_HealthLowShieldsOffline_b starts heartbeat");
+    Post(engine,601,odyssey::kEvAlertHealthLowStop,1300);
+    Frame(engine.Sample(1320),{},"Alert_HealthLowShieldsOffline_e stops heartbeat");
+    // Differentiated Visor Down vs Up & Pressurized vs Depressurized
+    Post(engine,601,odyssey::kEvVisorDown,1500); const auto vdown = engine.Sample(1510);
+    Post(engine,601,odyssey::kEvVisorUp,1700); const auto vup = engine.Sample(1710);
+    Check(vdown.left > 0 && vup.left == 0 && vdown.high > vup.high, "VisorDown feels firmer than VisorUp");
+    Post(engine,601,odyssey::kEvEnvPressurized,2000); const auto press = engine.Sample(2300);
+    Post(engine,601,odyssey::kEvEnvDepressurized,3500); const auto dep = engine.Sample(3580);
+    Check(press.low > press.high && dep.high > dep.low, "Airlock Pressurized (low fill) vs Depressurized (high vent) feel distinct");
+
+    // Global RTPCs (UINT64_MAX) & detached GUI emitters (Lockon, shield_Status, HitNotify_i vs HitNotify_s)
+    Registered(engine,610);  // detached humanoid_lockon emitter (neither attached nor inside)
+    Parameter(engine,kGlobal,odyssey::kRtpcLockonProp,1.0f,4500);
+    Post(engine,610,odyssey::kEvLockonStart,4500);
+    Frame(engine.Sample(4520),{.04f,.09f,.10f,0},"detached GUI lock-on works with global humanoid_lockon_prop");
+    Post(engine,610,odyssey::kEvLockonAcquire,4600);
+    Frame(engine.Sample(4610),{.08f,.16f,.24f,0},"lock-on acquire stops loop and snaps left trigger");
+    // Global Glitch_Mosaic_AGZ_Global (UINT64_MAX)
+    Parameter(engine,kGlobal,odyssey::kRtpcAgzGlitch,1.0f,5000);
+    Frame(engine.Sample(5010),{.16f,.30f,.10f,.10f},"global AGZ glitch RTPC triggers crackle pulse");
+    // shield_Status Timeout/pre_reformed are inactive; Reformed is active; HitNotify_i never corrupts player shield!
+    Registered(engine,611); Parameter(engine,611,103566125,1,5400);  // HitNotify_i emitter
+    Registered(engine,612); Parameter(engine,612,103566125,1,5400);  // HitNotify_s emitter
+    Switch(engine,601,odyssey::kSwShieldStatus,odyssey::kSwShieldTimeout,5500);
+    Post(engine,612,odyssey::kEvHitNotifySelf,5500);
+    Frame(engine.Sample(5515),{.62f,.42f,.20f,.20f},"shield_Status=Timeout counts as unshielded self-hit");
+    Switch(engine,601,odyssey::kSwShieldStatus,odyssey::kSwShieldReformed,5800);
+    Switch(engine,611,odyssey::kSwShieldActiveGroup,odyssey::kSwShieldInactive,5810);  // enemy unshielded
+    Post(engine,611,odyssey::kEvHitConfirmOutgoing,5810);
+    Frame(engine.Sample(5820),{.08f,.10f,0,.16f},"outgoing unshielded enemy hit has meaty low+high+trigger confirm");
+    Switch(engine,611,odyssey::kSwShieldActiveGroup,odyssey::kSwShieldActive,5900);    // enemy shielded
+    Post(engine,611,odyssey::kEvHitConfirmOutgoing,5900);
+    Frame(engine.Sample(5910),{0,.10f,0,.14f},"outgoing shielded enemy hit has crisp barrier spark");
+    Post(engine,612,odyssey::kEvHitNotifySelf,6000);
+    Frame(engine.Sample(6000),{.22f,.46f,.14f,.14f},"player shield_Status=Reformed survives enemy HitNotify_i switches");
+    // Removed 2486334748 (KIN_BulletImpact_Shield_s world event) must stay silent
+    Post(engine,612,2486334748u,6300);
+    Frame(engine.Sample(6300),{},"world KIN_BulletImpact_Shield_s no longer causes false self-hit vibration");
+
+    // RTPC bank-scale normalization: PowerLink 0..100, FieldSampler 120..480, footplant_velocity, CompAnalyser pre-inside
+    Registered(engine,620); Parameter(engine,620,1497268741,1,6600);
+    Switch(engine,620,1979902012,998496889,6600);  // First (before inside=1 arrives!)
+    Post(engine,620,odyssey::kEvPowerLinkStart1,6600);
+    Parameter(engine,620,odyssey::kRtpcPowerLinkProgress,50.0f,6610);
+    Frame(engine.Sample(6620),{.15f,.19f,0,.23f},"PowerLink normalizes 0..100 bank scale (50 -> 0.5)");
+    Post(engine,620,odyssey::kEvPowerLinkStop1,6650);
+    Post(engine,620,odyssey::kEvAnalyserStart1,6800);
+    Check(HapticNonzero(engine.Sample(6810)), "CompAnalyser starts cleanly on attached+First even before inside=1");
+    Post(engine,601,odyssey::kEvAuthLevel1,6850);  // cross-emitter HUD_Notification stops AnalyserScan
+    Frame(engine.Sample(7000),{},"AuthLevel on HUD_Notification stops AnalyserScan loop across emitters");
+    Parameter(engine,620,103566125,1,7100);
+    Parameter(engine,620,odyssey::kRtpcFootplantVelocity,1.0f,7100);
+    Post(engine,620,3753075143,7100); const auto soft_land = engine.Sample(7100);
+    Parameter(engine,620,odyssey::kRtpcFootplantVelocity,8.0f,7400);
+    Post(engine,620,3753075143,7400); const auto heavy_land = engine.Sample(7400);
+    Check(heavy_land.low > soft_land.low * 1.4f, "footplant_velocity naturally scales soft vs heavy landing impact");
+    // Jump takeoff is now tactile (previously sub-stiction 0.08/0.12)
+    Post(engine,620,520481603u,7800);
+    Frame(engine.Sample(7815),{.18f,.22f,0,0},"FOL_HUM_Jump_L delivers crisp takeoff push-off with 20 ms plateau");
+  }
+
+  // --- New Zero-Native-Motion Space Coverage: DSS, FSS, Fuel Scoop, Neutron Supercharge, Codex, Limpet, Interdiction ---
+  {
+    OnFootHaptics engine; engine.SetActive(true);
+    constexpr std::uint64_t kGlobal = std::numeric_limits<std::uint64_t>::max();
+    Registered(engine,700);
+    // DSS
+    Post(engine,700,odyssey::kEvSaaFireProbe,1000);
+    Frame(engine.Sample(1015),{.14f,.24f,0,.30f},"DSS SAA_FireProbe delivers crisp right-trigger launch");
+    Post(engine,700,odyssey::kEvSaaRingScanImpact,1300);
+    Frame(engine.Sample(1340),{.22f,.18f,.10f,.10f},"DSS SAA_RingScanImpact pulses planetary ring sweep");
+    Post(engine,700,odyssey::kEvSaaReload,1700);
+    Frame(engine.Sample(1710),{.05f,.12f,.14f,0},"DSS SAA_Reload clicks left trigger");
+    Post(engine,700,odyssey::kEvDssComplete,2000);
+    Check(HapticNonzero(engine.Sample(2020)) && HapticNonzero(engine.Sample(2190)), "DetailedSurfaceScanComplete plays rising double swell");
+    // FSS
+    Post(engine,700,odyssey::kEvFssZoomInFull,2600);
+    Frame(engine.Sample(2620),{.14f,.18f,.08f,.08f},"FSS SystemScan_ZoomIn_Full delivers lens lock thump");
+    Post(engine,700,odyssey::kEvFssTunedReticule,2900);
+    Frame(engine.Sample(2910),{0,.12f,.06f,.06f},"FSS tuned reticule plays crisp harmonic notch");
+    // Fuel Scooping modulated by scooping_rate & stopped on fuel_tank_full
+    Post(engine,700,odyssey::kEvFuelScoopStart,3200);
+    Check(HapticNonzero(engine.Sample(3250)), "fuel_scoop_start swells warm corona entry");
+    Parameter(engine,kGlobal,odyssey::kRtpcScoopingRate,0.1f,3500);
+    Post(engine,700,odyssey::kEvFuelReplenishStart,3500);
+    const auto scoop_low = engine.Sample(3550);
+    Parameter(engine,kGlobal,odyssey::kRtpcScoopingRate,1.0f,3600);
+    const auto scoop_high = engine.Sample(3650);
+    Check(scoop_high.low > scoop_low.low * 1.5f, "FuelScoop hum scales smoothly with global scooping_rate");
+    Post(engine,700,odyssey::kEvFuelTankFull,3800);
+    Frame(engine.Sample(3810),{.12f,.18f,.08f,.08f},"fuel_tank_full plays confirmation chime and stops FuelScoop");
+    Frame(engine.Sample(3960),{},"FuelScoop loop fades out cleanly after tank full");
+    // Neutron FSD Supercharge cancelled on Hyperdrive Jump
+    Post(engine,700,odyssey::kEvFsdSuperchargeStart,4200);
+    Check(engine.Sample(4250).high > 0.25f && engine.Sample(4250).left == 0.14f, "FSD supercharge delivers jet-cone buffet");
+    Post(engine,700,odyssey::kEvHyperdriveJump,4400);
+    Frame(engine.Sample(4560),{},"Hyperdrive jump cleanly stops FSD supercharge loop");
+    // Composition Scanner (CodexScanner)
+    Post(engine,700,odyssey::kEvCodexScanStart,5000);
+    Parameter(engine,700,odyssey::kRtpcCodexScanProgress,1.0f,5020);
+    Frame(engine.Sample(5030),{.13f,.24f,0,.20f},"CodexScanner rises with CodexScanner_ProgressProp");
+    Post(engine,700,odyssey::kEvCodexScanSuccess,5200);
+    Frame(engine.Sample(5210),{.12f,.20f,.10f,.10f},"CodexScanner_ScanSuccessful confirms scan and stops loop");
+    // Limpet Launch spatial proximity & docked quiet guard
+    Registered(engine,701);
+    Post(engine,701,2595013081u,6000,1,200.0f,0.0f);
+    Frame(engine.Sample(6020),{},"distant NPC LaunchLimpet > 160 m stays silent");
+    Post(engine,701,2595013081u,6200,1,30.0f,0.0f);
+    Check(engine.Sample(6220).low > 0.20f, "local ship LaunchLimpet delivers ventral bay thump");
+    // Interdiction Capture / Success & docked suppression
+    Post(engine,700,odyssey::kEvFuelReplenishStart,6600);
+    Post(engine,700,odyssey::kEvInterdictionCapture,6700);
+    Frame(engine.Sample(6730),{.78f,.64f,.30f,.30f},"Interdiction_Capture delivers heavy tether snap and clears FuelScoop");
+    Frame(engine.Sample(7200),{},"FuelScoop remains cleared after interdiction capture");
+    Post(engine,700,odyssey::kEvInterdictionSuccess,7500);
+    Frame(engine.Sample(7520),{.32f,.28f,.14f,.14f},"Interdiction_Success delivers crisp evasion snap");
+    // Docked-in-ship suppresses DSS/FSS/FuelScoop/Limpet/Bounty
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,8000);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,8000);
+    Post(engine,700,odyssey::kEvSaaFireProbe,8100);
+    Post(engine,700,odyssey::kEvFuelReplenishStart,8100);
+    Post(engine,701,2595013081u,8100,1,20.0f,0.0f);
+    Frame(engine.Sample(8120),{},"docked-in-ship guard suppresses space utility & exploration cues");
+  }
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/interdiction & channel mixing");
 }

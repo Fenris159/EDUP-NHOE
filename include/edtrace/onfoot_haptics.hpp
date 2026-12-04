@@ -51,25 +51,29 @@ class OnFootHaptics {
     EBreach,
     LauncherLockon,
     ShieldRecharge,
+    OxygenRecharge,
     LowVitalsHeartbeat,
     CzCapturing,
     CzContested,
     Turbolift,
     CausticBurn,
-    EscapePod
+    EscapePod,
+    FuelScoop,
+    FsdSupercharge,
+    CodexScan
   };
   struct Actor {
     std::uint64_t object = 0;
     bool registered = false, attached_known = false, attached = false, inside = false, first = false, vehicle_view = false;
     bool docked = false;
     bool ammo_known = false, fired = false, speed_known = false, locomotion_known = false;
-    bool gravity_known = false, quiet_footsteps = false, fuel_known = false;
+    bool gravity_known = false, footplant_velocity_known = false, quiet_footsteps = false, fuel_known = false;
     bool wpn_suppressed = false, wpn_boosted = false;
     bool repair_cutting = false, shield_active_known = false, shield_active = true;
     bool bleeding_out = false, data_out_of_range = false;
     float ammo = 0, speed = 0, locomotion = 0, gravity = 1.0f, footplant_velocity = 0;
     float jetpack_fuel = 1.0f, powerlink_progress = 0, analyser_progress = 0;
-    float fieldsampler_speed = 1.0f, lockon_prop = 0, shield_prop = 1.0f;
+    float fieldsampler_speed = 1.0f, ebreach_progress = 0, lockon_prop = 0, shield_prop = 1.0f;
     float health_level = 1.0f, bleedout_prop = 0, caustic_strength = 0.5f;
     std::uint32_t grenade_type = 0;
     std::uint64_t last_start = 0;
@@ -100,7 +104,8 @@ class OnFootHaptics {
   void PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration, HapticFrame peak,
                std::uint64_t attack = 0, std::uint64_t plateau = 0) noexcept;
   void DoubleTapFor(std::uint64_t object, std::uint64_t now, HapticFrame first, std::uint64_t first_ms,
-                    std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms) noexcept;
+                    std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms,
+                    std::uint64_t plateau = 0) noexcept;
   void StopHold(std::uint64_t object) noexcept;
   bool Cue(std::uint64_t now, unsigned group, std::uint64_t min_interval_ms = 30) noexcept;
   HapticFrame JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept;
@@ -109,22 +114,41 @@ class OnFootHaptics {
   HapticFrame LoopValue(const Loop& loop, std::uint64_t now) noexcept;
   void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
+  void RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
+  void StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
+  void SyncVitalsHeartbeat(std::uint64_t object, std::uint64_t now, bool effects_permitted) noexcept;
+  void HandleGlobalParameter(const OnFootInput& input, bool effects_permitted) noexcept;
   bool HandleSpatialPost(const OnFootInput& input, Actor* actor) noexcept;
   bool HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* actor) noexcept;
+  bool HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* actor) noexcept;
   void HandleState(const OnFootInput& input, bool effects_permitted) noexcept;
 
   std::array<Actor, 2048> actors_{};
   std::array<Pulse, 96> pulses_{};
   std::array<Held, 8> held_{};
   std::array<Jetpack, 8> jetpacks_{};
-  std::array<Loop, 12> loops_{};
-  std::array<std::uint64_t, 32> last_cue_{};
-  std::array<bool, 32> cue_seen_{};
+  std::array<Loop, 16> loops_{};
+  std::array<std::uint64_t, 48> last_cue_{};
+  std::array<bool, 48> cue_seen_{};
   std::uint32_t location_state_ = 0;
   std::uint32_t player_location_ = 0;
   std::uint32_t death_state_ = 0;
   std::uint32_t vessel_shutdown_state_ = 0;
+  bool player_shield_known_ = false;
+  bool player_shield_active_ = false;
+  bool vital_low_health_ = false;
+  bool vital_low_oxygen_ = false;
+  bool vital_bleeding_out_ = false;
+  bool vital_health_alarm_ = false;
+  float player_health_level_ = 1.0f;
+  float global_shield_prop_ = 0.5f;
+  float global_lockon_prop_ = 0.5f;
+  float caustic_strength_ = 0.5f;
+  float cz_capture_progress_ = 0.0f;
+  float oxygen_prop_ = 0.5f;
+  float scooping_rate_ = 0.5f;
+  float codex_scan_progress_ = 0.0f;
   bool active_ = false;
   OnFootHapticsStats stats_{};
 };
