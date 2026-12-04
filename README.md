@@ -54,28 +54,16 @@ These features use new haptic patterns keyed to mapped gameplay cues. An existin
 
 ## Settings
 
-The supplied `ed-onfoot-haptics.ini` enables added effects at 60%:
+The supplied [`ed-onfoot-haptics.ini`](config/ed-onfoot-haptics.ini) is organized into clearly labeled, commented sections separating **native restored Elite Dangerous vibrations** from **added Odyssey, ship combat, SCO, space, and SRV haptics**:
 
-```ini
-[OnFoot]
-Enabled=1
-Strength=60
+- **Part 1 — Native (`[Native]`, `[Native.Categories]`):** Lightweight output-stage (`Strength`, `MainMotors`, `TriggerMotors`, `0..200`, default `100`) and per-voice Wwise category scaling (`ShipWeapons`, `ShipImpacts`, `ShipEnginesAndModules`, `FsdAndSupercruise`, `DockingAndStations`, `Srv`, `Explosions`, `ThargoidAndEnvironment`, `TransitionsAndUI`, `Other`) without modifying native game code.
+- **Part 2 — On-Foot (`[OnFoot]`, `[OnFoot.Movement]`, `[OnFoot.Combat]`, `[OnFoot.Tools]`, `[OnFoot.SuitAndWorld]`):** Master `Enabled` / `Strength` (`0..100`, default `60`) plus individual `0..200` multipliers for every movement, combat, tool, vital, and world cue.
+- **Part 3 — Ship Combat (`[ShipCombat]`, `[ShipCombat.Weapons]`, `[ShipCombat.DefensesAndUtilities]`):** Master `Enabled` / `Strength`, `HullSizeScaling` toggle (`1` / `0`), per-weapon-family sliders, incoming player ship `ShieldImpacts`, and countermeasure/utility sliders.
+- **Part 4 — Supercruise Overdrive (`[SCO]`):** Master `Enabled` / `Strength` plus independent `EngageJolt`, `Turbulence`, and `DisengageJolt` multipliers.
+- **Part 5 — Space & SRV (`[Space]`, `[SRV]`):** Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, DSS/FSS/Composition scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, Scorpion weapons, and SRV shields.
+- **Part 6 — Controller (`[Controller]`):** `Output=auto` (4-motor GameInput / native Mac companion with XInput fallback) or `Output=xinput` (force 2-motor XInput).
 
-[SCO]
-Enabled=1
-Strength=60
-
-[ShipCombat]
-Enabled=1
-Strength=60
-
-[Controller]
-Output=auto
-```
-
-`Strength` ranges from 0 to 100. Set `Enabled=0` in `[OnFoot]`, `[SCO]`, and `[ShipCombat]` to play the original authored effects only. Keep your configuration when upgrading. To enable ship weapon feedback in an older configuration, add the `[ShipCombat]` section shown above.
-
-`Output=auto` keeps GameInput available and enables native discovery in the Mac package. For a two-motor compatibility check, set `Output=xinput` and restart Elite. This setting changes haptic output only.
+Edits to strength and category values hot-reload live every ~0.5 s while Elite Dangerous is running. Older minimal 4-section INI files and missing files fall back safely to built-in defaults. Set `Enabled=0` in `[OnFoot]`, `[ShipCombat]`, `[SCO]`, `[Space]`, and `[SRV]` and restart Elite to run native restored vibrations only.
 
 ## Compatibility and testing
 

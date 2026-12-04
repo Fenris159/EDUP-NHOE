@@ -18,6 +18,7 @@
 !/third_party/
 !/tools/
 !/docs/
+!/config/
 __pycache__/
 *.pyc
 *.dmp

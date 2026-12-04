@@ -12,6 +12,7 @@
 #include "edtrace/vr_output.hpp"
 #endif
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 namespace edtrace { namespace {
@@ -37,16 +38,32 @@ XINPUT_VIBRATION authored_request{};
 float authored_left = 0, authored_right = 0;
 HapticFrame onfoot_frame{};
 bool gamepad_focused = true, fallback_active = false;
+std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 
 WORD Word(float value) noexcept { return static_cast<WORD>(HapticUnit(value) * 65535.0f); }
-struct Mixed { XINPUT_VIBRATION main{}; float left = 0, right = 0; bool supplemental = false; };
+WORD ScaleWord(WORD value, float scale) noexcept {
+  if (scale == 1.0f) return value;
+  if (!std::isfinite(scale) || scale <= 0.0f) return 0;
+  const float scaled = static_cast<float>(value) * scale;
+  return scaled >= 65535.0f ? 65535 : static_cast<WORD>(scaled + 0.5f);
+}
+struct Mixed { XINPUT_VIBRATION main{}; float left = 0, right = 0; bool override_output = false; };
 Mixed Mix() noexcept {
+  const float main_scale = native_main_scale.load(std::memory_order_acquire);
+  const float trigger_scale = native_trigger_scale.load(std::memory_order_acquire);
+  const WORD authored_low = ScaleWord(authored_request.wLeftMotorSpeed, main_scale);
+  const WORD authored_high = ScaleWord(authored_request.wRightMotorSpeed, main_scale);
+  const float authored_l = trigger_scale == 1.0f ? HapticUnit(authored_left) : HapticUnit(authored_left * trigger_scale);
+  const float authored_r = trigger_scale == 1.0f ? HapticUnit(authored_right) : HapticUnit(authored_right * trigger_scale);
   const WORD low = Word(onfoot_frame.low), high = Word(onfoot_frame.high);
-  return {{low > authored_request.wLeftMotorSpeed ? low : authored_request.wLeftMotorSpeed,
-           high > authored_request.wRightMotorSpeed ? high : authored_request.wRightMotorSpeed},
-          HapticUnit(onfoot_frame.left) > HapticUnit(authored_left) ? HapticUnit(onfoot_frame.left) : HapticUnit(authored_left),
-          HapticUnit(onfoot_frame.right) > HapticUnit(authored_right) ? HapticUnit(onfoot_frame.right) : HapticUnit(authored_right),
-          HapticNonzero(onfoot_frame)};
+  const WORD out_low = low > authored_low ? low : authored_low;
+  const WORD out_high = high > authored_high ? high : authored_high;
+  const bool native_modified = out_low != authored_request.wLeftMotorSpeed ||
+                               out_high != authored_request.wRightMotorSpeed;
+  return {{out_low, out_high},
+          HapticUnit(onfoot_frame.left) > authored_l ? HapticUnit(onfoot_frame.left) : authored_l,
+          HapticUnit(onfoot_frame.right) > authored_r ? HapticUnit(onfoot_frame.right) : authored_r,
+          HapticNonzero(onfoot_frame) || native_modified};
 }
 
 // Slot 1 can also be used by unrelated callers. Serialize its native writes
@@ -178,7 +195,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     authored_left = mixed.left; authored_right = mixed.right; mixed = Mix();
   }
   selected_request_known = known; selected_request = mixed.main; selected_left = mixed.left; selected_right = mixed.right;
-  selected_override = managed && known && mixed.supplemental;
+  selected_override = managed && known && mixed.override_output;
   const auto gameinput = GameInputOutputGetStats();
   const bool trigger_output = (gameinput.selected && (gameinput.supported_motors & 12) == 12)
 #ifdef ED_CROSSOVER_COMPAT
@@ -330,5 +347,12 @@ void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   selected_request_known = saved_known; selected_override = saved_override; selected_request = saved_request;
   ReleaseSRWLockExclusive(&mixer_lock);
   selected_left = saved_left; selected_right = saved_right; SetLastError(incoming);
+}
+void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexcept {
+  const auto clamp = [](float v) noexcept {
+    return !std::isfinite(v) ? 1.0f : v <= 0.0f ? 0.0f : v >= 4.0f ? 4.0f : v;
+  };
+  native_main_scale.store(clamp(main_scale), std::memory_order_release);
+  native_trigger_scale.store(clamp(trigger_scale), std::memory_order_release);
 }
 }

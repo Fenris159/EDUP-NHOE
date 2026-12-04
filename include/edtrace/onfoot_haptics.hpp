@@ -1,5 +1,6 @@
 #pragma once
 #include "edtrace/haptic_frame.hpp"
+#include "edtrace/haptics_config.hpp"
 #include <array>
 #include <cstdint>
 
@@ -36,11 +37,54 @@ struct OnFootHapticsStats {
 class OnFootHaptics {
  public:
   void SetActive(bool active) noexcept;
+  void SetScales(const OnFootCategoryScales& scales) noexcept { scales_ = scales; }
   void Accept(const OnFootInput& input, bool effects_permitted = true) noexcept;
   HapticFrame Sample(std::uint64_t milliseconds) noexcept;
   void Reset() noexcept;
   OnFootHapticsStats Stats() const noexcept { return stats_; }
  private:
+  enum class Aspect : std::uint8_t {
+    None = 0,
+    Footsteps,
+    JumpTakeoff,
+    Landings,
+    HardLandings,
+    CrouchAndFlora,
+    Jetpack,
+    Turbolift,
+    Weapons,
+    WeaponHandling,
+    Melee,
+    Grenades,
+    NearbyExplosions,
+    BulletWhizzbys,
+    IncomingDamage,
+    SuitShields,
+    HitConfirmations,
+    ArcCutter,
+    EnergyLink,
+    ProfileAnalyser,
+    GeneticSampler,
+    EBreach,
+    VitalsAndHeartbeat,
+    VisorAndAirlock,
+    PickupsAndUI,
+    ConflictZones,
+    ShipShieldImpacts,
+    FuelScooping,
+    FsdSupercharge,
+    SurfaceScannerDSS,
+    SystemScannerFSS,
+    CompositionScanner,
+    Limpets,
+    HatchBreakerAlarm,
+    Interdiction,
+    CausticAndThargoid,
+    EscapePod,
+    ScorpionTurret,
+    ScorpionMissile,
+    SrvShields
+  };
   enum class LoopKind : std::uint8_t {
     None = 0,
     ArcCutter,
@@ -89,8 +133,9 @@ class OnFootHaptics {
     std::uint64_t object = 0, start = 0, end = 0;
     HapticFrame peak{};
     std::uint64_t attack = 0, plateau = 0;
+    Aspect aspect = Aspect::None;
   };
-  struct Held { std::uint64_t object = 0, deadline = 0; HapticFrame value{}; };
+  struct Held { std::uint64_t object = 0, deadline = 0; HapticFrame value{}; Aspect aspect = Aspect::None; };
   struct Jetpack {
     std::uint64_t object = 0, start = 0, deadline = 0, cutoff = 0;
     bool stopping = false;
@@ -107,12 +152,14 @@ class OnFootHaptics {
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
   bool PlayerDockedInShip() const noexcept;
   void PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
-                std::uint64_t attack = 0, std::uint64_t plateau = 0) noexcept;
+                std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
   void PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration, HapticFrame peak,
-               std::uint64_t attack = 0, std::uint64_t plateau = 0) noexcept;
+               std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
   void DoubleTapFor(std::uint64_t object, std::uint64_t now, HapticFrame first, std::uint64_t first_ms,
                     std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms,
-                    std::uint64_t plateau = 0) noexcept;
+                    std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
+  float EffectiveScale(Aspect aspect) const noexcept;
+  static Aspect LoopAspect(LoopKind kind) noexcept;
   void StopHold(std::uint64_t object) noexcept;
   bool Cue(std::uint64_t now, unsigned group, std::uint64_t min_interval_ms = 30) noexcept;
   HapticFrame JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept;
@@ -164,6 +211,7 @@ class OnFootHaptics {
   float drone_task_progress_ = 0.0f;
   float motherlode_scan_prop_ = 0.0f;
   bool active_ = false;
+  OnFootCategoryScales scales_{};
   OnFootHapticsStats stats_{};
 };
 }  // namespace edtrace

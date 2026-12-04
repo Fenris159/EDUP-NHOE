@@ -20,6 +20,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/gameinput_compat_hid.hpp"
 #include "edtrace/authored_triggers.hpp"
 #include "edtrace/authored_trigger_trace.hpp"
+#include "edtrace/haptics_config.hpp"
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/onfoot_runtime.hpp"
 #ifdef ED_VR_HAPTICS_MIRROR
@@ -116,14 +117,62 @@ bool Profile(std::uintptr_t image, std::size_t& size) noexcept {
   }
   return true;
 }
-float FeedbackStrength(const std::wstring& path, const wchar_t* section) noexcept {
-  std::array<wchar_t,32> text{};
-  GetPrivateProfileStringW(section,L"Strength",L"60",text.data(),static_cast<DWORD>(text.size()),path.c_str());
-  wchar_t* end = nullptr; long value = std::wcstol(text.data(),&end,10);
-  if (end == text.data() || *end) return .6f;
-  if (value < 0) value = 0;
-  if (value > 100) value = 100;
-  return static_cast<float>(value) / 100.0f;
+struct ConfigFileStamp {
+  bool exists = false;
+  DWORD size_low = 0, size_high = 0;
+  FILETIME write_time{};
+};
+bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
+                           HapticsConfig& config, bool force) noexcept {
+  try {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    const bool exists = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) != 0 &&
+                        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    if (!exists) {
+      const bool changed = force || stamp.exists;
+      stamp = {};
+      if (changed) config = HapticsConfig{};
+      return changed;
+    }
+    const bool same = !force && stamp.exists &&
+                      stamp.size_low == info.nFileSizeLow && stamp.size_high == info.nFileSizeHigh &&
+                      stamp.write_time.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
+                      stamp.write_time.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime;
+    if (same) return false;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
+      return false;
+    }
+    constexpr std::size_t kMaxConfigBytes = 262144;
+    std::string contents;
+    std::array<char, 8192> chunk{};
+    DWORD read_bytes = 0;
+    bool ok = true;
+    while (contents.size() < kMaxConfigBytes) {
+      const DWORD want = static_cast<DWORD>(
+          (kMaxConfigBytes - contents.size()) < chunk.size() ? (kMaxConfigBytes - contents.size()) : chunk.size());
+      if (!ReadFile(file, chunk.data(), want, &read_bytes, nullptr)) { ok = false; break; }
+      if (!read_bytes) break;
+      contents.append(chunk.data(), read_bytes);
+    }
+    CloseHandle(file);
+    if (!ok) {
+      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
+      return false;
+    }
+    stamp = {true, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime};
+    config = ParseHapticsConfigIni(contents.data(), contents.size());
+    return true;
+  } catch (...) {
+    if (force) { stamp = {}; config = HapticsConfig{}; return true; }
+    return false;
+  }
+}
+void ApplyNativeConfig(const HapticsConfig& config) noexcept {
+  XInputOutputSetNativeStrength(config.native.EffectiveMainScale(), config.native.EffectiveTriggerScale());
+  SetNativeMotionCategoryScales(config.native);
 }
 void SaveStatus() noexcept {
   try {
@@ -261,8 +310,14 @@ DWORD WINAPI Run(void*) noexcept {
     const auto executable = Path(nullptr);
     const auto directory = executable.substr(0, executable.find_last_of(L"\\/"));
     const auto onfoot_config = directory + L"\\ed-onfoot-haptics.ini";
+    ConfigFileStamp config_stamp{};
+    HapticsConfig config{};
+    LoadHapticsConfigFile(onfoot_config, config_stamp, config, true);
+    ApplyNativeConfig(config);
     std::array<wchar_t,16> output_mode{};
-    GetPrivateProfileStringW(L"Controller",L"Output",L"auto",output_mode.data(),static_cast<DWORD>(output_mode.size()),onfoot_config.c_str());
+    for (std::size_t i = 0; i + 1 < output_mode.size() && config.controller_output[i]; ++i) {
+      output_mode[i] = static_cast<wchar_t>(static_cast<unsigned char>(config.controller_output[i]));
+    }
 #ifdef ED_CROSSOVER_COMPAT
     const auto preference = ParseMacOutputPreference(output_mode.data());
     const bool use_gameinput = preference.gameinput;
@@ -314,10 +369,10 @@ DWORD WINAPI Run(void*) noexcept {
 #ifdef ED_VR_HAPTICS_MIRROR
     VrOutputStart(GetPrivateProfileIntW(L"VR",L"Enabled",1,(directory+L"\\ed-vr-haptics.ini").c_str())==1);
 #endif
-    const bool feedback_requested = GetPrivateProfileIntW(L"OnFoot",L"Enabled",0,onfoot_config.c_str()) == 1;
-    const bool ship_requested = GetPrivateProfileIntW(L"ShipCombat",L"Enabled",0,onfoot_config.c_str()) == 1;
-    const bool sco_requested = GetPrivateProfileIntW(L"SCO",L"Enabled",1,onfoot_config.c_str()) == 1;
-    const bool supplemental_requested = feedback_requested || ship_requested || sco_requested;
+    const bool feedback_requested = config.AnyOnFootEngineEnabled();
+    const bool ship_requested = config.ship_combat_enabled;
+    const bool sco_requested = config.sco_enabled;
+    const bool supplemental_requested = config.AnySupplementalEnabled();
     capture_claim = ClaimCaptureRequest(onfoot_marker.c_str());
     bool feedback_allowed = feedback_requested;
     bool ship_allowed = ship_requested;
@@ -326,11 +381,12 @@ DWORD WINAPI Run(void*) noexcept {
     // routing. Each native writer also enforces its own monotonic deadline.
     if (capture_claim)
       trigger_trace_error.store(StartAuthoredTriggerTrace(image, size, true, log_directory.c_str()));
-    if (supplemental_requested)
-      StartOnFootFeedback(FeedbackStrength(onfoot_config,L"OnFoot"),ship_requested,
-                          FeedbackStrength(onfoot_config,L"ShipCombat"),feedback_requested,
-                          &PostAuthoredShipMotion,&CancelAuthoredShipMotion,
-                          sco_requested,FeedbackStrength(onfoot_config,L"SCO"));
+    if (supplemental_requested) {
+      StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
+                          feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
+                          sco_requested, config.sco_strength);
+      ApplyHapticsConfig(config);
+    }
     const auto consumer = supplemental_requested ? &QueueOnFootInput : nullptr;
     const auto ship_begin = ship_requested ? &BeginShipWeaponInput : nullptr;
     const DWORD source_result = consumer ? StartOnFootEventSources(image,size,true,consumer,ship_begin) :
@@ -412,17 +468,14 @@ DWORD WINAPI Run(void*) noexcept {
       ServiceAuthoredShipMotion();
       if (++control_ticks >= 25) {
         control_ticks = 0;
-        if (feedback_requested) {
-          feedback_allowed = GetPrivateProfileIntW(L"OnFoot",L"Enabled",0,onfoot_config.c_str()) == 1;
-          SetOnFootFeedbackStrength(FeedbackStrength(onfoot_config,L"OnFoot"));
-        }
-        if (ship_requested) {
-          ship_allowed = GetPrivateProfileIntW(L"ShipCombat",L"Enabled",0,onfoot_config.c_str()) == 1;
-          SetShipWeaponFeedbackStrength(FeedbackStrength(onfoot_config,L"ShipCombat"));
-        }
-        if (sco_requested) {
-          sco_allowed = GetPrivateProfileIntW(L"SCO",L"Enabled",1,onfoot_config.c_str()) == 1;
-          SetScoFeedbackStrength(FeedbackStrength(onfoot_config,L"SCO"));
+        if (LoadHapticsConfigFile(onfoot_config, config_stamp, config, false)) {
+          ApplyNativeConfig(config);
+          if (supplemental_requested) {
+            ApplyHapticsConfig(config);
+            feedback_allowed = feedback_requested && config.AnyOnFootEngineEnabled();
+            ship_allowed = ship_requested && config.ship_combat_enabled;
+            sco_allowed = sco_requested && config.sco_enabled;
+          }
         }
         const auto capture = GetOnFootEventTraceStats();
         const auto trigger_capture = GetAuthoredTriggerTraceStats();

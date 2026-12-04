@@ -1,0 +1,378 @@
+#include "edtrace/haptics_config.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+namespace edtrace {
+namespace {
+
+struct NativeCategoryEntry {
+  std::uint32_t sound_id;
+  NativeMotionCategory category;
+};
+
+// Statically verified partition of all 214 bank-attributed native Frontier
+// Motion195 SoundIDs across 9 gameplay categories (sorted ascending for binary
+// search). Remaining shared-only SoundIDs fall back to NativeMotionCategory::Other.
+constexpr std::array<NativeCategoryEntry, 214> kNativeMotionCategories{{
+    {3425088u, NativeMotionCategory::ShipEnginesAndModules}, {4173161u, NativeMotionCategory::ShipEnginesAndModules}, {5062203u, NativeMotionCategory::ShipEnginesAndModules}, {6069332u, NativeMotionCategory::DockingAndStations},
+    {11456299u, NativeMotionCategory::ShipEnginesAndModules}, {15548333u, NativeMotionCategory::ShipImpacts}, {21507359u, NativeMotionCategory::ThargoidAndEnvironment}, {26212280u, NativeMotionCategory::DockingAndStations},
+    {27840318u, NativeMotionCategory::FsdAndSupercruise}, {32349077u, NativeMotionCategory::ThargoidAndEnvironment}, {32643089u, NativeMotionCategory::ThargoidAndEnvironment}, {42053122u, NativeMotionCategory::Srv},
+    {51649308u, NativeMotionCategory::ThargoidAndEnvironment}, {54978780u, NativeMotionCategory::DockingAndStations}, {56672564u, NativeMotionCategory::ShipEnginesAndModules}, {60810340u, NativeMotionCategory::ShipEnginesAndModules},
+    {63459812u, NativeMotionCategory::Explosions}, {64314879u, NativeMotionCategory::ThargoidAndEnvironment}, {71449824u, NativeMotionCategory::ShipEnginesAndModules}, {71501747u, NativeMotionCategory::ThargoidAndEnvironment},
+    {79406934u, NativeMotionCategory::ShipWeapons}, {82024257u, NativeMotionCategory::DockingAndStations}, {82927808u, NativeMotionCategory::ShipEnginesAndModules}, {86602949u, NativeMotionCategory::FsdAndSupercruise},
+    {90912609u, NativeMotionCategory::DockingAndStations}, {97086610u, NativeMotionCategory::TransitionsAndUI}, {97129950u, NativeMotionCategory::ShipEnginesAndModules}, {119884798u, NativeMotionCategory::DockingAndStations},
+    {123620126u, NativeMotionCategory::ThargoidAndEnvironment}, {128642631u, NativeMotionCategory::Srv}, {131727775u, NativeMotionCategory::Srv}, {136145227u, NativeMotionCategory::DockingAndStations},
+    {137621748u, NativeMotionCategory::Srv}, {141084141u, NativeMotionCategory::DockingAndStations}, {145170506u, NativeMotionCategory::ShipWeapons}, {157802813u, NativeMotionCategory::DockingAndStations},
+    {164254268u, NativeMotionCategory::FsdAndSupercruise}, {168119642u, NativeMotionCategory::FsdAndSupercruise}, {170319243u, NativeMotionCategory::ThargoidAndEnvironment}, {173149469u, NativeMotionCategory::ShipEnginesAndModules},
+    {180796062u, NativeMotionCategory::DockingAndStations}, {182063117u, NativeMotionCategory::DockingAndStations}, {182352019u, NativeMotionCategory::Explosions}, {187999707u, NativeMotionCategory::ShipEnginesAndModules},
+    {188469293u, NativeMotionCategory::ShipWeapons}, {192245096u, NativeMotionCategory::ShipImpacts}, {194386481u, NativeMotionCategory::TransitionsAndUI}, {196214670u, NativeMotionCategory::ShipEnginesAndModules},
+    {204259877u, NativeMotionCategory::ThargoidAndEnvironment}, {206254796u, NativeMotionCategory::ThargoidAndEnvironment}, {227025062u, NativeMotionCategory::ThargoidAndEnvironment}, {233105847u, NativeMotionCategory::Srv},
+    {233203031u, NativeMotionCategory::ShipEnginesAndModules}, {244522901u, NativeMotionCategory::ThargoidAndEnvironment}, {249057626u, NativeMotionCategory::FsdAndSupercruise}, {252276625u, NativeMotionCategory::ShipEnginesAndModules},
+    {254925213u, NativeMotionCategory::DockingAndStations}, {258386128u, NativeMotionCategory::TransitionsAndUI}, {265834928u, NativeMotionCategory::ShipImpacts}, {270767332u, NativeMotionCategory::ShipImpacts},
+    {278422917u, NativeMotionCategory::Srv}, {286333155u, NativeMotionCategory::DockingAndStations}, {299619112u, NativeMotionCategory::DockingAndStations}, {306734221u, NativeMotionCategory::Srv},
+    {308898864u, NativeMotionCategory::Srv}, {326559482u, NativeMotionCategory::ThargoidAndEnvironment}, {330154593u, NativeMotionCategory::DockingAndStations}, {339139831u, NativeMotionCategory::DockingAndStations},
+    {344784866u, NativeMotionCategory::Srv}, {368972499u, NativeMotionCategory::DockingAndStations}, {374970808u, NativeMotionCategory::DockingAndStations}, {375562314u, NativeMotionCategory::ThargoidAndEnvironment},
+    {378110737u, NativeMotionCategory::ShipEnginesAndModules}, {379911245u, NativeMotionCategory::DockingAndStations}, {382761161u, NativeMotionCategory::Explosions}, {384611961u, NativeMotionCategory::Srv},
+    {401245079u, NativeMotionCategory::Srv}, {402553943u, NativeMotionCategory::ShipEnginesAndModules}, {403698315u, NativeMotionCategory::ShipEnginesAndModules}, {404287781u, NativeMotionCategory::ShipEnginesAndModules},
+    {404617824u, NativeMotionCategory::DockingAndStations}, {405916301u, NativeMotionCategory::FsdAndSupercruise}, {411506506u, NativeMotionCategory::Srv}, {414248664u, NativeMotionCategory::DockingAndStations},
+    {415992371u, NativeMotionCategory::DockingAndStations}, {418190018u, NativeMotionCategory::ThargoidAndEnvironment}, {420244414u, NativeMotionCategory::ThargoidAndEnvironment}, {420817721u, NativeMotionCategory::ThargoidAndEnvironment},
+    {426995427u, NativeMotionCategory::ShipImpacts}, {435864621u, NativeMotionCategory::DockingAndStations}, {438114904u, NativeMotionCategory::ShipEnginesAndModules}, {458403995u, NativeMotionCategory::DockingAndStations},
+    {472938264u, NativeMotionCategory::Srv}, {473660302u, NativeMotionCategory::DockingAndStations}, {473798009u, NativeMotionCategory::ThargoidAndEnvironment}, {478680721u, NativeMotionCategory::ShipImpacts},
+    {488680258u, NativeMotionCategory::ShipEnginesAndModules}, {491096459u, NativeMotionCategory::DockingAndStations}, {492031167u, NativeMotionCategory::DockingAndStations}, {499842845u, NativeMotionCategory::ShipEnginesAndModules},
+    {499966506u, NativeMotionCategory::DockingAndStations}, {507337033u, NativeMotionCategory::ThargoidAndEnvironment}, {509887258u, NativeMotionCategory::TransitionsAndUI}, {512563849u, NativeMotionCategory::DockingAndStations},
+    {516671329u, NativeMotionCategory::DockingAndStations}, {516691209u, NativeMotionCategory::Srv}, {520263555u, NativeMotionCategory::DockingAndStations}, {533395630u, NativeMotionCategory::ShipWeapons},
+    {539656707u, NativeMotionCategory::ThargoidAndEnvironment}, {546263177u, NativeMotionCategory::ShipEnginesAndModules}, {551598453u, NativeMotionCategory::DockingAndStations}, {553086230u, NativeMotionCategory::DockingAndStations},
+    {553243862u, NativeMotionCategory::ShipImpacts}, {556505350u, NativeMotionCategory::ShipEnginesAndModules}, {558666123u, NativeMotionCategory::ShipEnginesAndModules}, {574187042u, NativeMotionCategory::TransitionsAndUI},
+    {577328945u, NativeMotionCategory::DockingAndStations}, {578474653u, NativeMotionCategory::DockingAndStations}, {579882607u, NativeMotionCategory::DockingAndStations}, {580022560u, NativeMotionCategory::DockingAndStations},
+    {581494226u, NativeMotionCategory::ShipEnginesAndModules}, {590755215u, NativeMotionCategory::Srv}, {591148932u, NativeMotionCategory::ShipImpacts}, {596065715u, NativeMotionCategory::ShipEnginesAndModules},
+    {603993900u, NativeMotionCategory::ShipEnginesAndModules}, {604595772u, NativeMotionCategory::Srv}, {607954212u, NativeMotionCategory::ThargoidAndEnvironment}, {614129155u, NativeMotionCategory::DockingAndStations},
+    {614190459u, NativeMotionCategory::Srv}, {629223469u, NativeMotionCategory::Srv}, {630039697u, NativeMotionCategory::DockingAndStations}, {651605969u, NativeMotionCategory::FsdAndSupercruise},
+    {660553154u, NativeMotionCategory::Srv}, {665334483u, NativeMotionCategory::ShipWeapons}, {665447107u, NativeMotionCategory::ThargoidAndEnvironment}, {666160768u, NativeMotionCategory::ThargoidAndEnvironment},
+    {669814469u, NativeMotionCategory::DockingAndStations}, {672024054u, NativeMotionCategory::ShipEnginesAndModules}, {672077903u, NativeMotionCategory::ThargoidAndEnvironment}, {677601954u, NativeMotionCategory::DockingAndStations},
+    {689694108u, NativeMotionCategory::ShipEnginesAndModules}, {690204590u, NativeMotionCategory::ThargoidAndEnvironment}, {691099191u, NativeMotionCategory::ShipEnginesAndModules}, {700670546u, NativeMotionCategory::Srv},
+    {701409697u, NativeMotionCategory::DockingAndStations}, {710270306u, NativeMotionCategory::Srv}, {718188759u, NativeMotionCategory::DockingAndStations}, {721868256u, NativeMotionCategory::ShipEnginesAndModules},
+    {725528370u, NativeMotionCategory::FsdAndSupercruise}, {733615798u, NativeMotionCategory::ShipEnginesAndModules}, {734432170u, NativeMotionCategory::Srv}, {735307952u, NativeMotionCategory::ShipEnginesAndModules},
+    {735968555u, NativeMotionCategory::DockingAndStations}, {736463990u, NativeMotionCategory::FsdAndSupercruise}, {739998741u, NativeMotionCategory::ShipEnginesAndModules}, {741710924u, NativeMotionCategory::ShipEnginesAndModules},
+    {742925220u, NativeMotionCategory::DockingAndStations}, {743280658u, NativeMotionCategory::ShipImpacts}, {746553793u, NativeMotionCategory::Srv}, {746558265u, NativeMotionCategory::ThargoidAndEnvironment},
+    {746786018u, NativeMotionCategory::FsdAndSupercruise}, {763934863u, NativeMotionCategory::DockingAndStations}, {770052991u, NativeMotionCategory::Explosions}, {771613247u, NativeMotionCategory::ShipEnginesAndModules},
+    {786260738u, NativeMotionCategory::ShipEnginesAndModules}, {792741682u, NativeMotionCategory::Srv}, {806171194u, NativeMotionCategory::DockingAndStations}, {824511860u, NativeMotionCategory::DockingAndStations},
+    {824869730u, NativeMotionCategory::DockingAndStations}, {833292933u, NativeMotionCategory::Explosions}, {836002623u, NativeMotionCategory::ShipImpacts}, {842017572u, NativeMotionCategory::DockingAndStations},
+    {844354325u, NativeMotionCategory::ShipEnginesAndModules}, {852672467u, NativeMotionCategory::FsdAndSupercruise}, {857804454u, NativeMotionCategory::DockingAndStations}, {858283208u, NativeMotionCategory::DockingAndStations},
+    {860079277u, NativeMotionCategory::Srv}, {860735002u, NativeMotionCategory::Srv}, {869039904u, NativeMotionCategory::ShipImpacts}, {870205113u, NativeMotionCategory::ThargoidAndEnvironment},
+    {878070447u, NativeMotionCategory::Srv}, {883895446u, NativeMotionCategory::ThargoidAndEnvironment}, {886794084u, NativeMotionCategory::ShipImpacts}, {887430814u, NativeMotionCategory::DockingAndStations},
+    {892441618u, NativeMotionCategory::ShipEnginesAndModules}, {893195984u, NativeMotionCategory::DockingAndStations}, {909383135u, NativeMotionCategory::ThargoidAndEnvironment}, {914498694u, NativeMotionCategory::Srv},
+    {914616105u, NativeMotionCategory::DockingAndStations}, {918082550u, NativeMotionCategory::ThargoidAndEnvironment}, {929785024u, NativeMotionCategory::Srv}, {930164147u, NativeMotionCategory::Srv},
+    {942997056u, NativeMotionCategory::ShipImpacts}, {955617653u, NativeMotionCategory::DockingAndStations}, {959153783u, NativeMotionCategory::ThargoidAndEnvironment}, {961804955u, NativeMotionCategory::ShipWeapons},
+    {965932118u, NativeMotionCategory::DockingAndStations}, {969253487u, NativeMotionCategory::FsdAndSupercruise}, {975730134u, NativeMotionCategory::ThargoidAndEnvironment}, {998479928u, NativeMotionCategory::DockingAndStations},
+    {1027289677u, NativeMotionCategory::ShipEnginesAndModules}, {1029655199u, NativeMotionCategory::Srv}, {1033564318u, NativeMotionCategory::DockingAndStations}, {1035875107u, NativeMotionCategory::Srv},
+    {1042484033u, NativeMotionCategory::ShipEnginesAndModules}, {1042650795u, NativeMotionCategory::ShipImpacts}, {1045017728u, NativeMotionCategory::ShipEnginesAndModules}, {1049883123u, NativeMotionCategory::ShipEnginesAndModules},
+    {1050521581u, NativeMotionCategory::ThargoidAndEnvironment}, {1054161041u, NativeMotionCategory::Srv}, {1064061319u, NativeMotionCategory::ShipEnginesAndModules}, {1068398848u, NativeMotionCategory::DockingAndStations},
+    {1071234404u, NativeMotionCategory::DockingAndStations}, {1072199030u, NativeMotionCategory::ThargoidAndEnvironment},
+}};
+
+constexpr bool NativeTableSorted() noexcept {
+  for (std::size_t i = 1; i < kNativeMotionCategories.size(); ++i) {
+    if (kNativeMotionCategories[i - 1].sound_id >= kNativeMotionCategories[i].sound_id) return false;
+  }
+  return true;
+}
+static_assert(NativeTableSorted(), "kNativeMotionCategories must be strictly ascending");
+
+std::array<std::atomic<float>, static_cast<std::size_t>(NativeMotionCategory::Count)> g_native_category_scales{{
+    1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f}};
+
+char AsciiLower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (AsciiLower(a[i]) != AsciiLower(b[i])) return false;
+  }
+  return true;
+}
+
+std::string_view Trim(std::string_view text) noexcept {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n'))
+    text.remove_prefix(1);
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
+    text.remove_suffix(1);
+  return text;
+}
+
+std::string_view StripInlineComment(std::string_view text) noexcept {
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == ';' || text[i] == '#') return Trim(text.substr(0, i));
+  }
+  return Trim(text);
+}
+
+bool ParseInt(std::string_view text, long& out) noexcept {
+  text = Trim(text);
+  if (text.empty()) return false;
+  bool negative = false;
+  std::size_t index = 0;
+  if (text[0] == '-' || text[0] == '+') {
+    negative = text[0] == '-';
+    index = 1;
+    if (index == text.size()) return false;
+  }
+  long value = 0;
+  for (; index < text.size(); ++index) {
+    const char c = text[index];
+    if (c < '0' || c > '9') return false;
+    if (value < 1000000L) value = value * 10L + (c - '0');
+  }
+  out = negative ? -value : value;
+  return true;
+}
+
+bool ParsePercent(std::string_view text, long max_percent, float& out) noexcept {
+  long parsed = 0;
+  if (!ParseInt(text, parsed)) return false;
+  if (parsed < 0) parsed = 0;
+  if (parsed > max_percent) parsed = max_percent;
+  out = static_cast<float>(parsed) / 100.0f;
+  return true;
+}
+
+bool ParseBool(std::string_view text, bool& out) noexcept {
+  text = Trim(text);
+  if (text.empty()) return false;
+  if (EqualsIgnoreCase(text, "1") || EqualsIgnoreCase(text, "true") ||
+      EqualsIgnoreCase(text, "yes") || EqualsIgnoreCase(text, "on")) {
+    out = true;
+    return true;
+  }
+  if (EqualsIgnoreCase(text, "0") || EqualsIgnoreCase(text, "false") ||
+      EqualsIgnoreCase(text, "no") || EqualsIgnoreCase(text, "off")) {
+    out = false;
+    return true;
+  }
+  return false;
+}
+
+void ApplyKeyValue(std::string_view section, std::string_view key, std::string_view value,
+                   HapticsConfig& config, bool& space_enabled_set, bool& space_strength_set,
+                   bool& srv_enabled_set, bool& srv_strength_set) noexcept {
+  if (EqualsIgnoreCase(section, "Native")) {
+    if (EqualsIgnoreCase(key, "Strength")) ParsePercent(value, 200, config.native.strength);
+    else if (EqualsIgnoreCase(key, "MainMotors")) ParsePercent(value, 200, config.native.main_motors);
+    else if (EqualsIgnoreCase(key, "TriggerMotors")) ParsePercent(value, 200, config.native.trigger_motors);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "Native.Categories")) {
+    if (EqualsIgnoreCase(key, "ShipWeapons")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::ShipWeapons));
+    else if (EqualsIgnoreCase(key, "ShipImpacts")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::ShipImpacts));
+    else if (EqualsIgnoreCase(key, "ShipEnginesAndModules")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::ShipEnginesAndModules));
+    else if (EqualsIgnoreCase(key, "FsdAndSupercruise")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::FsdAndSupercruise));
+    else if (EqualsIgnoreCase(key, "DockingAndStations")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::DockingAndStations));
+    else if (EqualsIgnoreCase(key, "Srv")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::Srv));
+    else if (EqualsIgnoreCase(key, "Explosions")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::Explosions));
+    else if (EqualsIgnoreCase(key, "ThargoidAndEnvironment")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::ThargoidAndEnvironment));
+    else if (EqualsIgnoreCase(key, "TransitionsAndUI")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::TransitionsAndUI));
+    else if (EqualsIgnoreCase(key, "Other")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::Other));
+    return;
+  }
+  if (EqualsIgnoreCase(section, "OnFoot")) {
+    if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, config.onfoot_enabled);
+    else if (EqualsIgnoreCase(key, "Strength")) ParsePercent(value, 100, config.onfoot_strength);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "OnFoot.Movement")) {
+    if (EqualsIgnoreCase(key, "Footsteps")) ParsePercent(value, 200, config.onfoot_scales.footsteps);
+    else if (EqualsIgnoreCase(key, "JumpTakeoff")) ParsePercent(value, 200, config.onfoot_scales.jump_takeoff);
+    else if (EqualsIgnoreCase(key, "Landings")) ParsePercent(value, 200, config.onfoot_scales.landings);
+    else if (EqualsIgnoreCase(key, "HardLandings")) ParsePercent(value, 200, config.onfoot_scales.hard_landings);
+    else if (EqualsIgnoreCase(key, "CrouchAndFlora")) ParsePercent(value, 200, config.onfoot_scales.crouch_and_flora);
+    else if (EqualsIgnoreCase(key, "Jetpack")) ParsePercent(value, 200, config.onfoot_scales.jetpack);
+    else if (EqualsIgnoreCase(key, "Turbolift")) ParsePercent(value, 200, config.onfoot_scales.turbolift);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "OnFoot.Combat")) {
+    if (EqualsIgnoreCase(key, "Weapons")) ParsePercent(value, 200, config.onfoot_scales.weapons);
+    else if (EqualsIgnoreCase(key, "WeaponHandling")) ParsePercent(value, 200, config.onfoot_scales.weapon_handling);
+    else if (EqualsIgnoreCase(key, "Melee")) ParsePercent(value, 200, config.onfoot_scales.melee);
+    else if (EqualsIgnoreCase(key, "Grenades")) ParsePercent(value, 200, config.onfoot_scales.grenades);
+    else if (EqualsIgnoreCase(key, "NearbyExplosions")) ParsePercent(value, 200, config.onfoot_scales.nearby_explosions);
+    else if (EqualsIgnoreCase(key, "BulletWhizzbys")) ParsePercent(value, 200, config.onfoot_scales.bullet_whizzbys);
+    else if (EqualsIgnoreCase(key, "IncomingDamage")) ParsePercent(value, 200, config.onfoot_scales.incoming_damage);
+    else if (EqualsIgnoreCase(key, "SuitShields")) ParsePercent(value, 200, config.onfoot_scales.suit_shields);
+    else if (EqualsIgnoreCase(key, "HitConfirmations")) ParsePercent(value, 200, config.onfoot_scales.hit_confirmations);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "OnFoot.Tools")) {
+    if (EqualsIgnoreCase(key, "ArcCutter")) ParsePercent(value, 200, config.onfoot_scales.arc_cutter);
+    else if (EqualsIgnoreCase(key, "EnergyLink")) ParsePercent(value, 200, config.onfoot_scales.energy_link);
+    else if (EqualsIgnoreCase(key, "ProfileAnalyser")) ParsePercent(value, 200, config.onfoot_scales.profile_analyser);
+    else if (EqualsIgnoreCase(key, "GeneticSampler")) ParsePercent(value, 200, config.onfoot_scales.genetic_sampler);
+    else if (EqualsIgnoreCase(key, "EBreach")) ParsePercent(value, 200, config.onfoot_scales.ebreach);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "OnFoot.SuitAndWorld")) {
+    if (EqualsIgnoreCase(key, "VitalsAndHeartbeat")) ParsePercent(value, 200, config.onfoot_scales.vitals_and_heartbeat);
+    else if (EqualsIgnoreCase(key, "VisorAndAirlock")) ParsePercent(value, 200, config.onfoot_scales.visor_and_airlock);
+    else if (EqualsIgnoreCase(key, "PickupsAndUI")) ParsePercent(value, 200, config.onfoot_scales.pickups_and_ui);
+    else if (EqualsIgnoreCase(key, "ConflictZones")) ParsePercent(value, 200, config.onfoot_scales.conflict_zones);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "ShipCombat")) {
+    if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, config.ship_combat_enabled);
+    else if (EqualsIgnoreCase(key, "Strength")) ParsePercent(value, 100, config.ship_combat_strength);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "ShipCombat.Weapons")) {
+    if (EqualsIgnoreCase(key, "HullSizeScaling")) ParseBool(value, config.ship_scales.hull_size_scaling);
+    else if (EqualsIgnoreCase(key, "BeamLasers")) ParsePercent(value, 200, config.ship_scales.beam_lasers);
+    else if (EqualsIgnoreCase(key, "PulseAndBurstLasers")) ParsePercent(value, 200, config.ship_scales.pulse_and_burst_lasers);
+    else if (EqualsIgnoreCase(key, "Multicannons")) ParsePercent(value, 200, config.ship_scales.multicannons);
+    else if (EqualsIgnoreCase(key, "PlasmaAndRepeaters")) ParsePercent(value, 200, config.ship_scales.plasma_and_repeaters);
+    else if (EqualsIgnoreCase(key, "FragmentAndFlak")) ParsePercent(value, 200, config.ship_scales.fragment_and_flak);
+    else if (EqualsIgnoreCase(key, "MissilesTorpedoesMines")) ParsePercent(value, 200, config.ship_scales.missiles_torpedoes_mines);
+    else if (EqualsIgnoreCase(key, "MiningTools")) ParsePercent(value, 200, config.ship_scales.mining_tools);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "ShipCombat.DefensesAndUtilities")) {
+    if (EqualsIgnoreCase(key, "ShieldImpacts")) ParsePercent(value, 200, config.onfoot_scales.ship_shield_impacts);
+    else if (EqualsIgnoreCase(key, "HeatAndCausticSinks")) ParsePercent(value, 200, config.ship_scales.heat_and_caustic_sinks);
+    else if (EqualsIgnoreCase(key, "ChaffAndPointDefence")) ParsePercent(value, 200, config.ship_scales.chaff_and_point_defence);
+    else if (EqualsIgnoreCase(key, "EcmAndNeutraliser")) ParsePercent(value, 200, config.ship_scales.ecm_and_neutraliser);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "SCO")) {
+    if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, config.sco_enabled);
+    else if (EqualsIgnoreCase(key, "Strength")) ParsePercent(value, 100, config.sco_strength);
+    else if (EqualsIgnoreCase(key, "EngageJolt")) ParsePercent(value, 200, config.sco_scales.engage_jolt);
+    else if (EqualsIgnoreCase(key, "Turbulence")) ParsePercent(value, 200, config.sco_scales.turbulence);
+    else if (EqualsIgnoreCase(key, "DisengageJolt")) ParsePercent(value, 200, config.sco_scales.disengage_jolt);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "Space")) {
+    if (EqualsIgnoreCase(key, "Enabled")) { if (ParseBool(value, config.space_enabled)) space_enabled_set = true; }
+    else if (EqualsIgnoreCase(key, "Strength")) { if (ParsePercent(value, 100, config.space_strength)) space_strength_set = true; }
+    else if (EqualsIgnoreCase(key, "FuelScooping")) ParsePercent(value, 200, config.onfoot_scales.fuel_scooping);
+    else if (EqualsIgnoreCase(key, "FsdSupercharge")) ParsePercent(value, 200, config.onfoot_scales.fsd_supercharge);
+    else if (EqualsIgnoreCase(key, "SurfaceScannerDSS")) ParsePercent(value, 200, config.onfoot_scales.surface_scanner_dss);
+    else if (EqualsIgnoreCase(key, "SystemScannerFSS")) ParsePercent(value, 200, config.onfoot_scales.system_scanner_fss);
+    else if (EqualsIgnoreCase(key, "CompositionScanner")) ParsePercent(value, 200, config.onfoot_scales.composition_scanner);
+    else if (EqualsIgnoreCase(key, "Limpets")) ParsePercent(value, 200, config.onfoot_scales.limpets);
+    else if (EqualsIgnoreCase(key, "HatchBreakerAlarm")) ParsePercent(value, 200, config.onfoot_scales.hatch_breaker_alarm);
+    else if (EqualsIgnoreCase(key, "Interdiction")) ParsePercent(value, 200, config.onfoot_scales.interdiction);
+    else if (EqualsIgnoreCase(key, "CausticAndThargoid")) ParsePercent(value, 200, config.onfoot_scales.caustic_and_thargoid);
+    else if (EqualsIgnoreCase(key, "EscapePod")) ParsePercent(value, 200, config.onfoot_scales.escape_pod);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "SRV")) {
+    if (EqualsIgnoreCase(key, "Enabled")) { if (ParseBool(value, config.srv_enabled)) srv_enabled_set = true; }
+    else if (EqualsIgnoreCase(key, "Strength")) { if (ParsePercent(value, 100, config.srv_strength)) srv_strength_set = true; }
+    else if (EqualsIgnoreCase(key, "ScorpionTurret")) ParsePercent(value, 200, config.onfoot_scales.scorpion_turret);
+    else if (EqualsIgnoreCase(key, "ScorpionMissile")) ParsePercent(value, 200, config.onfoot_scales.scorpion_missile);
+    else if (EqualsIgnoreCase(key, "SrvShields")) ParsePercent(value, 200, config.onfoot_scales.srv_shields);
+    return;
+  }
+  if (EqualsIgnoreCase(section, "Controller")) {
+    if (EqualsIgnoreCase(key, "Output") && !value.empty()) {
+      const std::size_t n = std::min(value.size(), config.controller_output.size() - 1);
+      for (std::size_t i = 0; i < n; ++i) config.controller_output[i] = AsciiLower(value[i]);
+      config.controller_output[n] = '\0';
+    }
+  }
+}
+
+void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
+  bool space_enabled_set = false, space_strength_set = false;
+  bool srv_enabled_set = false, srv_strength_set = false;
+  std::string_view current_section{};
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::size_t end = text.find('\n', pos);
+    if (end == std::string_view::npos) end = text.size();
+    std::string_view line = Trim(text.substr(pos, end - pos));
+    pos = end < text.size() ? end + 1 : text.size();
+    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    if (line[0] == '[') {
+      const std::size_t close = line.find(']');
+      if (close != std::string_view::npos) current_section = Trim(line.substr(1, close - 1));
+      continue;
+    }
+    const std::size_t eq = line.find('=');
+    if (eq == std::string_view::npos) continue;
+    const std::string_view key = Trim(line.substr(0, eq));
+    const std::string_view value = StripInlineComment(line.substr(eq + 1));
+    if (!current_section.empty() && !key.empty()) {
+      ApplyKeyValue(current_section, key, value, config,
+                    space_enabled_set, space_strength_set, srv_enabled_set, srv_strength_set);
+    }
+  }
+  if (!space_enabled_set) config.space_enabled = config.onfoot_enabled;
+  if (!space_strength_set) config.space_strength = config.onfoot_strength;
+  if (!srv_enabled_set) config.srv_enabled = config.onfoot_enabled;
+  if (!srv_strength_set) config.srv_strength = config.onfoot_strength;
+}
+
+float ClampScale(float value) noexcept {
+  return !std::isfinite(value) ? 1.0f : value <= 0.0f ? 0.0f : value >= 2.0f ? 2.0f : value;
+}
+
+}  // namespace
+
+HapticsConfig ParseHapticsConfigIni(const char* data, std::size_t length) noexcept {
+  HapticsConfig config{};
+  if (!data || !length) return config;
+
+  // Handle UTF-8 BOM
+  if (length >= 3 && static_cast<unsigned char>(data[0]) == 0xEF &&
+      static_cast<unsigned char>(data[1]) == 0xBB && static_cast<unsigned char>(data[2]) == 0xBF) {
+    data += 3;
+    length -= 3;
+  }
+  // Handle UTF-16LE BOM (common if edited with older Windows Notepad)
+  if (length >= 2 && static_cast<unsigned char>(data[0]) == 0xFF &&
+      static_cast<unsigned char>(data[1]) == 0xFE) {
+    std::array<char, 65536> ascii{};
+    std::size_t out = 0;
+    for (std::size_t i = 2; i + 1 < length && out < ascii.size(); i += 2) {
+      const unsigned char lo = static_cast<unsigned char>(data[i]);
+      const unsigned char hi = static_cast<unsigned char>(data[i + 1]);
+      ascii[out++] = (hi == 0 && lo < 128) ? static_cast<char>(lo) : ' ';
+    }
+    ParseLines(std::string_view(ascii.data(), out), config);
+    return config;
+  }
+
+  ParseLines(std::string_view(data, length), config);
+  return config;
+}
+
+NativeMotionCategory ClassifyNativeMotionSound(std::uint32_t sound_id) noexcept {
+  const auto it = std::lower_bound(
+      kNativeMotionCategories.begin(), kNativeMotionCategories.end(), sound_id,
+      [](const NativeCategoryEntry& entry, std::uint32_t needle) { return entry.sound_id < needle; });
+  if (it != kNativeMotionCategories.end() && it->sound_id == sound_id) return it->category;
+  return NativeMotionCategory::Other;
+}
+
+void SetNativeMotionCategoryScales(const NativeHapticsConfig& config) noexcept {
+  for (std::size_t i = 0; i < g_native_category_scales.size(); ++i) {
+    g_native_category_scales[i].store(ClampScale(config.categories[i]), std::memory_order_release);
+  }
+}
+
+float NativeMotionCategoryScale(std::uint32_t sound_id) noexcept {
+  const auto index = static_cast<std::size_t>(ClassifyNativeMotionSound(sound_id));
+  if (index >= g_native_category_scales.size()) return 1.0f;
+  return g_native_category_scales[index].load(std::memory_order_acquire);
+}
+
+void ResetNativeMotionCategoryScales() noexcept {
+  for (auto& slot : g_native_category_scales) slot.store(1.0f, std::memory_order_release);
+}
+
+}  // namespace edtrace

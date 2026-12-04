@@ -39,4 +39,6 @@ MotorBackend XInputOutputNativeBackend() noexcept;
 // ready=false removes only supplemental output. Global route cancellation
 // uses SetReady and also discards cached authored motion.
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool ready) noexcept;
+// Scales native Frontier Wwise rumble independently of added haptics (1.0 = unmodified).
+void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexcept;
 }

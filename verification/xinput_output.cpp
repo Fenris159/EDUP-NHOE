@@ -359,6 +359,19 @@ int wmain(int argc, wchar_t** argv) {
     Check(snapshot.left == 37354 && snapshot.right == 40000,"SCO works with Odyssey additions off and preserves a stronger authored motor");
     edtrace::TickOnFootFeedback(false,860); read(&snapshot);
     Check(snapshot.left == 8000 && snapshot.right == 40000,"ending the SCO pulse restores the current authored frame");
+    edtrace::XInputOutputSetNativeStrength(0.5f, 0.5f);
+    XINPUT_VIBRATION scaled_native{20000, 40000};
+    Check(wwise(1, &scaled_native) == 0, "native strength 50% scales authored main motors"); read(&snapshot);
+    Check(snapshot.left == 10000 && snapshot.right == 20000,
+          "native 50% overrides XInput fallback without altering supplemental scaling");
+    edtrace::TickOnFootFeedback(false, 865, {.50f, 0, 0, 0}); read(&snapshot);
+    Check(snapshot.left == 32767 && snapshot.right == 20000,
+          "supplemental pulse keeps full strength while native stays scaled at 50%");
+    edtrace::TickOnFootFeedback(false, 870);
+    edtrace::XInputOutputSetNativeStrength(0.0f, 0.0f);
+    Check(wwise(1, &scaled_native) == 0, "native strength 0% mutes authored motors cleanly"); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0, "native 0% produces exact zero output");
+    edtrace::XInputOutputSetNativeStrength(1.0f, 1.0f);
     Check(wwise(1,&zero) == 0,"authored stop after travel pulse");
     edtrace::StartOnFootFeedback(.5f,true,.5f,true,nullptr,nullptr,true,.5f);
     // Verify native Wwise SCO works directly with OnFoot and ShipCombat disabled!

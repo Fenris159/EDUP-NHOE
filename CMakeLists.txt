@@ -25,9 +25,13 @@ if(BUILD_TESTING)
   add_executable(onfoot_haptics_verification verification/onfoot_haptics.cpp src/onfoot_haptics.cpp)
   trace_settings(onfoot_haptics_verification)
   add_test(NAME onfoot_haptics COMMAND onfoot_haptics_verification)
-  add_executable(ship_weapon_motion_verification verification/ship_weapon_motion.cpp src/ship_weapon_haptics.cpp)
+  add_executable(ship_weapon_motion_verification verification/ship_weapon_motion.cpp src/ship_weapon_haptics.cpp src/haptics_config.cpp)
   trace_settings(ship_weapon_motion_verification)
   add_test(NAME ship_weapon_motion COMMAND ship_weapon_motion_verification)
+  add_executable(haptics_config_verification verification/haptics_config.cpp src/haptics_config.cpp
+    src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
+  trace_settings(haptics_config_verification)
+  add_test(NAME haptics_config COMMAND haptics_config_verification "${CMAKE_CURRENT_SOURCE_DIR}/config/ed-onfoot-haptics.ini")
   add_executable(sco_haptics_verification verification/sco_haptics.cpp src/sco_haptics.cpp)
   trace_settings(sco_haptics_verification)
   add_test(NAME sco_haptics COMMAND sco_haptics_verification)
@@ -73,7 +77,7 @@ trace_settings(gameinput_native_compat)
 
 set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp src/session_retention.cpp src/xinput_output.cpp
   src/gameinput_output.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
-  src/authored_trigger_trace.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+  src/authored_trigger_trace.cpp src/haptics_config.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 function(runtime_target target directory)
   trace_settings(${target})
@@ -119,7 +123,7 @@ if(BUILD_TESTING)
   target_link_options(minhook_image_fallback_verification PRIVATE -municode
     -Wl,--wrap=__imp_VirtualAlloc -Wl,--wrap=__imp_VirtualProtect)
   add_executable(ship_motion_ordering_verification verification/ship_motion_ordering.cpp src/onfoot_runtime.cpp
-    src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
+    src/haptics_config.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(ship_motion_ordering_verification)
   add_executable(session_retention_verification verification/session_retention.cpp src/session_retention.cpp)
   trace_settings(session_retention_verification)
@@ -131,7 +135,7 @@ if(BUILD_TESTING)
   target_link_options(motor_headroom_slot_verification PRIVATE
     -Wl,--wrap=__imp_ReadProcessMemory -Wl,--wrap=__imp_VirtualProtect)
   add_executable(onfoot_event_trace_verification verification/onfoot_event_trace.cpp src/onfoot_event_trace.cpp
-    src/onfoot_runtime.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
+    src/onfoot_runtime.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(onfoot_event_trace_verification)
   target_link_libraries(onfoot_event_trace_verification PRIVATE minhook)
   target_link_options(onfoot_event_trace_verification PRIVATE -municode)
@@ -150,7 +154,7 @@ if(BUILD_TESTING)
   trace_settings(dinput_proxy_verification)
   target_link_options(dinput_proxy_verification PRIVATE -municode)
   add_executable(xinput_output_verification verification/xinput_output.cpp src/xinput_output.cpp
-    src/gameinput_output.cpp src/motor_ownership.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+    src/gameinput_output.cpp src/motor_ownership.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
     src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(xinput_output_verification)
   target_link_libraries(xinput_output_verification PRIVATE minhook authored_motion_output gameinput_compat)
@@ -161,7 +165,7 @@ if(BUILD_TESTING)
   target_link_options(gameinput_adapter_verification PRIVATE -municode)
   add_executable(crossover_output_verification verification/xinput_output.cpp src/xinput_output.cpp
     src/output_slot_router.cpp src/mac_output.cpp src/gameinput_output.cpp src/motor_ownership.cpp
-    src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
+    src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(crossover_output_verification)
   target_compile_definitions(crossover_output_verification PRIVATE ED_CROSSOVER_COMPAT=1 ED_MAC_OUTPUT_FIXTURE=1)
   target_link_libraries(crossover_output_verification PRIVATE authored_motion_output gameinput_native_compat ws2_32 bcrypt)

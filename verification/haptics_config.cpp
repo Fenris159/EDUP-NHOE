@@ -1,0 +1,401 @@
+#include "edtrace/haptics_config.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
+#include "edtrace/onfoot_haptics.hpp"
+#include "edtrace/sco_haptics.hpp"
+#include "edtrace/ship_weapon_haptics.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+int g_failures = 0;
+
+void Check(bool ok, const char* msg) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL %s\n", msg);
+    ++g_failures;
+  }
+}
+
+bool Near(float a, float b, float eps = 0.002f) {
+  return std::fabs(a - b) <= eps;
+}
+
+void TestMissingAndLegacyDefaults() {
+  const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
+  Check(!empty.onfoot_enabled, "missing INI keeps OnFoot disabled");
+  Check(!empty.ship_combat_enabled, "missing INI keeps ShipCombat disabled");
+  Check(empty.sco_enabled, "missing INI keeps SCO enabled");
+  Check(!empty.space_enabled, "missing INI inherits Space disabled from OnFoot");
+  Check(!empty.srv_enabled, "missing INI inherits SRV disabled from OnFoot");
+  Check(Near(empty.onfoot_strength, 0.60f), "missing INI OnFoot strength 60%");
+  Check(Near(empty.ship_combat_strength, 0.60f), "missing INI ShipCombat strength 60%");
+  Check(Near(empty.sco_strength, 0.60f), "missing INI SCO strength 60%");
+  Check(Near(empty.native.strength, 1.0f), "missing INI Native strength 100%");
+  Check(Near(empty.native.main_motors, 1.0f), "missing INI Native main 100%");
+  Check(Near(empty.native.trigger_motors, 1.0f), "missing INI Native triggers 100%");
+  Check(empty.ship_scales.hull_size_scaling, "missing INI HullSizeScaling on");
+  Check(std::strcmp(empty.controller_output.data(), "auto") == 0, "missing INI Output=auto");
+
+  // Legacy minimal 4-section native-only INI
+  const char* native_only =
+      "[OnFoot]\r\nEnabled=0\r\nStrength=60\r\n"
+      "[SCO]\r\nEnabled=0\r\nStrength=60\r\n"
+      "[ShipCombat]\r\nEnabled=0\r\nStrength=60\r\n"
+      "[Controller]\r\nOutput=xinput\r\n";
+  const auto leg_off = edtrace::ParseHapticsConfigIni(native_only, std::strlen(native_only));
+  Check(!leg_off.AnySupplementalEnabled(), "legacy native-only INI disables all added engines");
+  Check(!leg_off.space_enabled && !leg_off.srv_enabled, "legacy native-only INI disables Space/SRV");
+  Check(std::strcmp(leg_off.controller_output.data(), "xinput") == 0, "legacy Output=xinput");
+
+  // Legacy minimal 4-section enabled INI inherits into Space & SRV
+  const char* legacy_on =
+      "[OnFoot]\nEnabled=1\nStrength=75\n"
+      "[SCO]\nEnabled=1\nStrength=50\n"
+      "[ShipCombat]\nEnabled=1\nStrength=80\n";
+  const auto leg_on = edtrace::ParseHapticsConfigIni(legacy_on, std::strlen(legacy_on));
+  Check(leg_on.onfoot_enabled && leg_on.space_enabled && leg_on.srv_enabled,
+        "legacy OnFoot=1 enables Space and SRV");
+  Check(Near(leg_on.space_strength, 0.75f) && Near(leg_on.srv_strength, 0.75f),
+        "legacy OnFoot Strength=75 propagates to Space and SRV");
+}
+
+void TestFullParsingEdgeCasesAndBoms() {
+  const std::string body =
+      "# Header hash comment\r\n"
+      "; Semicolon comment\r\n"
+      "[native]\r\n"
+      "  Strength = 80 ; inline comment\r\n"
+      "  MainMotors = 90 # hash inline\r\n"
+      "  TriggerMotors = 150\r\n"
+      "[Native.Categories]\r\n"
+      "ShipWeapons=140\r\n"
+      "ShipImpacts=130\r\n"
+      "ShipEnginesAndModules=45\r\n"
+      "FsdAndSupercruise=65\r\n"
+      "DockingAndStations=70\r\n"
+      "Srv=115\r\n"
+      "Explosions=125\r\n"
+      "ThargoidAndEnvironment=85\r\n"
+      "TransitionsAndUI=30\r\n"
+      "Other=55\r\n"
+      "[OnFoot]\r\n"
+      "Enabled=true\r\n"
+      "Strength=150\r\n"  // clamps to 100
+      "[OnFoot.Movement]\r\n"
+      "Footsteps=-20\r\n"       // clamps to 0
+      "JumpTakeoff=250\r\n"     // clamps to 200
+      "Landings=invalid\r\n"    // keeps default 100
+      "HardLandings=135\r\n"
+      "CrouchAndFlora=40\r\n"
+      "Jetpack=95\r\n"
+      "Turbolift=50\r\n"
+      "[OnFoot.Combat]\r\n"
+      "Weapons=110\r\nWeaponHandling=80\r\nMelee=120\r\nGrenades=140\r\n"
+      "NearbyExplosions=130\r\nBulletWhizzbys=75\r\nIncomingDamage=150\r\n"
+      "SuitShields=90\r\nHitConfirmations=60\r\n"
+      "[OnFoot.Tools]\r\n"
+      "ArcCutter=115\r\nEnergyLink=85\r\nProfileAnalyser=70\r\nGeneticSampler=95\r\nEBreach=105\r\n"
+      "[OnFoot.SuitAndWorld]\r\n"
+      "VitalsAndHeartbeat=160\r\nVisorAndAirlock=80\r\nPickupsAndUI=50\r\nConflictZones=110\r\n"
+      "[ShipCombat]\r\n"
+      "Enabled=yes\r\nStrength=70\r\n"
+      "[ShipCombat.Weapons]\r\n"
+      "HullSizeScaling=off\r\n"
+      "BeamLasers=60\r\nPulseAndBurstLasers=80\r\nMulticannons=120\r\n"
+      "PlasmaAndRepeaters=140\r\nFragmentAndFlak=130\r\nMissilesTorpedoesMines=110\r\nMiningTools=75\r\n"
+      "[ShipCombat.DefensesAndUtilities]\r\n"
+      "ShieldImpacts=145\r\nHeatAndCausticSinks=90\r\nChaffAndPointDefence=65\r\nEcmAndNeutraliser=125\r\n"
+      "[SCO]\r\n"
+      "Enabled=on\r\nStrength=50\r\nEngageJolt=120\r\nTurbulence=160\r\nDisengageJolt=40\r\n"
+      "[Space]\r\n"
+      "Enabled=1\r\nStrength=45\r\n"
+      "FuelScooping=80\r\nFsdSupercharge=130\r\nSurfaceScannerDSS=90\r\nSystemScannerFSS=70\r\n"
+      "CompositionScanner=85\r\nLimpets=95\r\nHatchBreakerAlarm=180\r\nInterdiction=150\r\n"
+      "CausticAndThargoid=110\r\nEscapePod=125\r\n"
+      "[SRV]\r\n"
+      "Enabled=0\r\nStrength=35\r\nScorpionTurret=110\r\nScorpionMissile=140\r\nSrvShields=75\r\n"
+      "[Controller]\r\n"
+      "Output=XINPUT\r\n";
+
+  // UTF-8 BOM prefix
+  const std::string utf8_bom = std::string("\xEF\xBB\xBF", 3) + body;
+  const auto cfg = edtrace::ParseHapticsConfigIni(utf8_bom.data(), utf8_bom.size());
+
+  Check(Near(cfg.native.strength, 0.80f), "Native Strength=80");
+  Check(Near(cfg.native.main_motors, 0.90f), "Native MainMotors=90");
+  Check(Near(cfg.native.trigger_motors, 1.50f), "Native TriggerMotors=150");
+  Check(Near(cfg.native.EffectiveMainScale(), 0.72f), "Native EffectiveMainScale=0.72");
+  Check(Near(cfg.native.EffectiveTriggerScale(), 1.20f), "Native EffectiveTriggerScale=1.20");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::ShipWeapons), 1.40f), "Native ShipWeapons");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::ShipImpacts), 1.30f), "Native ShipImpacts");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::ShipEnginesAndModules), 0.45f), "Native ShipEnginesAndModules");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::FsdAndSupercruise), 0.65f), "Native FsdAndSupercruise");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::DockingAndStations), 0.70f), "Native DockingAndStations");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::Srv), 1.15f), "Native Srv");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::Explosions), 1.25f), "Native Explosions");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::ThargoidAndEnvironment), 0.85f), "Native ThargoidAndEnvironment");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::TransitionsAndUI), 0.30f), "Native TransitionsAndUI");
+  Check(Near(cfg.native.Category(edtrace::NativeMotionCategory::Other), 0.55f), "Native Other");
+
+  Check(cfg.onfoot_enabled && Near(cfg.onfoot_strength, 1.0f), "OnFoot Strength clamps to 100%");
+  Check(Near(cfg.onfoot_scales.footsteps, 0.0f), "Footsteps negative clamps to 0");
+  Check(Near(cfg.onfoot_scales.jump_takeoff, 2.0f), "JumpTakeoff >200 clamps to 200%");
+  Check(Near(cfg.onfoot_scales.landings, 1.0f), "Landings invalid keeps default 100%");
+  Check(Near(cfg.onfoot_scales.hard_landings, 1.35f), "HardLandings=135");
+  Check(Near(cfg.onfoot_scales.crouch_and_flora, 0.40f), "CrouchAndFlora=40");
+  Check(Near(cfg.onfoot_scales.jetpack, 0.95f), "Jetpack=95");
+  Check(Near(cfg.onfoot_scales.turbolift, 0.50f), "Turbolift=50");
+  Check(Near(cfg.onfoot_scales.weapons, 1.10f) && Near(cfg.onfoot_scales.weapon_handling, 0.80f), "OnFoot weapons/handling");
+  Check(Near(cfg.onfoot_scales.melee, 1.20f) && Near(cfg.onfoot_scales.grenades, 1.40f), "OnFoot melee/grenades");
+  Check(Near(cfg.onfoot_scales.nearby_explosions, 1.30f) && Near(cfg.onfoot_scales.bullet_whizzbys, 0.75f), "OnFoot blasts/whizzbys");
+  Check(Near(cfg.onfoot_scales.incoming_damage, 1.50f) && Near(cfg.onfoot_scales.suit_shields, 0.90f), "OnFoot dmg/shields");
+  Check(Near(cfg.onfoot_scales.hit_confirmations, 0.60f), "OnFoot hit confirms");
+  Check(Near(cfg.onfoot_scales.arc_cutter, 1.15f) && Near(cfg.onfoot_scales.energy_link, 0.85f), "OnFoot tools 1");
+  Check(Near(cfg.onfoot_scales.profile_analyser, 0.70f) && Near(cfg.onfoot_scales.genetic_sampler, 0.95f), "OnFoot tools 2");
+  Check(Near(cfg.onfoot_scales.ebreach, 1.05f), "OnFoot ebreach");
+  Check(Near(cfg.onfoot_scales.vitals_and_heartbeat, 1.60f) && Near(cfg.onfoot_scales.visor_and_airlock, 0.80f), "OnFoot vitals/visor");
+  Check(Near(cfg.onfoot_scales.pickups_and_ui, 0.50f) && Near(cfg.onfoot_scales.conflict_zones, 1.10f), "OnFoot pickups/cz");
+
+  Check(cfg.ship_combat_enabled && Near(cfg.ship_combat_strength, 0.70f), "ShipCombat master");
+  Check(!cfg.ship_scales.hull_size_scaling, "HullSizeScaling=off");
+  Check(Near(cfg.ship_scales.beam_lasers, 0.60f) && Near(cfg.ship_scales.pulse_and_burst_lasers, 0.80f), "Ship lasers");
+  Check(Near(cfg.ship_scales.multicannons, 1.20f) && Near(cfg.ship_scales.plasma_and_repeaters, 1.40f), "Ship MC/Plasma");
+  Check(Near(cfg.ship_scales.fragment_and_flak, 1.30f) && Near(cfg.ship_scales.missiles_torpedoes_mines, 1.10f), "Ship Frag/Missiles");
+  Check(Near(cfg.ship_scales.mining_tools, 0.75f), "Ship mining");
+  Check(Near(cfg.onfoot_scales.ship_shield_impacts, 1.45f), "Ship shield impacts");
+  Check(Near(cfg.ship_scales.heat_and_caustic_sinks, 0.90f) && Near(cfg.ship_scales.chaff_and_point_defence, 0.65f), "Ship utilities");
+  Check(Near(cfg.ship_scales.ecm_and_neutraliser, 1.25f), "Ship ECM");
+
+  Check(cfg.sco_enabled && Near(cfg.sco_strength, 0.50f), "SCO master");
+  Check(Near(cfg.sco_scales.engage_jolt, 1.20f) && Near(cfg.sco_scales.turbulence, 1.60f) &&
+        Near(cfg.sco_scales.disengage_jolt, 0.40f), "SCO aspects");
+
+  Check(cfg.space_enabled && Near(cfg.space_strength, 0.45f), "Space independent master");
+  Check(Near(cfg.onfoot_scales.fuel_scooping, 0.80f) && Near(cfg.onfoot_scales.fsd_supercharge, 1.30f), "Space scoop/fsd");
+  Check(Near(cfg.onfoot_scales.surface_scanner_dss, 0.90f) && Near(cfg.onfoot_scales.system_scanner_fss, 0.70f), "Space DSS/FSS");
+  Check(Near(cfg.onfoot_scales.composition_scanner, 0.85f) && Near(cfg.onfoot_scales.limpets, 0.95f), "Space codex/limpets");
+  Check(Near(cfg.onfoot_scales.hatch_breaker_alarm, 1.80f) && Near(cfg.onfoot_scales.interdiction, 1.50f), "Space hatch/interdiction");
+  Check(Near(cfg.onfoot_scales.caustic_and_thargoid, 1.10f) && Near(cfg.onfoot_scales.escape_pod, 1.25f), "Space caustic/escape");
+
+  Check(!cfg.srv_enabled && Near(cfg.srv_strength, 0.35f), "SRV independent disabled master");
+  Check(Near(cfg.onfoot_scales.scorpion_turret, 1.10f) && Near(cfg.onfoot_scales.scorpion_missile, 1.40f) &&
+        Near(cfg.onfoot_scales.srv_shields, 0.75f), "SRV aspects");
+  Check(std::strcmp(cfg.controller_output.data(), "xinput") == 0, "Output lowercased to xinput");
+
+  // UTF-16LE BOM parsing check
+  std::string utf16;
+  utf16.push_back(static_cast<char>(0xFF));
+  utf16.push_back(static_cast<char>(0xFE));
+  const char* u16_src = "[Native]\r\nStrength=50\r\n[SCO]\r\nTurbulence=125\r\n";
+  for (std::size_t i = 0; u16_src[i]; ++i) {
+    utf16.push_back(u16_src[i]);
+    utf16.push_back('\0');
+  }
+  const auto u16_cfg = edtrace::ParseHapticsConfigIni(utf16.data(), utf16.size());
+  Check(Near(u16_cfg.native.strength, 0.50f), "UTF-16LE Native Strength=50");
+  Check(Near(u16_cfg.sco_scales.turbulence, 1.25f), "UTF-16LE SCO Turbulence=125");
+}
+
+void TestShippedTemplateFile(const char* path) {
+  std::ifstream input(path, std::ios::binary);
+  Check(static_cast<bool>(input), "open shipped config/ed-onfoot-haptics.ini");
+  if (!input) return;
+  const std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  Check(data.find("[ShipCombat]\r\nEnabled=1\r\nStrength=60\r\n") != std::string::npos,
+        "shipped INI preserves packaging ShipCombat header contract");
+  Check(data.find("Output=auto\r\n") != std::string::npos,
+        "shipped INI preserves Output=auto CRLF");
+  const auto cfg = edtrace::ParseHapticsConfigIni(data.data(), data.size());
+  Check(cfg.onfoot_enabled && cfg.ship_combat_enabled && cfg.sco_enabled && cfg.space_enabled && cfg.srv_enabled,
+        "shipped INI enables all added sections");
+  Check(Near(cfg.onfoot_strength, 0.60f) && Near(cfg.ship_combat_strength, 0.60f) &&
+        Near(cfg.sco_strength, 0.60f) && Near(cfg.space_strength, 0.60f) && Near(cfg.srv_strength, 0.60f),
+        "shipped INI uses 60% section defaults");
+  Check(Near(cfg.native.strength, 1.0f) && Near(cfg.native.main_motors, 1.0f) && Near(cfg.native.trigger_motors, 1.0f),
+        "shipped INI uses 100% native defaults");
+  Check(cfg.ship_scales.hull_size_scaling, "shipped INI enables HullSizeScaling");
+  Check(std::strcmp(cfg.controller_output.data(), "auto") == 0, "shipped INI sets Output=auto");
+}
+
+void TestNativeCategoriesAndBufferScaling() {
+  using Cat = edtrace::NativeMotionCategory;
+  Check(edtrace::ClassifyNativeMotionSound(665334483u) == Cat::ShipWeapons, "Small Cannon -> ShipWeapons");
+  Check(edtrace::ClassifyNativeMotionSound(192245096u) == Cat::ShipImpacts, "ShipMetal_s_Impact -> ShipImpacts");
+  Check(edtrace::ClassifyNativeMotionSound(60810340u) == Cat::ShipEnginesAndModules, "Cockpit engine -> ShipEnginesAndModules");
+  Check(edtrace::ClassifyNativeMotionSound(725528370u) == Cat::FsdAndSupercruise, "FSD hyperspace -> FsdAndSupercruise");
+  Check(edtrace::ClassifyNativeMotionSound(551598453u) == Cat::DockingAndStations, "launchland_docked -> DockingAndStations");
+  Check(edtrace::ClassifyNativeMotionSound(614190459u) == Cat::Srv, "BreakShield_srv -> Srv");
+  Check(edtrace::ClassifyNativeMotionSound(63459812u) == Cat::Explosions, "vfx_explosions -> Explosions");
+  Check(edtrace::ClassifyNativeMotionSound(227025062u) == Cat::ThargoidAndEnvironment, "tg_imprint -> ThargoidAndEnvironment");
+  Check(edtrace::ClassifyNativeMotionSound(97086610u) == Cat::TransitionsAndUI, "gui transition -> TransitionsAndUI");
+  Check(edtrace::ClassifyNativeMotionSound(24629551u) == Cat::Other, "unmapped shared -> Other");
+  Check(edtrace::ClassifyNativeMotionSound(999999999u) == Cat::Other, "unknown id -> Other");
+
+  edtrace::ResetNativeMotionCategoryScales();
+  edtrace::ResetNativeWeaponMotionHullState();
+
+  // 1) Non-weapon native voice scales by [Native.Categories] even with ShipWeaponHaptics inactive
+  edtrace::NativeHapticsConfig ncfg{};
+  ncfg.Category(Cat::ShipEnginesAndModules) = 0.50f;
+  ncfg.Category(Cat::DockingAndStations) = 0.0f;
+  ncfg.Category(Cat::ShipWeapons) = 1.50f;
+  edtrace::SetNativeMotionCategoryScales(ncfg);
+
+  float eng_buf[8] = {0.8f, 0.4f, 0.0f, 0.0f, 0.6f, 0.2f, 0.0f, 0.0f};
+  Check(edtrace::ScaleNativeMotionBuffer(eng_buf, 2, 4, 2, 60810340u, 1), "engine buffer scaled");
+  Check(Near(eng_buf[0], 0.4f) && Near(eng_buf[4], 0.3f), "engine buffer halved by category scale");
+
+  float dock_buf[4] = {0.9f, 0.5f, 0.7f, 0.3f};
+  Check(edtrace::ScaleNativeMotionBuffer(dock_buf, 2, 2, 2, 551598453u, 1), "docking buffer muted");
+  Check(Near(dock_buf[0], 0.0f) && Near(dock_buf[2], 0.0f), "docking category 0 silences buffer");
+
+  // 2) Weapon voice combines Native.Categories.ShipWeapons x HullSizeScaling, and respects HullSizeScaling=0
+  edtrace::ShipWeaponHaptics ship;
+  ship.SetNativeMotionScaling(true);
+  ship.SetActive(true);
+  ship.Accept({edtrace::OnFootInputKind::Parameter, std::numeric_limits<std::uint64_t>::max(),
+               10, 2581544578u, 0, 0, 1, 85.0f}, true, false);
+  const auto hull = edtrace::ShipWeaponHullScale(edtrace::ShipWeaponSize::Small, 85.0f);
+  const auto combined = edtrace::NativeMotionEffectiveGain(665334483u, 0);
+  Check(Near(combined.low, 1.50f * hull.low) && Near(combined.high, 1.50f * hull.high),
+        "native weapon combines ShipWeapons category x hull scaling");
+
+  edtrace::ShipWeaponCategoryScales no_hull{};
+  no_hull.hull_size_scaling = false;
+  ship.SetScales(no_hull);
+  const auto flat = edtrace::NativeMotionEffectiveGain(665334483u, 0);
+  Check(Near(flat.low, 1.50f) && Near(flat.high, 1.50f),
+        "HullSizeScaling=0 removes hull damping from native weapons while keeping ShipWeapons category");
+
+  ship.SetNativeMotionScaling(false);
+  edtrace::ResetNativeMotionCategoryScales();
+  edtrace::ResetNativeWeaponMotionHullState();
+}
+
+void TestOnFootSpaceSrvAndShieldScales() {
+  edtrace::OnFootHaptics h;
+  h.SetActive(true);
+  // Register player actor (1) and transient shield emitter (2)
+  h.Accept({edtrace::OnFootInputKind::Register, 1, 10, 0, 0, 0, 1, 0});
+  h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcAttached, 0, 0, 1, 1.0f});
+  h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcInside, 0, 0, 1, 1.0f});
+  h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcHumanoidSpeed, 0, 0, 1, 5.0f});
+  h.Accept({edtrace::OnFootInputKind::Register, 2, 10, 0, 0, 0, 1, 0});
+  h.Accept({edtrace::OnFootInputKind::Register, 3, 10, 0, 0, 0, 1, 0});
+  h.Accept({edtrace::OnFootInputKind::Parameter, 3, 10, edtrace::odyssey::kRtpcAttached, 0, 0, 1, 1.0f});
+  h.Accept({edtrace::OnFootInputKind::Switch, 3, 10, edtrace::odyssey::kSwFirstPerson, edtrace::odyssey::kSwThird, 0, 1, 0});
+
+  // 1) Footsteps muted while hard landing boosted above 60% via 60% * 150% = 90%
+  edtrace::HapticsConfig cfg{};
+  cfg.onfoot_enabled = true;
+  cfg.onfoot_strength = 0.60f;
+  cfg.onfoot_scales.footsteps = 0.0f;
+  cfg.onfoot_scales.hard_landings = 1.50f;
+  cfg.space_enabled = false;
+  cfg.srv_enabled = true;
+  cfg.srv_strength = 0.50f;
+  cfg.onfoot_scales.scorpion_turret = 1.0f;
+  cfg.ship_combat_enabled = true;
+  cfg.ship_combat_strength = 0.50f;
+  cfg.onfoot_scales.ship_shield_impacts = 1.0f;
+  h.SetScales(cfg.EffectiveOnFootScales());
+
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 100, 63371632u, 0, 1, 1, 0});  // Sand footstep
+  Check(!edtrace::HapticNonzero(h.Sample(110)), "Footsteps=0 silences footsteps");
+
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 200, 1271357006u, 0, 2, 1, 0});  // Hard landing (peak low 0.65)
+  const auto hl = h.Sample(220);  // inside plateau (attack 10, plateau 40)
+  Check(Near(hl.low, 0.65f * 0.60f * 1.50f, 0.01f), "HardLandings 60% * 150% boosts above 60%");
+
+  // 2) Space disabled -> DSS probe silent even though OnFoot is enabled!
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 600, edtrace::odyssey::kEvSaaFireProbe, 0, 3, 1, 0});
+  Check(!edtrace::HapticNonzero(h.Sample(610)), "Space Enabled=0 silences DSS even when OnFoot Enabled=1");
+
+  // 3) SRV enabled at 50% -> Scorpion turret plays at 50%
+  h.Accept({edtrace::OnFootInputKind::Post, 3, 800, 476288594u, 0, 4, 1, 0});
+  const auto scorp = h.Sample(800);
+  Check(Near(scorp.right, 0.26f * 0.50f, 0.01f), "SRV Strength=50 scales Scorpion turret independently");
+
+  // 4) ShipShieldImpacts obeys ShipCombat master + HullSizeScaling=0/1
+  h.Accept({edtrace::OnFootInputKind::Parameter, std::numeric_limits<std::uint64_t>::max(),
+            900, edtrace::odyssey::kRtpcSpaceshipSizeSelf, 0, 0, 1, 90.0f});
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 1000, edtrace::odyssey::kEvShipShieldImpactSelf, 0, 5, 1, 0});
+  const auto sh_scaled = h.Sample(1005);
+  cfg.ship_scales.hull_size_scaling = false;
+  h.SetScales(cfg.EffectiveOnFootScales());
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 1200, edtrace::odyssey::kEvShipShieldImpactSelf, 0, 6, 1, 0});
+  const auto sh_unscaled = h.Sample(1205);
+  Check(sh_unscaled.low > sh_scaled.low + 0.02f, "HullSizeScaling=0 removes large-hull damping on ShipShieldImpacts");
+  Check(Near(sh_unscaled.low, 0.32f * 0.50f, 0.01f), "ShipShieldImpacts scales by ShipCombat master 50%");
+}
+
+void TestShipWeaponAndScoAspectScales() {
+  edtrace::ShipWeaponHaptics ship;
+  ship.SetActive(true);
+  ship.Accept({edtrace::OnFootInputKind::Register, 10, 10, 0, 0, 0, 1, 0}, true, false);
+  ship.Accept({edtrace::OnFootInputKind::Parameter, 10, 10, 1497268741u, 0, 0, 1, 1.0f}, true, false);
+  ship.Accept({edtrace::OnFootInputKind::Register, 11, 10, 0, 0, 0, 1, 0}, true, false);
+  ship.Accept({edtrace::OnFootInputKind::Parameter, 11, 10, 1497268741u, 0, 0, 1, 1.0f}, true, false);
+
+  edtrace::ShipWeaponCategoryScales scales{};
+  scales.master_scale = 0.50f;
+  scales.beam_lasers = 0.0f;
+  scales.heat_and_caustic_sinks = 1.50f;
+  ship.SetScales(scales);
+
+  // Medium Beam start (4166670108) -> muted
+  ship.Accept({edtrace::OnFootInputKind::Post, 10, 100, 4166670108u, 0, 1, 1, 0}, true, false);
+  Check(!edtrace::HapticNonzero(ship.Sample(120)), "BeamLasers=0 silences beam laser");
+
+  // Heat Sink eject (1839322203u) -> plays at 0.50 * 1.50 = 0.75x
+  ship.Accept({edtrace::OnFootInputKind::Post, 11, 200, 1839322203u, 0, 2, 1, 0}, true, false);
+  const auto hs = ship.Sample(218);  // peak at attack=18ms (onset high 0.42)
+  Check(Near(hs.high, 0.42f * 0.75f, 0.015f), "HeatAndCausticSinks=150 * master 50% = 75%");
+
+  // SCO: EngageJolt=0 silences engage jolt while Turbulence=150 stays active!
+  edtrace::ScoHaptics sco;
+  sco.SetActive(true);
+  edtrace::ScoCategoryScales sco_scales{};
+  sco_scales.master_scale = 0.60f;
+  sco_scales.engage_jolt = 0.0f;
+  sco_scales.turbulence = 1.50f;
+  sco_scales.disengage_jolt = 0.50f;
+  sco.SetScales(sco_scales);
+
+  sco.Accept({edtrace::OnFootInputKind::Switch, 99, 100, edtrace::odyssey::kSwScoBoost,
+              edtrace::odyssey::kSwScoEngage, 0, 1, 0}, true);
+  Check(!edtrace::HapticNonzero(sco.Sample(130)), "EngageJolt=0 silences SCO engage jolt");
+  sco.Accept({edtrace::OnFootInputKind::Parameter, std::numeric_limits<std::uint64_t>::max(),
+              200, edtrace::odyssey::kRtpcScoInterference, 0, 0, 1, 1.0f}, true);
+  const auto turb = sco.Sample(250);
+  Check(turb.low > 0.25f && turb.left > 0.10f, "Turbulence=150 stays active when EngageJolt=0");
+
+  sco.Accept({edtrace::OnFootInputKind::Switch, 99, 500, edtrace::odyssey::kSwScoBoost,
+              edtrace::odyssey::kSwScoDisengage, 0, 1, 0}, true);
+  const auto dis = sco.Sample(680);  // 180 ms peak low = 0.56 -> * 0.60 * 0.50 = 0.168
+  Check(Near(dis.low, 0.56f * 0.60f * 0.50f, 0.01f), "DisengageJolt=50 * master 60% = 30%");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  TestMissingAndLegacyDefaults();
+  TestFullParsingEdgeCasesAndBoms();
+  if (argc > 1 && argv[1] && argv[1][0]) TestShippedTemplateFile(argv[1]);
+  TestNativeCategoriesAndBufferScaling();
+  TestOnFootSpaceSrvAndShieldScales();
+  TestShipWeaponAndScoAspectScales();
+  if (g_failures) {
+    std::fprintf(stderr, "FAIL %d haptics_config checks\n", g_failures);
+    return 1;
+  }
+  std::printf("PASS haptics_config\n");
+  return 0;
+}

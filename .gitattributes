@@ -1,6 +1,7 @@
 * text=auto
 *.sh text eol=lf
 *.py text eol=lf
+*.ini text eol=crlf
 *.dll binary
 *.exe binary
 *.lib binary

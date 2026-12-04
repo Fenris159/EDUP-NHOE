@@ -189,7 +189,7 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
     const auto identity = ObserveSourceIdentity(
         reinterpret_cast<std::uintptr_t>(self), verified_image_base, Read);
     if (identity.status == SourceIdentityStatus::Known) {
-      const auto gain = NativeWeaponMotionGain(identity.sound_id, identity.game_object_id);
+      const auto gain = NativeMotionEffectiveGain(identity.sound_id, identity.game_object_id);
       if (gain.low != 1.0f || gain.high != 1.0f) {
         struct MotionBufferHeader {
           std::uintptr_t data;
@@ -209,9 +209,9 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
               header.data >= 65536 && header.data % alignof(float) == 0 &&
               header.data <= std::numeric_limits<std::uintptr_t>::max() - total_bytes &&
               Read(header.data, &probe, sizeof(probe))) {
-            ScaleNativeWeaponMotionBuffer(reinterpret_cast<float*>(header.data), channels,
-                                          header.max_frames, header.valid_frames,
-                                          identity.sound_id, identity.game_object_id);
+            ScaleNativeMotionBuffer(reinterpret_cast<float*>(header.data), channels,
+                                    header.max_frames, header.valid_frames,
+                                    identity.sound_id, identity.game_object_id);
           }
         }
       }

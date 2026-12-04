@@ -127,6 +127,7 @@ struct NativeWeaponSlot {
   std::atomic<std::uint32_t> size{0};  // 0 = unset, otherwise 1 + static_cast<uint32_t>(ShipWeaponSize)
 };
 std::atomic<bool> g_native_scale_active{false};
+std::atomic<bool> g_native_hull_scaling{true};
 std::atomic<float> g_native_ship_size{0.0f};
 std::array<NativeWeaponSlot, 32> g_native_emitter_sizes{};
 std::atomic<std::uint32_t> g_native_next_slot{0};
@@ -231,6 +232,47 @@ HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float low_
           HapticUnit((from.left + balance * (to.left - from.left)) * high_gain),
           HapticUnit((from.right + balance * (to.right - from.right)) * high_gain)};
 }
+float FamilyAspectScale(ShipWeaponFamily family, const ShipWeaponCategoryScales& scales) noexcept {
+  switch (family) {
+    case ShipWeaponFamily::Beam: return scales.beam_lasers;
+    case ShipWeaponFamily::Pulse:
+    case ShipWeaponFamily::Burst: return scales.pulse_and_burst_lasers;
+    case ShipWeaponFamily::Multicannon: return scales.multicannons;
+    case ShipWeaponFamily::Plasma:
+    case ShipWeaponFamily::Repeater: return scales.plasma_and_repeaters;
+    case ShipWeaponFamily::Fragment:
+    case ShipWeaponFamily::Flak: return scales.fragment_and_flak;
+    case ShipWeaponFamily::Missile:
+    case ShipWeaponFamily::Torpedo:
+    case ShipWeaponFamily::Mine: return scales.missiles_torpedoes_mines;
+    case ShipWeaponFamily::MiningLaser:
+    case ShipWeaponFamily::MiningCharge: return scales.mining_tools;
+    case ShipWeaponFamily::HeatSink:
+    case ShipWeaponFamily::CausticSink: return scales.heat_and_caustic_sinks;
+    case ShipWeaponFamily::Chaff:
+    case ShipWeaponFamily::PointDefence: return scales.chaff_and_point_defence;
+    case ShipWeaponFamily::Ecm:
+    case ShipWeaponFamily::ShutdownNeutraliser: return scales.ecm_and_neutraliser;
+    default: return 1.0f;
+  }
+}
+bool ScaleMotionBufferByGain(float* samples, std::uint32_t channel_count,
+                             std::uint16_t max_frames, std::uint16_t valid_frames,
+                             ShipHullGain gain) noexcept {
+  if (!samples || !channel_count || channel_count > 4 || !max_frames || max_frames > 4096 ||
+      !valid_frames || valid_frames > max_frames) {
+    return false;
+  }
+  if (gain.low == 1.0f && gain.high == 1.0f) return false;
+  for (std::uint32_t ch = 0; ch < channel_count; ++ch) {
+    const float factor = (ch == 0) ? gain.low : gain.high;
+    float* plane = samples + static_cast<std::size_t>(ch) * max_frames;
+    for (std::uint16_t frame = 0; frame < valid_frames; ++frame) {
+      if (std::isfinite(plane[frame])) plane[frame] = ClampSignedUnit(plane[frame] * factor);
+    }
+  }
+  return true;
+}
 }  // namespace
 
 ShipHullGain ShipWeaponHullScale(ShipWeaponSize size, float ship_size) noexcept {
@@ -268,7 +310,8 @@ bool NativeWeaponMotionDefaultSize(std::uint32_t sound_id, ShipWeaponSize& size)
 }
 
 ShipHullGain NativeWeaponMotionGain(std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
-  if (!g_native_scale_active.load(std::memory_order_acquire)) return {1.0f, 1.0f};
+  if (!g_native_scale_active.load(std::memory_order_acquire) ||
+      !g_native_hull_scaling.load(std::memory_order_acquire)) return {1.0f, 1.0f};
   ShipWeaponSize size = ShipWeaponSize::Medium;
   if (!NativeWeaponMotionDefaultSize(sound_id, size)) return {1.0f, 1.0f};
   const float ship_size = g_native_ship_size.load(std::memory_order_acquire);
@@ -278,27 +321,29 @@ ShipHullGain NativeWeaponMotionGain(std::uint32_t sound_id, std::uint64_t game_o
   return ShipWeaponHullScale(size, ship_size);
 }
 
+ShipHullGain NativeMotionEffectiveGain(std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
+  const float category = NativeMotionCategoryScale(sound_id);
+  const auto weapon = NativeWeaponMotionGain(sound_id, game_object_id);
+  return {category * weapon.low, category * weapon.high};
+}
+
 bool ScaleNativeWeaponMotionBuffer(float* samples, std::uint32_t channel_count,
                                    std::uint16_t max_frames, std::uint16_t valid_frames,
                                    std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
-  if (!samples || !channel_count || channel_count > 4 || !max_frames || max_frames > 4096 ||
-      !valid_frames || valid_frames > max_frames) {
-    return false;
-  }
-  const auto gain = NativeWeaponMotionGain(sound_id, game_object_id);
-  if (gain.low == 1.0f && gain.high == 1.0f) return false;
-  for (std::uint32_t ch = 0; ch < channel_count; ++ch) {
-    const float factor = (ch == 0) ? gain.low : gain.high;
-    float* plane = samples + static_cast<std::size_t>(ch) * max_frames;
-    for (std::uint16_t frame = 0; frame < valid_frames; ++frame) {
-      if (std::isfinite(plane[frame])) plane[frame] = ClampSignedUnit(plane[frame] * factor);
-    }
-  }
-  return true;
+  return ScaleMotionBufferByGain(samples, channel_count, max_frames, valid_frames,
+                                 NativeWeaponMotionGain(sound_id, game_object_id));
+}
+
+bool ScaleNativeMotionBuffer(float* samples, std::uint32_t channel_count,
+                             std::uint16_t max_frames, std::uint16_t valid_frames,
+                             std::uint32_t sound_id, std::uint64_t game_object_id) noexcept {
+  return ScaleMotionBufferByGain(samples, channel_count, max_frames, valid_frames,
+                                 NativeMotionEffectiveGain(sound_id, game_object_id));
 }
 
 void ResetNativeWeaponMotionHullState() noexcept {
   g_native_scale_active.store(false, std::memory_order_release);
+  g_native_hull_scaling.store(true, std::memory_order_release);
   g_native_ship_size.store(0.0f, std::memory_order_release);
   ClearAllNativeEmitterSizes();
 }
@@ -342,9 +387,17 @@ void ShipWeaponHaptics::SetNativeMotionScaling(bool enabled) noexcept {
   publish_native_scale_ = enabled;
   if (enabled) {
     g_native_ship_size.store(ship_size_, std::memory_order_release);
+    g_native_hull_scaling.store(scales_.hull_size_scaling, std::memory_order_release);
     g_native_scale_active.store(active_, std::memory_order_release);
   } else {
     ResetNativeWeaponMotionHullState();
+  }
+}
+
+void ShipWeaponHaptics::SetScales(const ShipWeaponCategoryScales& scales) noexcept {
+  scales_ = scales;
+  if (publish_native_scale_) {
+    g_native_hull_scaling.store(scales_.hull_size_scaling, std::memory_order_release);
   }
 }
 
@@ -499,7 +552,8 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
   voice = {&profile, now, Deadline(now, span ? span : HeldWatchdog(profile)), true, input.id, input.playing};
 }
 
-HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, float ship_size) noexcept {
+HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, float ship_size,
+                                           const ShipWeaponCategoryScales& scales) noexcept {
   if (!voice.fired || now < voice.cue) return {};
   if (now >= voice.deadline) {
     if (voice.profile->family == ShipWeaponFamily::Multicannon) voice.fired = false;
@@ -507,12 +561,16 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, floa
     return {};
   }
   const auto& profile = *voice.profile;
+  const float aspect_scale = ClampScale(FamilyAspectScale(profile.family, scales), 0.0f, 2.0f);
+  const float master_scale = ClampScale(scales.master_scale, 0.0f, 1.0f);
+  const float config_gain = aspect_scale * master_scale;
+  if (config_gain <= 0.0f) return {};
   const auto& shape = Pattern(profile);
   const auto elapsed = now - voice.cue;
   const auto base_gain = SizePercent(profile) / 100.0f;
-  const auto hull = ShipHullScale(profile, ship_size);
-  const auto low_gain = base_gain * hull.low;
-  const auto high_gain = base_gain * hull.high;
+  const auto hull = scales.hull_size_scaling ? ShipHullScale(profile, ship_size) : ShipHullGain{1.0f, 1.0f};
+  const auto low_gain = base_gain * hull.low * config_gain;
+  const auto high_gain = base_gain * hull.high * config_gain;
   const auto duration = PulseDuration(profile);
   if (!duration) {
     const auto balance = static_cast<float>(std::min<std::uint64_t>(elapsed, shape.attack_ms)) / shape.attack_ms;
@@ -530,7 +588,7 @@ HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) no
   HapticFrame frame{};
   for (auto& actor : actors_)
     if (actor.voice.profile && (!pending || !pending(actor.object)))
-      frame = HapticMaximum(frame, SampleVoice(actor.voice, now, ship_size_));
+      frame = HapticMaximum(frame, SampleVoice(actor.voice, now, ship_size_, scales_));
   return frame;
 }
 

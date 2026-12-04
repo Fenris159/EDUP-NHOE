@@ -1,5 +1,6 @@
 #pragma once
 
+#include "edtrace/haptics_config.hpp"
 #include "edtrace/onfoot_haptics.hpp"
 #include "edtrace/ship_weapon_routes.hpp"
 
@@ -27,9 +28,15 @@ bool NativeWeaponMotionDefaultSize(std::uint32_t sound_id, ShipWeaponSize& size)
 // Lock-free audio-thread lookup and planar AkAudioBuffer scaler for native
 // Motion195 ship weapon voices (both _lod0 native and _lod1 relinked).
 ShipHullGain NativeWeaponMotionGain(std::uint32_t sound_id, std::uint64_t game_object_id) noexcept;
+// Combined per-voice gain for any native Motion195 source: multiplies the
+// configured [Native.Categories] scale by NativeWeaponMotionGain (hull scaling).
+ShipHullGain NativeMotionEffectiveGain(std::uint32_t sound_id, std::uint64_t game_object_id) noexcept;
 bool ScaleNativeWeaponMotionBuffer(float* samples, std::uint32_t channel_count,
                                    std::uint16_t max_frames, std::uint16_t valid_frames,
                                    std::uint32_t sound_id, std::uint64_t game_object_id) noexcept;
+bool ScaleNativeMotionBuffer(float* samples, std::uint32_t channel_count,
+                             std::uint16_t max_frames, std::uint16_t valid_frames,
+                             std::uint32_t sound_id, std::uint64_t game_object_id) noexcept;
 void ResetNativeWeaponMotionHullState() noexcept;
 
 // Share the event ingress and output mixer with the on-foot effects. Ship
@@ -39,6 +46,7 @@ class ShipWeaponHaptics {
   static bool Observes(OnFootInputKind kind, std::uint32_t id) noexcept;
   void SetActive(bool active) noexcept;
   void SetNativeMotionScaling(bool enabled) noexcept;
+  void SetScales(const ShipWeaponCategoryScales& scales) noexcept;
   void ResetShipSize() noexcept;
   float ShipSize() const noexcept { return ship_size_; }
   void SetMotionCancel(ShipMotionCancel cancel) noexcept { cancel_motion_ = cancel; }
@@ -71,11 +79,13 @@ class ShipWeaponHaptics {
   Actor* Find(std::uint64_t object) noexcept;
   void CancelMotion(Actor& actor) noexcept;
   void Register(std::uint64_t object, Actor* existing) noexcept;
-  static HapticFrame SampleVoice(Voice& voice, std::uint64_t now, float ship_size) noexcept;
+  static HapticFrame SampleVoice(Voice& voice, std::uint64_t now, float ship_size,
+                                 const ShipWeaponCategoryScales& scales) noexcept;
 
   std::array<Actor, 1024> actors_{};
   bool active_ = false, overflowed_ = false, publish_native_scale_ = false;
   float ship_size_ = 0.0f;
+  ShipWeaponCategoryScales scales_{};
   ShipMotionCancel cancel_motion_ = nullptr;
 };
 }  // namespace edtrace

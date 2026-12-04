@@ -1,6 +1,7 @@
 #pragma once
 
 #include "edtrace/haptic_frame.hpp"
+#include "edtrace/haptics_config.hpp"
 #include "edtrace/onfoot_haptics.hpp"
 #include <cstdint>
 
@@ -17,6 +18,7 @@ class ScoHaptics {
  public:
   static bool Observes(OnFootInputKind kind, std::uint32_t id) noexcept;
   void SetActive(bool active) noexcept;
+  void SetScales(const ScoCategoryScales& scales) noexcept { scales_ = scales; }
   void Accept(const OnFootInput& input, bool permitted = true) noexcept;
   void Reset() noexcept;
   HapticFrame Sample(std::uint64_t now) noexcept;
@@ -33,6 +35,7 @@ class ScoHaptics {
   std::uint64_t active_deadline_ = 0;
   float interference_ = 0.0f;
   bool active_ = false;
+  ScoCategoryScales scales_{};
 };
 
 }  // namespace edtrace

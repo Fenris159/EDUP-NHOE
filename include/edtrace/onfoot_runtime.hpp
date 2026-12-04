@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/haptics_config.hpp"
 #include "edtrace/onfoot_haptics.hpp"
 #include "edtrace/sco_haptics.hpp"
 #include "edtrace/ship_weapon_haptics.hpp"
@@ -20,6 +21,9 @@ void StartOnFootFeedback(float strength, bool ship_enabled = false, float ship_s
 void SetOnFootFeedbackStrength(float strength) noexcept;
 void SetShipWeaponFeedbackStrength(float strength) noexcept;
 void SetScoFeedbackStrength(float strength) noexcept;
+// Applies all per-domain and per-aspect multipliers from ed-onfoot-haptics.ini
+// live on the policy worker (safe to call on startup and hot-reload).
+void ApplyHapticsConfig(const HapticsConfig& config) noexcept;
 ShipWeaponAdmission BeginShipWeaponInput(OnFootInputKind kind, std::uint64_t object, std::uint32_t id) noexcept;
 // Policy-worker check while its submission gate is held. Native adapters
 // recheck after any stop servicing and immediately before enqueueing a cue.

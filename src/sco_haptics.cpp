@@ -40,6 +40,17 @@ float ClampUnit(float value) noexcept {
   return !std::isfinite(value) || value <= 0.0f ? 0.0f : value >= 1.0f ? 1.0f : value;
 }
 
+float ClampScale(float value, float hi) noexcept {
+  return !std::isfinite(value) ? 1.0f : value <= 0.0f ? 0.0f : value >= hi ? hi : value;
+}
+
+HapticFrame ScaleFrame(HapticFrame frame, float gain) noexcept {
+  if (gain == 1.0f) return frame;
+  if (!std::isfinite(gain) || gain <= 0.0f) return {};
+  return {HapticUnit(frame.low * gain), HapticUnit(frame.high * gain),
+          HapticUnit(frame.left * gain), HapticUnit(frame.right * gain)};
+}
+
 float TriangleWave(std::uint64_t elapsed_ms, std::uint64_t period_ms) noexcept {
   if (!period_ms) return 0.5f;
   const std::uint64_t phase = elapsed_ms % period_ms;
@@ -178,11 +189,15 @@ void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
 
 HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
   if (!active_) return {};
+  const float master = ClampScale(scales_.master_scale, 1.0f);
+  if (master <= 0.0f) return {};
   HapticFrame result{};
   if (pulse_ != Pulse::None && now >= pulse_start_) {
     const auto elapsed = now - pulse_start_;
-    result = pulse_ == Pulse::Engage ? Envelope(kEngage, elapsed) : Envelope(kDisengage, elapsed);
-    if (!HapticNonzero(result) && elapsed >= 2500) pulse_ = Pulse::None;
+    const auto raw = pulse_ == Pulse::Engage ? Envelope(kEngage, elapsed) : Envelope(kDisengage, elapsed);
+    const float aspect = ClampScale(pulse_ == Pulse::Engage ? scales_.engage_jolt : scales_.disengage_jolt, 2.0f);
+    result = ScaleFrame(raw, master * aspect);
+    if (!HapticNonzero(raw) && elapsed >= 2500) pulse_ = Pulse::None;
   }
   if (phase_ == Phase::Active) {
     if (now >= active_deadline_) {
@@ -200,7 +215,8 @@ HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
           HapticUnit(0.16f * interference_ * buffet_trig),
           HapticUnit(0.16f * interference_ * buffet_trig),
       };
-      result = HapticMaximum(result, turbulence);
+      const float turb_scale = master * ClampScale(scales_.turbulence, 2.0f);
+      result = HapticMaximum(result, ScaleFrame(turbulence, turb_scale));
     }
   }
   return result;

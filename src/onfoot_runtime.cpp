@@ -42,6 +42,7 @@ OnFootHaptics engine;
 ShipWeaponHaptics ship_engine;
 ScoHaptics sco_engine;
 float strength = 0, ship_strength = 0, sco_strength = 0;
+bool use_config_masters = false;
 ShipMotionPost post_ship_motion = nullptr;
 ShipMotionCancel cancel_ship_motion = nullptr;
 
@@ -194,6 +195,15 @@ void SetScoFeedbackStrength(float value) noexcept {
   }
   sco_strength = next;
 }
+void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
+  use_config_masters = true;
+  engine.SetScales(config.EffectiveOnFootScales());
+  ship_engine.SetScales(config.EffectiveShipWeaponScales());
+  sco_engine.SetScales(config.EffectiveScoScales());
+  SetOnFootFeedbackStrength(config.onfoot_enabled ? config.onfoot_strength : 0.0f);
+  SetShipWeaponFeedbackStrength(config.ship_combat_enabled ? config.ship_combat_strength : 0.0f);
+  SetScoFeedbackStrength(config.sco_enabled ? config.sco_strength : 0.0f);
+}
 void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready) noexcept {
   if (!configured.load(std::memory_order_acquire)) {
     XInputOutputSetOnFootFrame(travel,HapticNonzero(travel));
@@ -254,11 +264,15 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   }
   // A ship voice with unresolved calls can have a release in flight. Other
   // emitters remain audible after the completed results have been drained.
+  const auto onfoot_frame = use_config_masters ?
+      engine.Sample(now) : HapticScale(engine.Sample(now),strength);
   const auto ship_frame = ship_ready ?
-      HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength) : HapticFrame{};
+      (use_config_masters ? ship_engine.Sample(now,&ShipCallPending)
+                          : HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength)) : HapticFrame{};
   const auto sco_frame = sco_ready ?
-      HapticScale(sco_engine.Sample(now),sco_strength) : HapticFrame{};
-  const auto frame = HapticMaximum(HapticMaximum(HapticScale(engine.Sample(now),strength),ship_frame),sco_frame);
+      (use_config_masters ? sco_engine.Sample(now)
+                          : HapticScale(sco_engine.Sample(now),sco_strength)) : HapticFrame{};
+  const auto frame = HapticMaximum(HapticMaximum(onfoot_frame,ship_frame),sco_frame);
   if (HapticNonzero(frame)) output_frames.fetch_add(1,std::memory_order_relaxed);
   XInputOutputSetOnFootFrame(HapticMaximum(frame, travel), ready || ship_ready || sco_ready || HapticNonzero(travel));
   active.store(ready,std::memory_order_release);

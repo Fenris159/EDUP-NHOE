@@ -52,7 +52,8 @@ if(WIN32)
   if(BUILD_TESTING)
   add_executable(vr_mirror_verification "${ED_ROOT}/verification/vr_mirror.cpp"
     "${ED_ROOT}/src/xinput_output.cpp" "${ED_ROOT}/src/gameinput_output.cpp"
-    "${ED_ROOT}/src/motor_ownership.cpp" "${ED_ROOT}/src/onfoot_haptics.cpp" "${ED_ROOT}/src/onfoot_runtime.cpp"
+    "${ED_ROOT}/src/motor_ownership.cpp" "${ED_ROOT}/src/haptics_config.cpp"
+    "${ED_ROOT}/src/onfoot_haptics.cpp" "${ED_ROOT}/src/onfoot_runtime.cpp"
     "${ED_ROOT}/src/ship_weapon_haptics.cpp" "${ED_ROOT}/src/sco_haptics.cpp")
   trace_settings(vr_mirror_verification)
   target_include_directories(vr_mirror_verification PRIVATE "${ED_ROOT}/include")

@@ -71,12 +71,7 @@ def collect(platform, windows, linux, gamepad, native_mac):
         add("Copy-to-game/" + name, SDK / "native/bin/x64" / name)
         if digest(files["Copy-to-game/" + name]) != expected:
             raise ValueError(f"Pinned SDK file changed: {name}")
-    files["Copy-to-game/ed-onfoot-haptics.ini"] = (
-        b"[OnFoot]\r\nEnabled=1\r\nStrength=60\r\n\r\n"
-        b"[SCO]\r\nEnabled=1\r\nStrength=60\r\n\r\n"
-        b"[ShipCombat]\r\nEnabled=1\r\nStrength=60\r\n\r\n"
-        b"[Controller]\r\nOutput=auto\r\n"
-    )
+    add("Copy-to-game/ed-onfoot-haptics.ini", ROOT / "config/ed-onfoot-haptics.ini")
     helper = "Copy-to-game/ed-vr-haptics/"
     if not mac:
         add(helper + "ed-vr-openxr.dll", windows / "openxr/ed-vr-openxr.dll")
