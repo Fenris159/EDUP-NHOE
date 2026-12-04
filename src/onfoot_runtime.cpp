@@ -129,7 +129,10 @@ static void Enqueue(const OnFootInput& input) noexcept {
   }
   const bool sco_relevant = sco_configured.load(std::memory_order_relaxed) &&
                             ScoHaptics::Observes(input.kind, input.id);
-  if (!input.ship.tracked && !sco_relevant && !onfoot_configured.load(std::memory_order_relaxed)) return;
+  const bool ship_global = ship_configured.load(std::memory_order_relaxed) &&
+                           input.object == UINT64_MAX &&
+                           ShipWeaponHaptics::Observes(input.kind, input.id);
+  if (!input.ship.tracked && !ship_global && !sco_relevant && !onfoot_configured.load(std::memory_order_relaxed)) return;
   const auto admitted = activity.load(std::memory_order_acquire);
   const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
@@ -218,6 +221,10 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
     if (input.ship.tracked) {
       ship_engine.Accept(input,ship_ready && input.ship.activity == current_ship_activity,input.ship.overlapping);
       ShipCalls(input.object).queued.fetch_sub(1,std::memory_order_release);
+    } else if (ship_configured.load(std::memory_order_relaxed) &&
+               input.object == UINT64_MAX &&
+               ShipWeaponHaptics::Observes(input.kind, input.id)) {
+      ship_engine.Accept(input, ship_ready, false);
     }
     processed.fetch_add(1,std::memory_order_relaxed);
   }
@@ -266,7 +273,7 @@ bool StopOnFootFeedback() noexcept {
   SetActivity(sco_activity,false);
   // Called on the policy worker after sources are detached. Storage remains
   // resident so an already-entered callback can safely observe accepting=false.
-  engine.SetActive(false); ship_engine.SetActive(false); sco_engine.SetActive(false); sco_engine.Reset();
+  engine.SetActive(false); ship_engine.SetActive(false); ship_engine.ResetShipSize(); sco_engine.SetActive(false); sco_engine.Reset();
   XInputOutputSetOnFootFrame({},false);
   return !cancel_ship_motion || cancel_ship_motion(0);
 }

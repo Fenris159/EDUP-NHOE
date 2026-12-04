@@ -503,5 +503,132 @@ int main() {
     Post(engine,701,2595013081u,8100,1,20.0f,0.0f);
     Frame(engine.Sample(8120),{},"docked-in-ship guard suppresses space utility & exploration cues");
   }
-  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/interdiction & channel mixing");
+
+  // --- SRV Shields (BreakShield_srv native exclusion + Reform/TurnOff) & Limpets + Ship-Size Hull Scaling ---
+  {
+    OnFootHaptics engine; engine.SetActive(true);
+    constexpr std::uint64_t kGlobal = std::numeric_limits<std::uint64_t>::max();
+
+    // 1. SRV Shields: BreakShield_srv (2559411847) MUST be excluded (already has restored native Motion195)
+    Registered(engine,800); Parameter(engine,800,103566125,1,100);  // inside=1 (matches live Scorpion SRV trace; no attached needed)
+    Registered(engine,802); Parameter(engine,802,1497268741,1,100); Parameter(engine,802,103566125,1,100);
+    const auto rej_before_srv_break = engine.Stats().rejected;
+    Post(engine,802,2559411847u,120);
+    Check(engine.Stats().rejected == rej_before_srv_break + 1 && !HapticNonzero(engine.Sample(130)),
+          "BreakShield_srv is explicitly rejected to never duplicate native SRV Motion195");
+    // ReformShield_srv & TurnOffShield_srv fire cleanly on local SRV emitter (inside=1)
+    Post(engine,800,odyssey::kEvSrvShieldReform,200);
+    Frame(engine.Sample(225),{.14f,.22f,.08f,.08f},"ReformShield_srv delivers rising SRV shield restore swell");
+    Post(engine,800,odyssey::kEvSrvShieldTurnOff,500);
+    Frame(engine.Sample(510),{.18f,.10f,.06f,.06f},"TurnOffShield_srv delivers SRV shield power-down thump");
+    // Explicit other-CMDR SRV (attached=0) MUST be rejected
+    Registered(engine,801); Parameter(engine,801,103566125,1,700); Parameter(engine,801,1497268741,0,700);
+    Post(engine,801,odyssey::kEvSrvShieldReform,720);
+    Post(engine,801,odyssey::kEvSrvShieldTurnOff,740);
+    Frame(engine.Sample(750),{},"other-CMDR SRV (attached=0) cannot trigger SRV shield cues");
+
+    // 2. Collector Limpet delivery (ShipAudio: local player ship only) + hull-size scaling
+    Registered(engine,810); Parameter(engine,810,1497268741,1,1000); Parameter(engine,810,103566125,1,1000);
+    Registered(engine,811); Parameter(engine,811,1497268741,0,1000);  // NPC ship
+    Post(engine,811,odyssey::kEvLimpetDeliverCanister,1020);
+    Post(engine,811,odyssey::kEvLimpetDeliverChunk,1030);
+    Frame(engine.Sample(1040),{},"NPC ship collector limpet deliveries (attached=0) stay silent");
+
+    Parameter(engine,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,14.0f,1200);  // Small ship
+    Post(engine,810,odyssey::kEvLimpetDeliverCanister,1210);
+    const auto deliver_small = engine.Sample(1220);
+    Parameter(engine,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,96.0f,1500);  // Large ship
+    Post(engine,810,odyssey::kEvLimpetDeliverCanister,1510);
+    const auto deliver_large = engine.Sample(1520);
+    Check(deliver_small.low > deliver_large.low * 1.35f && deliver_large.low > 0.14f,
+          "DeliverCanister scales down cleanly from Small ship to Large ship");
+    Post(engine,810,odyssey::kEvLimpetDeliverChunk,1800);
+    Check(engine.Sample(1810).low > 0.12f && engine.Sample(1810).low < deliver_large.low,
+          "DeliverChunk plays crisp slightly lighter mineral hopper thump");
+
+    // LaunchLimpet also scales gently by ship size
+    Registered(engine,812);
+    Parameter(engine,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,14.0f,2100);
+    Post(engine,812,2595013081u,2110,1,30.0f,0.0f);
+    const auto launch_small = engine.Sample(2130);
+    Parameter(engine,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,96.0f,2400);
+    Post(engine,812,2595013081u,2410,1,30.0f,0.0f);
+    const auto launch_large = engine.Sample(2430);
+    Check(launch_small.low > launch_large.low * 1.25f && launch_large.low > 0.10f,
+          "LaunchLimpet scales gently with spaceship_size_self");
+    Parameter(engine,kGlobal,odyssey::kRtpcSpaceshipSizeSelf,0.0f,2600);  // reset to unobserved 1.0x
+
+    // 3. Self-scoped (_s) limpet attachments: Repair/Decon/Fuel/Research/Recon + multi-limpet overlap + Progress_DroneTask
+    Registered(engine,820); Registered(engine,821);
+    Post(engine,820,odyssey::kEvLimpetAttachRepairStart,3000);
+    Check(engine.Sample(3010).high > 0.25f, "Repair limpet _s_b fires metallic latch clank");
+    const auto repair_low_prog = engine.Sample(3200);
+    Parameter(engine,820,odyssey::kRtpcProgressDroneTask,100.0f,3250);
+    const auto repair_high_prog = engine.Sample(3320);
+    Check(repair_high_prog.high > repair_low_prog.high * 1.2f,
+          "Progress_DroneTask ramps active Repair limpet hum");
+    // Second friendly limpet (FuelTransfer) overlaps cleanly on separate drone emitter 821
+    Post(engine,821,odyssey::kEvLimpetAttachFuelStart,3400);
+    Post(engine,820,odyssey::kEvLimpetAttachRepairStop,3500);
+    Check(HapticNonzero(engine.Sample(3620)), "stopping limpet #1 keeps overlapping limpet #2 alive");
+    Post(engine,821,odyssey::kEvLimpetAttachFuelStop,3700);
+    Frame(engine.Sample(3820),{},"stopping limpet #2 fades out cleanly");
+
+    // Decontamination, Research, Recon _s_b/_e work & unregister cleans up mid-task
+    Post(engine,820,odyssey::kEvLimpetAttachDeconStart,4000);
+    Check(HapticNonzero(engine.Sample(4200)), "Decontamination limpet _s_b sustains scrubbing hum");
+    Post(engine,820,odyssey::kEvLimpetAttachDeconStop,4300);
+    Frame(engine.Sample(4420),{},"Decontamination _s_e stops cleanly");
+    Post(engine,820,odyssey::kEvLimpetAttachResearchStart,4500);
+    Check(HapticNonzero(engine.Sample(4700)), "Research limpet _s_b sustains sampling hum");
+    Post(engine,820,odyssey::kEvLimpetAttachResearchStop,4750);
+    Post(engine,820,odyssey::kEvLimpetAttachReconStart,4900);
+    Check(HapticNonzero(engine.Sample(5100)), "Recon limpet _s_b sustains recon hum");
+    Post(engine,820,odyssey::kEvLimpetAttachReconStop,5150);
+    Frame(engine.Sample(5260),{},"Recon limpet _s_e stops cleanly");
+
+    // 4. Hostile Hatch Breaker (_s) delivers unmistakable heavy clamp + urgent rhythmic drilling buzz
+    Registered(engine,822);
+    Post(engine,822,odyssey::kEvLimpetAttachHatchStart,5500);
+    const auto hatch_impact = engine.Sample(5520);
+    Check(hatch_impact.low > 0.34f && hatch_impact.high > 0.44f && hatch_impact.left > 0.20f,
+          "Hostile HatchBreaker _s_b delivers unmistakable clamp impact");
+    const auto hatch_drill_hi = engine.Sample(5760);
+    const auto hatch_drill_lo = engine.Sample(5900);
+    Check(hatch_drill_hi.high > hatch_drill_lo.high * 2.0f && hatch_drill_hi.high > 0.24f,
+          "HatchBreaker sustains urgent rhythmic cargo-hatch drilling alarm");
+    // Unregistering shot-down HatchBreaker immediately silences alarm
+    engine.Accept({OnFootInputKind::Unregister,822,6000,0,0,0,1});
+    Frame(engine.Sample(6010),{},"unregistering destroyed HatchBreaker stops alarm immediately");
+
+    // 5. Prospector asteroid latch telemetry ping & deep-core Motherlode scanning loop
+    Registered(engine,830);
+    Post(engine,830,odyssey::kEvLimpetProspectorDataStart,6500,1,5000.0f,0.0f);
+    Frame(engine.Sample(6510),{},"out-of-range (>4500 m) prospector telemetry stays silent");
+    Post(engine,830,odyssey::kEvLimpetProspectorDataStart,6600,1,1200.0f,0.0f);
+    Frame(engine.Sample(6610),{.08f,.16f,.06f,.06f},"Prospector asteroid latch plays crisp telemetry confirmation");
+    Frame(engine.Sample(6720),{},"Prospector telemetry ping finishes cleanly without fatigue");
+    Post(engine,830,odyssey::kEvLimpetMotherlodeScanStart,7000,1,800.0f,0.0f);
+    const auto ml_start = engine.Sample(7020);
+    Parameter(engine,830,odyssey::kRtpcProspectorMotherlodeProp,1.0f,7100);
+    const auto ml_peak = engine.Sample(7240);
+    Check(ml_peak.high > ml_start.high * 1.5f, "Prospector_Motherlode_Scanning_Prop ramps motherlode scan resonance");
+    Post(engine,830,odyssey::kEvLimpetMotherlodeScanStop,7400);
+    Frame(engine.Sample(7520),{},"MotherlodeScan _e stops cleanly");
+
+    // 6. Hyperdrive jump cleans up active limpet loops; docked ship suppresses SRV/limpet cues
+    Post(engine,820,odyssey::kEvLimpetAttachRepairStart,7800);
+    Post(engine,830,odyssey::kEvLimpetMotherlodeScanStart,7800,1,400.0f,0.0f);
+    Post(engine,810,odyssey::kEvHyperdriveJump,8000);
+    Frame(engine.Sample(8120),{},"Hyperdrive jump clears active limpet & motherlode loops");
+
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,8500);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,8500);
+    Post(engine,800,odyssey::kEvSrvShieldReform,8600);
+    Post(engine,810,odyssey::kEvLimpetDeliverCanister,8600);
+    Post(engine,820,odyssey::kEvLimpetAttachRepairStart,8600);
+    Post(engine,830,odyssey::kEvLimpetProspectorDataStart,8600,1,200.0f,0.0f);
+    Frame(engine.Sample(8620),{},"docked-in-ship guard suppresses SRV shield and limpet cues");
+  }
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV-shield/hull-size/interdiction & channel mixing");
 }

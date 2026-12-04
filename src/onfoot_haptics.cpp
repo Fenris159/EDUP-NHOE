@@ -86,6 +86,14 @@ bool IsDeathStateValue(std::uint32_t state) noexcept {
          state == odyssey::kStCzDeath || state == odyssey::kStCzAsphyxiationDeath;
 }
 
+// Gentle hull-mass scaling from native Wwise RTPC spaceship_size_self (2581544578).
+// Returns 1.0 when ship size is unobserved (<= 0.5) so baseline tests stay unchanged.
+float ShipCargoHullScale(float ship_size, float exponent = 0.30f, float min_gain = 0.65f, float max_gain = 1.18f) noexcept {
+  if (!std::isfinite(ship_size) || ship_size <= 0.5f) return 1.0f;
+  const float hull = ClampRange(ship_size, 8.0f, 110.0f);
+  return ClampRange(std::pow(36.0f / hull, exponent), min_gain, max_gain);
+}
+
 }  // namespace
 
 void OnFootHaptics::SetActive(bool active) noexcept {
@@ -108,6 +116,7 @@ void OnFootHaptics::Reset() noexcept {
   player_health_level_ = 1.0f; global_shield_prop_ = 0.5f; global_lockon_prop_ = 0.5f;
   caustic_strength_ = 0.5f; cz_capture_progress_ = 0.0f; oxygen_prop_ = 0.5f;
   scooping_rate_ = 0.5f; codex_scan_progress_ = 0.0f;
+  ship_size_ = 0.0f; drone_task_progress_ = 0.0f; motherlode_scan_prop_ = 0.0f;
   active_ = false;
 }
 
@@ -131,7 +140,8 @@ void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexc
   for (auto& value : loops_) {
     const bool ship_loop = value.kind == LoopKind::CausticBurn || value.kind == LoopKind::EscapePod ||
                            value.kind == LoopKind::FuelScoop || value.kind == LoopKind::FsdSupercharge ||
-                           value.kind == LoopKind::CodexScan;
+                           value.kind == LoopKind::CodexScan || value.kind == LoopKind::LimpetAttach ||
+                           value.kind == LoopKind::LimpetHatchBreaker || value.kind == LoopKind::MotherlodeScan;
     if (value.object == object && (!keep_ship_loops || !ship_loop)) value = {};
   }
 }
@@ -300,6 +310,32 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       const float gate = (elapsed % 200) < 90 ? 1.0f : 0.25f;
       return HapticScale({.05f + .08f * p, .10f + .14f * p, 0, .08f + .12f * p}, gate);
     }
+    case LoopKind::LimpetAttach: {
+      // Friendly/utility hull-attached limpet (Repair/Decontamination/Fuel/Research/Recon):
+      // gentle hull-welding / pump hum scaled by Progress_DroneTask and ship hull size.
+      const float p = (actor && actor->drone_task_progress > 0.0f)
+          ? ClampUnit(actor->drone_task_progress) : ClampUnit(drone_task_progress_);
+      const float mod = 0.70f + 0.30f * TriangleWave(elapsed, 240);
+      const float hull = ShipCargoHullScale(ship_size_, 0.28f, 0.70f, 1.15f);
+      return ScaleGain({.06f + .05f * p, .10f + .08f * p, .04f, .04f}, mod * hull);
+    }
+    case LoopKind::LimpetHatchBreaker: {
+      // Hostile Hatch Breaker drilling into player cargo hatch: unmistakable urgent rhythmic buzz.
+      const float p = (actor && actor->drone_task_progress > 0.0f)
+          ? ClampUnit(actor->drone_task_progress) : ClampUnit(drone_task_progress_);
+      const float hull = ShipCargoHullScale(ship_size_, 0.22f, 0.78f, 1.14f);
+      const HapticFrame base = (elapsed % 240) < 130
+          ? HapticFrame{.14f + .08f * p, .26f + .12f * p, .12f, .12f}
+          : HapticFrame{.05f, .10f, 0, 0};
+      return ScaleGain(base, hull);
+    }
+    case LoopKind::MotherlodeScan: {
+      // Prospector deep-core motherlode scanning resonance scaled by Prospector_Motherlode_Scanning_Prop.
+      const float p = (actor && actor->motherlode_scan_prop > 0.0f)
+          ? ClampUnit(actor->motherlode_scan_prop) : ClampUnit(motherlode_scan_prop_);
+      const float gate = (elapsed % 220) < 110 ? 1.0f : 0.35f;
+      return HapticScale({.08f + .10f * p, .14f + .14f * p, .06f + .08f * p, .06f + .08f * p}, gate);
+    }
     default:
       return {};
   }
@@ -337,15 +373,16 @@ void OnFootHaptics::RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint6
   }
 }
 
-void OnFootHaptics::StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms) noexcept {
+bool OnFootHaptics::StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms) noexcept {
   for (auto& value : loops_) {
     if (value.object == object && value.kind == kind && !value.stopping) {
-      if (!fade_ms) { value = {}; return; }
+      if (!fade_ms) { value = {}; return true; }
       const auto frame = LoopValue(value, now);
-      if (!HapticNonzero(frame)) { value = {}; return; }
-      value.stopping = true; value.cutoff = now; value.cutoff_value = frame; return;
+      if (!HapticNonzero(frame)) { value = {}; return true; }
+      value.stopping = true; value.cutoff = now; value.cutoff_value = frame; return true;
     }
   }
+  return false;
 }
 
 void OnFootHaptics::StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t fade_ms) noexcept {
@@ -424,6 +461,17 @@ void OnFootHaptics::HandleGlobalParameter(const OnFootInput& input, bool effects
     else RenewLoopByKind(LoopKind::CausticBurn, now, 30000);
   } else if (input.id == odyssey::kRtpcHumanoidOxygenProp) {
     oxygen_prop_ = NormalizeUnitOrPercent(input.value);
+  } else if (input.id == odyssey::kRtpcSpaceshipSizeSelf) {
+    ship_size_ = input.value > 0.5f ? input.value : 0.0f;
+  } else if (input.id == odyssey::kRtpcProgressDroneTask) {
+    drone_task_progress_ = NormalizeUnitOrPercent(input.value);
+    if (drone_task_progress_ > 0.0f) {
+      RenewLoopByKind(LoopKind::LimpetAttach, now, 60000);
+      RenewLoopByKind(LoopKind::LimpetHatchBreaker, now, 60000);
+    }
+  } else if (input.id == odyssey::kRtpcProspectorMotherlodeProp) {
+    motherlode_scan_prop_ = NormalizeUnitOrPercent(input.value);
+    if (motherlode_scan_prop_ > 0.0f) RenewLoopByKind(LoopKind::MotherlodeScan, now, 12000);
   }
 }
 
@@ -469,6 +517,9 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::FuelScoop, input.milliseconds, 100);
       StopLoopByKind(LoopKind::FsdSupercharge, input.milliseconds, 100);
       StopLoopByKind(LoopKind::CodexScan, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::LimpetAttach, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::LimpetHatchBreaker, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::MotherlodeScan, input.milliseconds, 80);
     }
     if (entering_shutdown && active_ && effects_permitted) {
       if (Cue(input.milliseconds, 25, 250)) {
@@ -575,7 +626,11 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       ++stats_.rejected; return true;
     }
     const float pan_depth = (input.id == 1774258569u) ? 0.65f : 0.30f;  // sharper L/R pan on bullet whizzbys
-    const auto peak = SpatialAttenuate(spec.peak, effective_dist, spec.max_radius_m, input.azimuth, spec.stereo_pan, pan_depth);
+    auto peak = SpatialAttenuate(spec.peak, effective_dist, spec.max_radius_m, input.azimuth, spec.stereo_pan, pan_depth);
+    if (input.id == 2595013081u) {
+      // Scale LaunchLimpet gently by hull mass so small ships feel a tighter bay kick than huge ships.
+      peak = ScaleGain(peak, ShipCargoHullScale(ship_size_, 0.25f, 0.72f, 1.12f));
+    }
     if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
     if (Cue(now, spec.cue_group, 35)) {
       PulseFor(input.object, now, spec.duration_ms, peak, spec.attack_ms, spec.plateau_ms);
@@ -591,10 +646,15 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
   const bool explicitly_non_player = actor && actor->attached_known && !actor->attached;
   const bool docked_in_ship = PlayerDockedInShip();
 
-  // Supercruise exit / hyperspace jump cleans up space supercruise loops.
+  // Supercruise exit / hyperspace jump cleans up space supercruise & limpet loops.
   if (input.id == odyssey::kEvHyperdriveJump || input.id == odyssey::kEvSupercruiseManualExit) {
     StopLoopByKind(LoopKind::FuelScoop, now, 120);
     StopLoopByKind(LoopKind::FsdSupercharge, now, 140);
+    if (input.id == odyssey::kEvHyperdriveJump) {
+      StopLoopByKind(LoopKind::LimpetAttach, now, 80);
+      StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
+      StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+    }
     return true;
   }
 
@@ -745,6 +805,105 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
         ++stats_.accepted;
       }
       return true;
+
+    // Collector Limpet cargo delivery into player's own cargo bay (ShipAudio, hull-size scaled)
+    case odyssey::kEvLimpetDeliverCanister: {
+      const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
+      if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }
+      if (Cue(now, 40, 60)) {
+        const float hull = ShipCargoHullScale(ship_size_);
+        PulseFor(input.object, now, 130, ScaleGain({.26f, .18f, .10f, .10f}, hull), 0, 25);
+        ++stats_.accepted;
+      }
+      return true;
+    }
+    case odyssey::kEvLimpetDeliverChunk: {
+      const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
+      if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }
+      if (Cue(now, 40, 60)) {
+        const float hull = ShipCargoHullScale(ship_size_);
+        PulseFor(input.object, now, 105, ScaleGain({.20f, .16f, .08f, .08f}, hull), 0, 20);
+        ++stats_.accepted;
+      }
+      return true;
+    }
+
+    // Self-scoped (_s) limpet attachments on player ship (Repair, Decon, Fuel, Research, Recon)
+    case odyssey::kEvLimpetAttachRepairStart:
+    case odyssey::kEvLimpetAttachDeconStart:
+    case odyssey::kEvLimpetAttachFuelStart:
+    case odyssey::kEvLimpetAttachResearchStart:
+    case odyssey::kEvLimpetAttachReconStart: {
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
+      const float hull = ShipCargoHullScale(ship_size_);
+      const HapticFrame latch = (input.id == odyssey::kEvLimpetAttachRepairStart)
+          ? HapticFrame{.24f, .28f, .12f, .12f}
+          : (input.id == odyssey::kEvLimpetAttachFuelStart)
+              ? HapticFrame{.22f, .24f, .10f, .10f}
+              : HapticFrame{.22f, .26f, .12f, .12f};
+      if (Cue(now, 42, 80)) {
+        PulseFor(input.object, now, 115, ScaleGain(latch, hull), 0, 20);
+      }
+      StartLoop(input.object, LoopKind::LimpetAttach, now, 60000);
+      ++stats_.accepted;
+      return true;
+    }
+    case odyssey::kEvLimpetAttachRepairStop:
+    case odyssey::kEvLimpetAttachDeconStop:
+    case odyssey::kEvLimpetAttachFuelStop:
+    case odyssey::kEvLimpetAttachResearchStop:
+    case odyssey::kEvLimpetAttachReconStop:
+      if (!StopLoop(input.object, LoopKind::LimpetAttach, now, 80))
+        StopLoopByKind(LoopKind::LimpetAttach, now, 80);
+      ++stats_.accepted;
+      return true;
+
+    // Hostile Hatch Breaker limpet latching onto & drilling player's cargo hatch (_s)
+    case odyssey::kEvLimpetAttachHatchStart: {
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
+      const float hull = ShipCargoHullScale(ship_size_, 0.24f, 0.76f, 1.15f);
+      if (Cue(now, 43, 80)) {
+        PulseFor(input.object, now, 150, ScaleGain({.36f, .46f, .22f, .22f}, hull), 8, 30);
+      }
+      StartLoop(input.object, LoopKind::LimpetHatchBreaker, now, 60000);
+      ++stats_.accepted;
+      return true;
+    }
+    case odyssey::kEvLimpetAttachHatchStop:
+      if (!StopLoop(input.object, LoopKind::LimpetHatchBreaker, now, 80))
+        StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
+      ++stats_.accepted;
+      return true;
+
+    // Prospector asteroid latch telemetry ping & deep-core motherlode scanning
+    case odyssey::kEvLimpetProspectorDataStart: {
+      const bool in_range = input.distance < 0.0f || input.distance <= 4500.0f;
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship || !in_range) {
+        ++stats_.rejected; return true;
+      }
+      if (Cue(now, 41, 400)) {
+        PulseFor(input.object, now, 95, {.08f, .16f, .06f, .06f}, 0, 20);
+        ++stats_.accepted;
+      }
+      return true;
+    }
+    case odyssey::kEvLimpetProspectorDataStop:
+      return true;
+    case odyssey::kEvLimpetMotherlodeScanStart: {
+      const bool in_range = input.distance < 0.0f || input.distance <= 4500.0f;
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship || !in_range) {
+        ++stats_.rejected; return true;
+      }
+      StartLoop(input.object, LoopKind::MotherlodeScan, now, 12000);
+      ++stats_.accepted;
+      return true;
+    }
+    case odyssey::kEvLimpetMotherlodeScanStop:
+      if (!StopLoop(input.object, LoopKind::MotherlodeScan, now, 80))
+        StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+      ++stats_.accepted;
+      return true;
+
     default:
       return false;
   }
@@ -1089,6 +1248,13 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
         value = {.24f, .14f, 0, 0}; duration = 950; attack = 220; plateau = 380; group = 31; break;
       case odyssey::kEvEnvDepressurized:
         value = {.14f, .24f, 0, 0}; duration = 850; attack = 40; plateau = 180; group = 31; break;
+      // SRV shields (Scarab, Scorpion, MEV Rhino — BreakShield_srv 2559411847u is native Motion195 & excluded)
+      case odyssey::kEvSrvShieldReform:
+        if (!input.playing || !active_ || !fp_or_hud || docked_in_ship) { ++stats_.rejected; return true; }
+        value = {.14f, .22f, .08f, .08f}; duration = 180; attack = 18; plateau = 35; group = 39; break;
+      case odyssey::kEvSrvShieldTurnOff:
+        if (!input.playing || !active_ || !fp_or_hud || docked_in_ship) { ++stats_.rejected; return true; }
+        value = {.18f, .10f, .06f, .06f}; duration = 130; plateau = 20; group = 39; break;
       default:
         matched = false;
         break;
@@ -1191,6 +1357,23 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       if (!explicitly_non_player) {
         codex_scan_progress_ = NormalizeUnitOrPercent(input.value);
         if (codex_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::CodexScan, input.milliseconds, 12000);
+      }
+    } else if (input.id == odyssey::kRtpcProgressDroneTask) {
+      if (!explicitly_non_player) {
+        actor->drone_task_progress = NormalizeUnitOrPercent(input.value);
+        drone_task_progress_ = actor->drone_task_progress;
+        if (actor->drone_task_progress > 0.0f) {
+          RenewLoop(input.object, LoopKind::LimpetAttach, input.milliseconds, 60000);
+          RenewLoop(input.object, LoopKind::LimpetHatchBreaker, input.milliseconds, 60000);
+        }
+      }
+    } else if (input.id == odyssey::kRtpcProspectorMotherlodeProp) {
+      if (!explicitly_non_player) {
+        actor->motherlode_scan_prop = NormalizeUnitOrPercent(input.value);
+        motherlode_scan_prop_ = actor->motherlode_scan_prop;
+        if (actor->motherlode_scan_prop > 0.0f) {
+          RenewLoop(input.object, LoopKind::MotherlodeScan, input.milliseconds, 12000);
+        }
       }
     } else if (input.id == odyssey::kRtpcHealthLevel) {
       actor->health_level = NormalizeUnitOrPercent(input.value);

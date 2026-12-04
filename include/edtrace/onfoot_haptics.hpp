@@ -60,7 +60,10 @@ class OnFootHaptics {
     EscapePod,
     FuelScoop,
     FsdSupercharge,
-    CodexScan
+    CodexScan,
+    LimpetAttach,
+    LimpetHatchBreaker,
+    MotherlodeScan
   };
   struct Actor {
     std::uint64_t object = 0;
@@ -75,6 +78,7 @@ class OnFootHaptics {
     float jetpack_fuel = 1.0f, powerlink_progress = 0, analyser_progress = 0;
     float fieldsampler_speed = 1.0f, ebreach_progress = 0, lockon_prop = 0, shield_prop = 1.0f;
     float health_level = 1.0f, bleedout_prop = 0, caustic_strength = 0.5f;
+    float drone_task_progress = 0.0f, motherlode_scan_prop = 0.0f;
     std::uint32_t grenade_type = 0;
     std::uint64_t last_start = 0;
     bool started = false;
@@ -115,7 +119,7 @@ class OnFootHaptics {
   void StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
   void RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept;
-  void StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
+  bool StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void SyncVitalsHeartbeat(std::uint64_t object, std::uint64_t now, bool effects_permitted) noexcept;
   void HandleGlobalParameter(const OnFootInput& input, bool effects_permitted) noexcept;
@@ -149,6 +153,9 @@ class OnFootHaptics {
   float oxygen_prop_ = 0.5f;
   float scooping_rate_ = 0.5f;
   float codex_scan_progress_ = 0.0f;
+  float ship_size_ = 0.0f;
+  float drone_task_progress_ = 0.0f;
+  float motherlode_scan_prop_ = 0.0f;
   bool active_ = false;
   OnFootHapticsStats stats_{};
 };

@@ -60,6 +60,9 @@ def main():
             "health_switch_ignored": ("if (input.state == odyssey::kSwHealthLow) {", "if (false) {"),
             "caustic_nodamage_ignored": ("if (input.state == odyssey::kSwCausticNoDamage) {", "if (false) {"),
             "plateau_without_attack_ignored": ("if ((pulse.attack || pulse.plateau) && pulse.attack + pulse.plateau < duration)", "if (pulse.attack && pulse.attack + pulse.plateau < duration)"),
+            "srv_break_shield_not_excluded": ("if (odyssey::IsExcludedNativeMotionEvent(input.id)) {", "if (false) {"),
+            "limpet_deliver_ignores_npc_ship": ("if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }", "if (!input.playing || !active_ || (!cockpit_local && false) || docked_in_ship) { ++stats_.rejected; return true; }"),
+            "ship_cargo_size_scaling_ignored": ("return ClampRange(std::pow(36.0f / hull, exponent), min_gain, max_gain);", "return (hull + exponent + min_gain + max_gain) > 0.0f ? 1.0f : 1.0f;"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

@@ -20,6 +20,8 @@ class ShipWeaponHaptics {
  public:
   static bool Observes(OnFootInputKind kind, std::uint32_t id) noexcept;
   void SetActive(bool active) noexcept;
+  void ResetShipSize() noexcept { ship_size_ = 0.0f; }
+  float ShipSize() const noexcept { return ship_size_; }
   void SetMotionCancel(ShipMotionCancel cancel) noexcept { cancel_motion_ = cancel; }
   void Accept(const OnFootInput& input, bool permitted, bool overlapping) noexcept;
   using PendingCall = bool (*)(std::uint64_t object) noexcept;
@@ -50,10 +52,11 @@ class ShipWeaponHaptics {
   Actor* Find(std::uint64_t object) noexcept;
   void CancelMotion(Actor& actor) noexcept;
   void Register(std::uint64_t object, Actor* existing) noexcept;
-  static HapticFrame SampleVoice(Voice& voice, std::uint64_t now) noexcept;
+  static HapticFrame SampleVoice(Voice& voice, std::uint64_t now, float ship_size) noexcept;
 
   std::array<Actor, 1024> actors_{};
   bool active_ = false, overflowed_ = false;
+  float ship_size_ = 0.0f;
   ShipMotionCancel cancel_motion_ = nullptr;
 };
 }  // namespace edtrace

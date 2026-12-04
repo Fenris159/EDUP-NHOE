@@ -1,11 +1,13 @@
 #include "edtrace/ship_weapon_haptics.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace edtrace {
 namespace {
 constexpr std::uint32_t kAttachedToPlayer = 1497268741;
+constexpr std::uint32_t kSpaceshipSizeSelf = 2581544578;
 constexpr std::uint64_t kHeldTimeoutMs = 20000;
 constexpr std::uint64_t kChaffTimeoutMs = 4000;
 constexpr std::uint64_t kNeutraliserTimeoutMs = 8000;
@@ -106,11 +108,69 @@ std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
   const auto maximum = std::numeric_limits<std::uint64_t>::max();
   return now > maximum - duration ? maximum : now + duration;
 }
-HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float gain) noexcept {
-  return {HapticUnit((from.low + balance * (to.low - from.low)) * gain),
-          HapticUnit((from.high + balance * (to.high - from.high)) * gain),
-          HapticUnit((from.left + balance * (to.left - from.left)) * gain),
-          HapticUnit((from.right + balance * (to.right - from.right)) * gain)};
+struct HullScale {
+  float low = 1.0f;
+  float high = 1.0f;
+};
+float ClampScale(float value, float lo, float hi) noexcept {
+  return !std::isfinite(value) ? 1.0f : value < lo ? lo : value > hi ? hi : value;
+}
+// Native Wwise RTPC spaceship_size_self (2581544578) reports player ship bounding
+// radius (~8..10 SLF, ~12..26 Small, ~30..52 Medium, ~55..110 Large). When unknown
+// (<= 0.5), returns {1, 1} so baseline behavior stays unchanged. When known, small
+// weapons and hull-mounted utilities on large hulls feel lighter and more insulated
+// (low hull shake damps faster than high mechanical texture), while oversized
+// weapons on compact hulls kick harder for a physical sense of scale.
+HullScale ShipHullScale(const ShipWeaponProfile& profile, float ship_size) noexcept {
+  if (!std::isfinite(ship_size) || ship_size <= 0.5f) return {1.0f, 1.0f};
+  const float hull = ClampScale(ship_size, 8.0f, 110.0f);
+  switch (profile.family) {
+    case ShipWeaponFamily::PointDefence: {
+      // Tiny exterior utility turret: strong on small hulls, faint chatter on huge hulls.
+      const float r = 16.0f / hull;
+      if (r < 1.0f) {
+        return {ClampScale(std::pow(r, 0.72f), 0.25f, 1.0f),
+                ClampScale(std::pow(r, 0.54f), 0.35f, 1.0f)};
+      }
+      return {ClampScale(std::pow(r, 0.28f), 1.0f, 1.15f),
+              ClampScale(std::pow(r, 0.22f), 1.0f, 1.12f)};
+    }
+    case ShipWeaponFamily::HeatSink:
+    case ShipWeaponFamily::CausticSink:
+    case ShipWeaponFamily::Chaff: {
+      // Hull-mounted mechanical ejectors: moderately damped through larger superstructures.
+      const float r = 30.0f / hull;
+      if (r < 1.0f) {
+        return {ClampScale(std::pow(r, 0.45f), 0.55f, 1.0f),
+                ClampScale(std::pow(r, 0.32f), 0.65f, 1.0f)};
+      }
+      return {ClampScale(std::pow(r, 0.20f), 1.0f, 1.15f),
+              ClampScale(std::pow(r, 0.16f), 1.0f, 1.12f)};
+    }
+    case ShipWeaponFamily::Ecm:
+    case ShipWeaponFamily::ShutdownNeutraliser: {
+      // Ship-wide electromagnetic / power-grid discharge felt across the whole cockpit.
+      const float r = 42.0f / hull;
+      const float s = ClampScale(std::pow(r, 0.18f), 0.82f, 1.08f);
+      return {s, s};
+    }
+    default: {
+      static constexpr float kNominalShipSize[] = {10.0f, 18.0f, 42.0f, 64.0f, 88.0f};
+      const float r = kNominalShipSize[static_cast<std::size_t>(profile.size)] / hull;
+      if (r < 1.0f) {
+        return {ClampScale(std::pow(r, 0.72f), 0.22f, 1.0f),
+                ClampScale(std::pow(r, 0.54f), 0.30f, 1.0f)};
+      }
+      return {ClampScale(std::pow(r, 0.30f), 1.0f, 1.25f),
+              ClampScale(std::pow(r, 0.22f), 1.0f, 1.18f)};
+    }
+  }
+}
+HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float low_gain, float high_gain) noexcept {
+  return {HapticUnit((from.low + balance * (to.low - from.low)) * low_gain),
+          HapticUnit((from.high + balance * (to.high - from.high)) * high_gain),
+          HapticUnit((from.left + balance * (to.left - from.left)) * high_gain),
+          HapticUnit((from.right + balance * (to.right - from.right)) * high_gain)};
 }
 }  // namespace
 
@@ -120,7 +180,7 @@ bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcep
     case OnFootInputKind::Unregister:
       return true;
     case OnFootInputKind::Parameter:
-      return id == kAttachedToPlayer;
+      return id == kAttachedToPlayer || id == kSpaceshipSizeSelf;
     case OnFootInputKind::Post:
       return FindCue(id) || FindMotionLink(id);
     case OnFootInputKind::StopPlayedEvent: {
@@ -165,6 +225,13 @@ void ShipWeaponHaptics::Register(std::uint64_t object, Actor* existing) noexcept
 }
 
 void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool overlapping) noexcept {
+  if (input.kind == OnFootInputKind::Parameter && input.id == kSpaceshipSizeSelf &&
+      input.object == std::numeric_limits<std::uint64_t>::max()) {
+    if (!overlapping && input.result == 1 && std::isfinite(input.value)) {
+      ship_size_ = input.value > 0.5f ? input.value : 0.0f;
+    }
+    return;
+  }
   if (!input.object || input.object == std::numeric_limits<std::uint64_t>::max()) return;
   auto* actor = Find(input.object);
   switch (input.kind) {
@@ -276,7 +343,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
   voice = {&profile, now, Deadline(now, span ? span : HeldWatchdog(profile)), true, input.id, input.playing};
 }
 
-HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now) noexcept {
+HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, float ship_size) noexcept {
   if (!voice.fired || now < voice.cue) return {};
   if (now >= voice.deadline) {
     if (voice.profile->family == ShipWeaponFamily::Multicannon) voice.fired = false;
@@ -286,17 +353,20 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now) noex
   const auto& profile = *voice.profile;
   const auto& shape = Pattern(profile);
   const auto elapsed = now - voice.cue;
-  const auto gain = SizePercent(profile) / 100.0f;
+  const auto base_gain = SizePercent(profile) / 100.0f;
+  const auto hull = ShipHullScale(profile, ship_size);
+  const auto low_gain = base_gain * hull.low;
+  const auto high_gain = base_gain * hull.high;
   const auto duration = PulseDuration(profile);
   if (!duration) {
     const auto balance = static_cast<float>(std::min<std::uint64_t>(elapsed, shape.attack_ms)) / shape.attack_ms;
-    return ToMotors(shape.onset, shape.sustain, balance, gain);
+    return ToMotors(shape.onset, shape.sustain, balance, low_gain, high_gain);
   }
   if (elapsed >= duration) return {};
   const auto attack = shape.attack_ms * SizePercent(profile) / 100;
   if (elapsed < attack)
-    return ToMotors({}, shape.onset, static_cast<float>(elapsed) / attack, gain);
-  return ToMotors(shape.onset, {}, static_cast<float>(elapsed - attack) / (duration - attack), gain);
+    return ToMotors({}, shape.onset, static_cast<float>(elapsed) / attack, low_gain, high_gain);
+  return ToMotors(shape.onset, {}, static_cast<float>(elapsed - attack) / (duration - attack), low_gain, high_gain);
 }
 
 HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) noexcept {
@@ -304,7 +374,7 @@ HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) no
   HapticFrame frame{};
   for (auto& actor : actors_)
     if (actor.voice.profile && (!pending || !pending(actor.object)))
-      frame = HapticMaximum(frame, SampleVoice(actor.voice, now));
+      frame = HapticMaximum(frame, SampleVoice(actor.voice, now, ship_size_));
   return frame;
 }
 

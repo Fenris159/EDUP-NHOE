@@ -52,6 +52,9 @@ constexpr std::uint32_t kRtpcAgzGlitch = 1704060084u;
 constexpr std::uint32_t kRtpcScoopingRate = 3065523646u;
 constexpr std::uint32_t kRtpcCodexScanProgress = 2769145709u;
 constexpr std::uint32_t kRtpcHumanoidOxygenProp = 2878445293u;
+constexpr std::uint32_t kRtpcSpaceshipSizeSelf = 2581544578u;
+constexpr std::uint32_t kRtpcProgressDroneTask = 592520120u;
+constexpr std::uint32_t kRtpcProspectorMotherlodeProp = 545877012u;
 
 // --- Verified Wwise Switch Groups & Values ---
 constexpr std::uint32_t kSwFirstPerson = 1979902012u;
@@ -134,6 +137,8 @@ constexpr bool IsExcludedNativeMotionEvent(std::uint32_t id) noexcept {
     case 2251991626u: case 3924653942u:
     // 2 native Thargoid Interceptor Motion195 events (ShockwaveFiring_UnkShip, HeartBreakOff_UnkShip)
     case 1530964248u: case 604001568u:
+    // Native SRV BreakShield_srv Motion195 (Scarab, Scorpion, MEV Rhino -> Motion Sound 614190459)
+    case 2559411847u:
       return true;
     default:
       return false;
@@ -525,6 +530,33 @@ constexpr std::uint32_t kEvCodexScanSuccess = 3875588490u;
 constexpr std::uint32_t kEvInterdictionCapture = 946008530u;
 constexpr std::uint32_t kEvInterdictionFail = 3045699576u;
 constexpr std::uint32_t kEvInterdictionSuccess = 1383937157u;
+
+// SRV Shields (Scarab, Scorpion & MEV Rhino — zero native Motion195; BreakShield_srv 2559411847u is excluded above)
+constexpr std::uint32_t kEvSrvShieldReform = 3872299909u;
+constexpr std::uint32_t kEvSrvShieldTurnOff = 3822146890u;
+
+// Limpets (limpets_shared_9bae9000 & limpets_specific_b9bc151c — zero native Motion195 across all 88 events)
+// Collector delivery directly into player ship cargo bay (ShipAudio)
+constexpr std::uint32_t kEvLimpetDeliverCanister = 2874018759u;
+constexpr std::uint32_t kEvLimpetDeliverChunk = 3966129603u;
+// Self-scoped (_s) limpet attachments on player ship (Repair, Decontamination, FuelTransfer, HatchBreaker, Research, Recon)
+constexpr std::uint32_t kEvLimpetAttachRepairStart = 4058776118u;
+constexpr std::uint32_t kEvLimpetAttachRepairStop = 4058776113u;
+constexpr std::uint32_t kEvLimpetAttachDeconStart = 2381068476u;
+constexpr std::uint32_t kEvLimpetAttachDeconStop = 2381068475u;
+constexpr std::uint32_t kEvLimpetAttachFuelStart = 3006909084u;
+constexpr std::uint32_t kEvLimpetAttachFuelStop = 3006909083u;
+constexpr std::uint32_t kEvLimpetAttachHatchStart = 4594795u;
+constexpr std::uint32_t kEvLimpetAttachHatchStop = 4594796u;
+constexpr std::uint32_t kEvLimpetAttachResearchStart = 3826291582u;
+constexpr std::uint32_t kEvLimpetAttachResearchStop = 3826291577u;
+constexpr std::uint32_t kEvLimpetAttachReconStart = 1552587884u;
+constexpr std::uint32_t kEvLimpetAttachReconStop = 1552587883u;
+// Prospector asteroid latch telemetry & deep-core motherlode scanning
+constexpr std::uint32_t kEvLimpetProspectorDataStart = 3071960949u;
+constexpr std::uint32_t kEvLimpetProspectorDataStop = 3071960946u;
+constexpr std::uint32_t kEvLimpetMotherlodeScanStart = 3418977475u;
+constexpr std::uint32_t kEvLimpetMotherlodeScanStop = 3418977476u;
 
 // Reloads, weapon handling, melee swings & pickups helpers
 constexpr bool IsLightFpReload(std::uint32_t id) noexcept {

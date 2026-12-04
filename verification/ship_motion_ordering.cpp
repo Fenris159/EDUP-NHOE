@@ -5,8 +5,13 @@
 #include <future>
 #include <thread>
 
+namespace {
+edtrace::HapticFrame last_frame{};
+}
 namespace edtrace {
-void XInputOutputSetOnFootFrame(HapticFrame, bool) noexcept {}
+void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
+  last_frame = active ? frame : HapticFrame{};
+}
 }
 namespace {
 unsigned native_posts = 0;
@@ -57,5 +62,30 @@ int main() {
         "the correction posts after contention ends within its original deadline");
   edtrace::TickOnFootFeedback(false,160,{},true);
   Check(native_posts == 1,"the deferred correction is consumed once");
+
+  // Global spaceship_size_self (UINT64_MAX) flows through runtime to ShipWeaponHaptics even with onfoot_enabled=false
+  constexpr std::uint64_t kGlobal = ~std::uint64_t{0};
+  constexpr std::uint32_t kShipSizeRtpc = 2581544578u;
+  constexpr std::uint32_t kSmallPulse = 2360768489u;
+  auto send_global = [&](float radius, std::uint64_t now) {
+    edtrace::OnFootInput input{OnFootInputKind::Parameter, kGlobal, now, kShipSizeRtpc, 0, 0, 1, radius};
+    input.ship = edtrace::BeginShipWeaponInput(input.kind, input.object, input.id);
+    Check(!input.ship.tracked, "global spaceship_size_self bypasses per-object stripe locking");
+    edtrace::QueueOnFootInput(input);
+  };
+  send_global(12.0f, 300);
+  Publish({OnFootInputKind::Post, 42, 300, kSmallPulse, 0, 11});
+  edtrace::TickOnFootFeedback(false, 300, {}, true);
+  const auto small_ship_frame = last_frame;
+
+  send_global(96.0f, 600);
+  Publish({OnFootInputKind::Post, 42, 600, kSmallPulse, 0, 12});
+  edtrace::TickOnFootFeedback(false, 600, {}, true);
+  const auto large_ship_frame = last_frame;
+
+  Check(small_ship_frame.high > 0.26f && large_ship_frame.high > 0.05f &&
+        large_ship_frame.high < small_ship_frame.high * 0.45f,
+        "runtime forwards global spaceship_size_self to ShipWeaponHaptics without onfoot enabled");
+
   Check(edtrace::StopOnFootFeedback(),"owned output stops");
 }

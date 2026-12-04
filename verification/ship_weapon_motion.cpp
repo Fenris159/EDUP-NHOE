@@ -225,5 +225,137 @@ int main() {
     util.Accept({OnFootInputKind::Post,99,9000,3342902490u,0,9},true,false);
     Check(util.Sample(9005).high > 0.20f && util.Sample(9005).left == 0.0f, "PointDefence fires rapid crisp hull chatter");
   }
+
+  // --- Ship-size-aware feedback via native Wwise RTPC spaceship_size_self (2581544578) ---
+  {
+    constexpr std::uint32_t kShipSizeRtpc = 2581544578u;
+    constexpr std::uint64_t kGlobal = ~std::uint64_t{0};
+    constexpr std::uint32_t kSmallPulse = 2360768489u;
+    constexpr std::uint32_t kMediumPulse = 3728187785u;
+    constexpr std::uint32_t kLargePulse = 3605154597u;
+    constexpr std::uint32_t kHugePulse = 4202189421u;
+    constexpr std::uint32_t kFighterPulse = 4204590363u;
+    constexpr std::uint32_t kSmallMcStart = 859455402u;
+    constexpr std::uint32_t kSmallMcShot = 1878084293u;
+    constexpr std::uint32_t kHugeMcStart = 2502441116u;
+    constexpr std::uint32_t kHugeMcShot = 4178765057u;
+    constexpr std::uint32_t kPointDefence = 3342902490u;
+    constexpr std::uint32_t kHeatSink = 1839322203u;
+    constexpr std::uint32_t kEcm = 1272333429u;
+
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::Parameter, kShipSizeRtpc),
+          "ShipWeaponHaptics observes spaceship_size_self");
+
+    ShipWeaponHaptics sz;
+    sz.SetActive(true);
+    sz.Accept({OnFootInputKind::Register, 100, 1, 0, 0, 0, 1}, true, false);
+    sz.Accept({OnFootInputKind::Parameter, 100, 2, player_attachment, 0, 0, 1, 1}, true, false);
+
+    auto set_size = [&](float radius, std::uint64_t t) {
+      sz.Accept({OnFootInputKind::Parameter, kGlobal, t, kShipSizeRtpc, 0, 0, 1, radius}, true, false);
+    };
+
+    // Baseline (unobserved ship size == 0) matches legacy 1.0x scaling
+    sz.Accept({OnFootInputKind::Post, 100, 100, kSmallPulse, 0, 1}, true, false);
+    const auto small_unobserved = sz.Sample(100);
+    Check(small_unobserved.high > 0.25f && small_unobserved.high < 0.26f,
+          "unobserved ship size preserves legacy Small Pulse baseline");
+
+    // Small weapon on Small ship (Sidewinder ~12) vs Medium ship (Python ~44) vs Large ship (Corvette ~96)
+    set_size(12.0f, 300);
+    sz.Accept({OnFootInputKind::Post, 100, 310, kSmallMcStart, 0, 2}, true, false);
+    sz.Accept({OnFootInputKind::Post, 100, 320, kSmallMcShot, 0, 3}, true, false);
+    const auto small_mc_sidewinder = sz.Sample(320);
+
+    set_size(44.0f, 500);
+    sz.Accept({OnFootInputKind::Post, 100, 520, kSmallMcShot, 0, 4}, true, false);
+    const auto small_mc_python = sz.Sample(520);
+
+    set_size(96.0f, 700);
+    sz.Accept({OnFootInputKind::Post, 100, 720, kSmallMcShot, 0, 5}, true, false);
+    const auto small_mc_corvette = sz.Sample(720);
+
+    Check(small_mc_sidewinder.low > small_mc_python.low * 1.8f &&
+          small_mc_python.low > small_mc_corvette.low * 1.4f &&
+          small_mc_corvette.low < small_mc_sidewinder.low * 0.35f &&
+          small_mc_corvette.high < small_mc_sidewinder.high * 0.45f &&
+          small_mc_corvette.high > 0.05f,
+          "Small weapon on Large ship is dramatically lighter than on Small ship while staying perceptible");
+
+    // Huge weapon on the SAME Large Corvette (96) stays authoritative and >> Small weapon
+    sz.Accept({OnFootInputKind::Register, 101, 800, 0, 0, 0, 1}, true, false);
+    sz.Accept({OnFootInputKind::Parameter, 101, 801, player_attachment, 0, 0, 1, 1}, true, false);
+    sz.Accept({OnFootInputKind::Post, 101, 810, kHugeMcStart, 0, 6}, true, false);
+    sz.Accept({OnFootInputKind::Post, 101, 820, kHugeMcShot, 0, 7}, true, false);
+    const auto huge_mc_corvette = sz.Sample(820);
+    Check(huge_mc_corvette.low > small_mc_corvette.low * 4.0f && huge_mc_corvette.low > 0.42f,
+          "Huge weapon on Corvette feels massive compared to Small weapon on the same Corvette");
+    set_size(44.0f, 900);
+    sz.Accept({OnFootInputKind::Post, 100, 910, kHugePulse, 0, 19}, true, false);
+    const auto huge_pulse_fdl = sz.Sample(910);
+    set_size(96.0f, 1000);
+    sz.Accept({OnFootInputKind::Post, 100, 1010, kHugePulse, 0, 20}, true, false);
+    const auto huge_pulse_corvette = sz.Sample(1010);
+    Check(huge_pulse_fdl.high > huge_pulse_corvette.high * 1.15f && huge_pulse_corvette.high > 0.40f,
+          "Huge Pulse kicks harder on a Medium FDL hull while staying commanding on a Corvette");
+
+    // Oversized Large weapon on compact Vulture (26) kicks harder than on Large Corvette (96)
+    set_size(26.0f, 1100);
+    sz.Accept({OnFootInputKind::Post, 100, 1110, kLargePulse, 0, 8}, true, false);
+    const auto large_pulse_vulture = sz.Sample(1110);
+    set_size(96.0f, 1300);
+    sz.Accept({OnFootInputKind::Post, 100, 1310, kLargePulse, 0, 9}, true, false);
+    const auto large_pulse_corvette = sz.Sample(1310);
+    Check(large_pulse_vulture.low > large_pulse_corvette.low * 1.4f &&
+          large_pulse_vulture.high > large_pulse_corvette.high * 1.3f,
+          "Large weapon kicks noticeably harder on a compact hull than on a massive hull");
+
+    // Medium weapon on Medium ship (42) sits at natural 1.0x baseline; Fighter on SLF (9) stays punchy
+    set_size(42.0f, 1500);
+    sz.Accept({OnFootInputKind::Post, 100, 1510, kMediumPulse, 0, 10}, true, false);
+    const auto med_pulse_nominal = sz.Sample(1510);
+    Check(med_pulse_nominal.high > 0.31f && med_pulse_nominal.high < 0.33f,
+          "Medium weapon on Medium hull matches nominal 1.0x baseline");
+    set_size(9.0f, 1700);
+    sz.Accept({OnFootInputKind::Post, 100, 1710, kFighterPulse, 0, 11}, true, false);
+    const auto fighter_on_slf = sz.Sample(1710);
+    Check(fighter_on_slf.high > 0.20f, "Fighter weapon on SLF stays crisp and responsive");
+
+    // Utilities: PointDefence scales strongly, HeatSink moderately, ECM gently
+    set_size(12.0f, 2000);
+    sz.Accept({OnFootInputKind::Post, 100, 2010, kPointDefence, 0, 12}, true, false);
+    const auto pd_small = sz.Sample(2010);
+    sz.Accept({OnFootInputKind::Post, 100, 2200, kHeatSink, 0, 13}, true, false);
+    const auto hs_small = sz.Sample(2218);
+    sz.Accept({OnFootInputKind::Post, 100, 2600, kEcm, 0, 14}, true, false);
+    const auto ecm_small = sz.Sample(2622);
+
+    set_size(96.0f, 3000);
+    sz.Accept({OnFootInputKind::Post, 100, 3010, kPointDefence, 0, 15}, true, false);
+    const auto pd_large = sz.Sample(3010);
+    sz.Accept({OnFootInputKind::Post, 100, 3200, kHeatSink, 0, 16}, true, false);
+    const auto hs_large = sz.Sample(3218);
+    sz.Accept({OnFootInputKind::Post, 100, 3600, kEcm, 0, 17}, true, false);
+    const auto ecm_large = sz.Sample(3622);
+
+    Check(pd_large.high < pd_small.high * 0.45f, "PointDefence scales down strongly on large hulls");
+    Check(hs_large.low < hs_small.low * 0.65f && hs_large.high > 0.25f, "HeatSink scales moderately with hull size");
+    Check(ecm_large.high > ecm_small.high * 0.75f && ecm_large.high < ecm_small.high,
+          "ECM scales gently across ship sizes");
+
+    // Focus toggle preserves ship_size; non-global or failed RTPC is ignored; 0.0 teardown resets to 1.0x
+    sz.SetActive(false);
+    sz.SetActive(true);
+    Check(sz.ShipSize() > 95.0f, "focus toggle preserves active ship size");
+    sz.Accept({OnFootInputKind::Parameter, 100, 3900, kShipSizeRtpc, 0, 0, 1, 12.0f}, true, false);
+    sz.Accept({OnFootInputKind::Parameter, kGlobal, 3901, kShipSizeRtpc, 0, 0, 2, 12.0f}, true, false);
+    Check(sz.ShipSize() > 95.0f, "non-global or failed spaceship_size_self updates are ignored");
+    set_size(0.0f, 4000);
+    Check(sz.ShipSize() == 0.0f, "spaceship_size_self teardown (0.0) resets hull scaling cleanly");
+    sz.Accept({OnFootInputKind::Post, 100, 4100, kSmallPulse, 0, 18}, true, false);
+    const auto after_reset = sz.Sample(4100);
+    Check(after_reset.high > 0.25f && after_reset.high < 0.26f,
+          "after ship teardown, Small Pulse returns to unobserved 1.0x baseline");
+  }
   return 0;
 }
