@@ -2,7 +2,7 @@
 
 Static binary (`EliteDangerous64.exe`, SHA-256 `ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63`), Cobra OVL (`EffectSelector`, `MotionGraph`, `ParticleEffect`, `AudioEmitterDefinition`, `VehiclePhysicsConfig`), and Wwise v135 `.bnk` HIRC mapping for every post-Horizons / Odyssey gameplay activity that merits haptic feedback.
 
-- **Verified bank Event IDs in this blueprint:** **369+** (all 314+ Odyssey/on-foot/SRV-shield/limpet/spatial IDs + 51 handheld weapon firing start/stop routes + 161 ship weapon/utility/countermeasure profiles scaled dynamically by native `spaceship_size_self`)
+- **Verified bank Event IDs in this blueprint:** **371+** (all 314+ Odyssey/on-foot/SRV-shield/limpet/spatial IDs + 51 handheld weapon firing start/stop routes + 22 relinked native Motion195 Cannon/Railgun/Guardian weapon variants + 162 ship weapon/utility/countermeasure profiles scaled dynamically by native `spaceship_size_self`)
 - **Duplicate-Motion guard:** All added-proxy Event IDs were asserted to have **0 overlap** with the **1245** audited native Horizon Motion195 routes (all **10** native-Motion events in `vfx_explosions_shared`, **2** native Thargoid Interceptor Motion events, and native SRV `BreakShield_srv` `2559411847` are explicitly excluded).
 - **Haptic authoring references:** [Lofelt/NiceVibrations](https://github.com/Lofelt/NiceVibrations) (9 `HapticTypes` presets + continuous/frequency/emphasis `.haptic` library) and [bhaptics/haptic-guide](https://github.com/bhaptics/haptic-guide) (`LIBRARY/` + sci-fi FPS `.tact` patterns), adapted to the 4-channel GameInput motor layout `[left_main, right_main, left_trigger, right_trigger]` (and mirrored to VR). See [reference_haptic_patterns.json](reference_haptic_patterns.json).
 

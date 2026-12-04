@@ -19,11 +19,40 @@ struct ShipWeaponProfile {
 struct ShipMotionLink {
   std::uint32_t firing, native_firing, motion;
 };
-// These firing variants play audio alone. Their alternate firing events
-// already play the linked Motion cue, which contains only the authored effect.
+// These firing variants play audio alone even though the matching authored
+// Motion195 cue exists permanently in shared (and in the paired LOD bank).
+// Linking them restores Frontier's original native Motion195 discharge cue
+// whenever a player's hardpoint fires the audio-only LOD/mount variant
+// (commonly triggered on medium/large ships when hardpoints exceed LOD0 range).
 inline constexpr ShipMotionLink kShipMotionLinks[] = {
-    {252839122u, 252839123u, 1472761002u},    // Small fixed railgun
-    {2249258127u, 2249258126u, 4102759559u},  // Medium fixed cannon
+    // Railguns (Small -> 1472761002 / src 188469293; Medium & Imperial Hammer -> 4256792736 / src 533395630)
+    {252839122u, 252839123u, 1472761002u},    // Small fixed railgun (lod1)
+    {4193388969u, 4193388968u, 1472761002u},  // Small turret railgun (lod0; native Motion only on lod1)
+    {1719607938u, 1719607939u, 4256792736u},  // Medium fixed railgun (lod1)
+    {1780101515u, 1780101514u, 4256792736u},  // Medium burst railgun / Imperial Hammer (lod1)
+    // Cannons — Small (3281148863 / src 665334483)
+    {1752407229u, 1752407228u, 3281148863u},  // Small fixed cannon (lod1)
+    {3709041249u, 3709041248u, 3281148863u},  // Small gimballed cannon (lod1)
+    {803781741u, 803781740u, 3281148863u},    // Small turret cannon (lod1)
+    // Cannons — Medium (4102759559 / src 145170506)
+    {2249258127u, 2249258126u, 4102759559u},  // Medium fixed cannon (lod1)
+    {3262039131u, 3262039130u, 4102759559u},  // Medium gimballed cannon (lod1)
+    {2536384863u, 2536384862u, 4102759559u},  // Medium turret cannon (lod1)
+    // Cannons — Large (1625443891 / src 961804955)
+    {506280597u, 506280596u, 1625443891u},    // Large fixed cannon (lod1)
+    {2422866825u, 2422866824u, 1625443891u},  // Large gimballed cannon (lod1)
+    {3614378564u, 0u, 1625443891u},           // Large turret cannon (lod0; omitted from both LODs)
+    {3614378565u, 0u, 1625443891u},           // Large turret cannon (lod1; omitted from both LODs)
+    // Cannons — Huge (3984275395 / src 79406934)
+    {1562207291u, 1562207290u, 3984275395u},  // Huge fixed cannon (lod1)
+    {2451328951u, 2451328950u, 3984275395u},  // Huge gimballed cannon (lod1)
+    {3853845963u, 3853845962u, 3984275395u},  // Huge turret cannon (lod1)
+    // Guardian Gauss & Shard Cannons (reuse native Medium 4102759559 / Large 1625443891 Motion cues)
+    {3107939777u, 3107939776u, 4102759559u},  // Guardian Gauss Cannon Small (lod1)
+    {3982221883u, 3982221882u, 4102759559u},  // Guardian Gauss Cannon Medium (lod1)
+    {2376982256u, 2376982257u, 4102759559u},  // Guardian Shard Cannon Medium (lod1)
+    {1203644188u, 1203644189u, 1625443891u},  // Guardian Shard Cannon Large (lod1)
+    {3510454155u, 3510454154u, 4102759559u},  // Guardian Shard Cannon Fighter (lod1)
 };
 
 // LOD0 and LOD1 share each weapon's playback state.
@@ -67,6 +96,7 @@ inline constexpr ShipWeaponProfile kShipWeaponProfiles[] = {
     {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Medium, {{339459373u, 0, 0}, {339459372u, 0, 0}}},
     {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Small, {{2192180773u, 0, 0}, {2192180772u, 0, 0}}},
     {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Medium, {{3726683348u, 0, 0}, {3726683349u, 0, 0}}},
+    {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Small, {{3552696114u, 0, 0}, {3552696115u, 0, 0}}},  // Seismic Charge Launcher Small
     {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Medium, {{3181949611u, 0, 0}, {3181949610u, 0, 0}}},
     {ShipWeaponFamily::MiningCharge, ShipWeaponSize::Small, {{544906891u, 0, 0}, {544906890u, 0, 0}}},
     {ShipWeaponFamily::MiningLaser, ShipWeaponSize::Medium, {{1265307891u, 38725400u, 0}, {1265307890u, 38725401u, 0}}},

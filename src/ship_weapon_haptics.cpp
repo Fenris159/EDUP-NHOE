@@ -15,8 +15,9 @@ constexpr std::uint64_t kDuplicateMs = 20;
 constexpr std::uint64_t kMotionExpiryMs = 100;
 
 const ShipMotionLink* FindMotionLink(std::uint32_t id) noexcept {
+  if (!id) return nullptr;
   for (const auto& link : kShipMotionLinks)
-    if (id == link.firing || id == link.native_firing) return &link;
+    if (id == link.firing || (link.native_firing && id == link.native_firing)) return &link;
   return nullptr;
 }
 

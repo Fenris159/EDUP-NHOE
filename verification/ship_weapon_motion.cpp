@@ -357,5 +357,64 @@ int main() {
     Check(after_reset.high > 0.25f && after_reset.high < 0.26f,
           "after ship teardown, Small Pulse returns to unobserved 1.0x baseline");
   }
+
+  // --- Expanded native Motion195 relinks (all 22 Cannon/Railgun/Guardian LOD & turret gaps) + Small Seismic Charge ---
+  {
+    ShipWeaponHaptics relink;
+    relink.SetActive(true);
+    relink.Accept({OnFootInputKind::Register, 200, 1, 0, 0, 0, 1}, true, false);
+    relink.Accept({OnFootInputKind::Parameter, 200, 2, player_attachment, 0, 0, 1, 1}, true, false);
+
+    // Event ID 0 must NEVER match a native_firing == 0 link (Large Turret Cannon)
+    Check(!ShipWeaponHaptics::Observes(OnFootInputKind::Post, 0u),
+          "event ID 0 is never treated as a native Motion link");
+
+    // Verify all 6 distinct native Motion targets fire cleanly for their newly relinked variants
+    struct Case { std::uint32_t firing; std::uint32_t expected_motion; const char* label; };
+    const Case cases[] = {
+        {1752407229u, 3281148863u, "Small Fixed Cannon lod1 -> Small Cannon Motion"},
+        {506280597u,  1625443891u, "Large Fixed Cannon lod1 -> Large Cannon Motion"},
+        {3614378564u, 1625443891u, "Large Turret Cannon lod0 (native_firing=0) -> Large Cannon Motion"},
+        {3614378565u, 1625443891u, "Large Turret Cannon lod1 (native_firing=0) -> Large Cannon Motion"},
+        {1562207291u, 3984275395u, "Huge Fixed Cannon lod1 -> Huge Cannon Motion"},
+        {1719607938u, 4256792736u, "Medium Fixed Railgun lod1 -> Medium Railgun Motion"},
+        {1780101515u, 4256792736u, "Imperial Hammer Burst Railgun lod1 -> Medium Railgun Motion"},
+        {4193388969u, 1472761002u, "Small Turret Railgun lod0 -> Small Railgun Motion"},
+        {1203644188u, 1625443891u, "Guardian Shard Cannon Large lod1 -> Large Cannon Motion"},
+    };
+    std::uint64_t t = 100;
+    for (const auto& c : cases) {
+      const auto before = posts;
+      relink.Accept({OnFootInputKind::Post, 200, t, c.firing, 0, 50}, true, false);
+      const auto d = relink.DispatchMotion(t + 25, &Post, nullptr);
+      Check(posts == before + 1 && d.posted == 1 && last_event == c.expected_motion && last_object == 200,
+            c.label);
+      t += 150;
+    }
+
+    // Native lod0 still suppresses paired lod1 within 20 ms for newly added links (e.g., Huge Cannon)
+    const auto before_pair = posts;
+    relink.Accept({OnFootInputKind::Post, 200, t, 1562207290u, 0, 51}, true, false);  // Huge Fixed Cannon lod0
+    relink.Accept({OnFootInputKind::Post, 200, t + 5, 1562207291u, 0, 52}, true, false);  // Huge Fixed Cannon lod1
+    relink.DispatchMotion(t + 30, &Post, nullptr);
+    Check(posts == before_pair, "native Huge Cannon lod0 suppresses paired lod1 relink");
+
+    // Guardian Gauss / Shard Medium & Fighter lod1 links target 4102759559 (rejected by mock Post -> rejected == 1)
+    for (std::uint32_t id : {3107939777u, 3982221883u, 2376982256u, 3510454155u, 3262039131u, 2536384863u}) {
+      t += 150;
+      const auto before_med = posts;
+      relink.Accept({OnFootInputKind::Post, 200, t, id, 0, 53}, true, false);
+      const auto d = relink.DispatchMotion(t + 25, &Post, nullptr);
+      Check(posts == before_med + 1 && d.rejected == 1 && last_event == 4102759559u,
+            "Medium Cannon / Guardian Gauss & Shard lod1 links target native 4102759559");
+    }
+
+    // Newly added Small Seismic Charge Launcher (3552696114 / 3552696115) fires synthetic MiningCharge Small
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::Post, 3552696114u) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::Post, 3552696115u),
+          "Small Seismic Charge Launcher lod0/lod1 observed");
+    relink.Accept({OnFootInputKind::Post, 200, t + 200, 3552696114u, 0, 54}, true, false);
+    Check(relink.Sample(t + 212).low > 0.20f, "Small Seismic Charge Launcher delivers MiningCharge kick");
+  }
   return 0;
 }
