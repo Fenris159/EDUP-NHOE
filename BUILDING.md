@@ -84,4 +84,31 @@ python3 tools/verify_release.py --directory dist
 
 This always creates Windows, Linux/Proton and Mac/CrossOver ZIPs under `dist`, each with `INSTALL.txt`, file hashes, dependency notices and a companion SHA-256 file. All three platforms are validated before any ZIP is written. Windows/Linux include standalone and chain proxies; Mac contains a single gamepad proxy and the universal native haptics app. It reads build artifacts and project resources only and does not locate, launch or install into a game directory. Package assembly is distinct from hardware validation; test custom builds before distributing them.
 
-Run `python3 verification/package_preview.py` for hermetic packaging checks. Before publishing, complete the local Kilo review and required checks, then use `python3 tools/verify_release.py --directory dist --publish --notes-file RELEASE-NOTES.txt`. Prepare that notes file first. The command requires all three matching-version packages and checksums, rejects changed members and publishes a GitHub prerelease with all six assets. It requires the release commit and lightweight tag to exist on public `main` with successful native, Windows and macOS CI; push the reviewed commit first. Never publish private analysis files or logs.
+Run `python3 verification/package_preview.py` for hermetic checks of the manual archives.
+
+## Build and test the installer
+
+On Linux, install the SDL2, libcurl, OpenSSL, SQLite and GLib development packages. The installer CMake project fetches pinned source archives for Dear ImGui, miniz and nlohmann/json. For a local development build, supply a ZIP with `--from-zip` or choose one in the UI.
+
+```sh
+cmake -S installer -B build/installer-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/installer-linux --parallel 2
+python3 verification/installer.py build/installer-linux/edup-nhoe-installer
+
+cmake -S installer -B build/installer-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw64.cmake"
+cmake --build build/installer-windows --parallel 2
+xvfb-run -a python3 verification/installer.py build/installer-windows/edup-nhoe-installer.exe --wine
+```
+
+Run the Linux fixture suite in an isolated environment or with Steam closed. It exercises Steam process checks and edits a synthetic account. The Windows suite uses a new Wine prefix in the build directory.
+
+## Build and publish the release
+
+Run Linux release packaging on the Ubuntu 22.04 baseline after assembling the three manual-copy archives. The packaging job builds the portable EXE, AppImage, Debian package, binary tarball and AUR recipe archive.
+
+```sh
+python3 tools/package_installer.py --directory dist
+python3 tools/verify_release.py --directory dist --with-installers
+```
+
+The `release-packages` CI job tests the bundled installers and uploads `release-assets`. Use the artifact from the successful `main` run for the release commit. After review and CI, push its lightweight version tag and publish with `python3 tools/verify_release.py --directory dist --publish --notes-file RELEASE-NOTES.txt`. The publisher checks the commit and tag on public `main`, build provenance, CI results and asset checksums.

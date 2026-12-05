@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=EDUP-NHOE Installer
+Comment=Install and update haptics for Elite Dangerous
+Exec=edup-nhoe-installer
+Icon=org.fenris159.edup-nhoe-installer
+Terminal=false
+Categories=Game;

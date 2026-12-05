@@ -1,0 +1,187 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace nhoe {
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+constexpr std::size_t package_limit = 64 * 1024 * 1024;
+constexpr std::string_view version_reference_hash =
+    "ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63";
+constexpr std::string_view steam_app = "359320";
+constexpr std::string_view repository = "Fenris159/EDUP-NHOE";
+#ifdef _WIN32
+constexpr std::string_view platform = "windows-x64";
+#else
+constexpr std::string_view platform = "linux-proton-x64";
+#endif
+
+std::string utf8(const fs::path& path);
+std::string lower(std::string value);
+fs::path home();
+fs::path environment(const char* name);
+fs::path config_directory();
+fs::path cache_directory();
+std::string read(const fs::path& path, std::size_t limit = package_limit);
+std::optional<std::string> read_if_exists(const fs::path& path, std::size_t limit = package_limit);
+std::string digest(std::string_view bytes);
+std::string digest_file(const fs::path& path);
+bool is_digest(std::string_view hash);
+bool plain_file(const fs::path& path);
+bool path_exists(const fs::path& path);
+fs::path contained(const fs::path& root, std::string_view relative);
+void atomic_write(const fs::path& path, std::string_view bytes, bool executable = false,
+                  bool preserve_mode = false, bool owner_only = false);
+void remove_file(const fs::path& path);
+void sync_directory(const fs::path& path);
+std::string running_game();
+bool steam_running(const fs::path& root);
+void require_game_stopped();
+
+class Lock {
+public:
+    explicit Lock(const fs::path& path);
+    ~Lock();
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+
+private:
+#ifdef _WIN32
+    void* handle_ = nullptr;
+#else
+    int handle_ = -1;
+#endif
+};
+
+struct Version {
+    unsigned major, minor, patch;
+    std::optional<unsigned> preview;
+    bool operator<(const Version& other) const;
+};
+Version parse_version(std::string_view value);
+
+struct Payload {
+    std::string version;
+    std::string source_commit;
+    std::string archive_hash;
+    std::map<std::string, std::string> files;
+};
+Payload verify_payload(std::string_view bytes);
+Payload load_payload(const fs::path& path = {}, std::string_view expected_hash = {});
+std::vector<std::string> payload_destinations();
+bool payload_destination(std::string_view path);
+bool executable_destination(std::string_view path);
+
+struct PeInfo {
+    bool x64 = false;
+    bool dll = false;
+    bool nhoe = false;
+    bool chain = false;
+    bool elite = false;
+    std::optional<unsigned> major;
+};
+PeInfo inspect_pe(const fs::path& path);
+
+struct Candidate {
+    fs::path game;
+    std::string source;
+    fs::path steam_root;
+    fs::path prefix;
+};
+std::vector<Candidate> normalize(const fs::path& selected, Candidate context = {});
+std::vector<Candidate> detect();
+std::string validate_game(const fs::path& game);
+std::optional<std::string> hid_notice();
+
+struct VdfEntry {
+    std::string key;
+    std::string value;
+    std::vector<VdfEntry> children;
+    std::size_t begin = 0, end = 0, value_begin = 0, value_end = 0, close = 0;
+    bool block = false;
+    bool quoted = false;
+};
+std::vector<VdfEntry> parse_vdf(std::string_view text);
+const VdfEntry* vdf_child(const std::vector<VdfEntry>& entries, std::string_view key);
+
+struct LaunchEdit {
+    std::string before, after, baseline;
+    bool added_value = false;
+    bool vr = false;
+    std::string before_document, after_document;
+};
+std::string launch_options(std::string_view current, const fs::path& game, bool vr);
+LaunchEdit steam_edit(std::string_view document, const fs::path& game, bool vr,
+                     const std::optional<Json>& prior = {});
+std::string steam_undo(std::string_view document, const Json& receipt);
+std::optional<std::string> steam_option_value(std::string_view document);
+struct SteamAccount {
+    fs::path configuration;
+    std::string label;
+};
+std::vector<SteamAccount> steam_accounts(const fs::path& steam_root);
+
+struct Release {
+    std::string version;
+    std::string asset;
+    std::string url;
+    std::string checksum_url;
+};
+std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews);
+std::optional<Release> check_updates(std::string_view baseline, bool previews);
+struct VerifiedPackage {
+    fs::path path;
+    std::string archive_hash;
+};
+VerifiedPackage download_release(const Release& release);
+
+struct InstallOptions {
+    bool replace_foreign = false;
+    bool reset_config = false;
+    bool repair = false;
+};
+struct InstallStatus {
+    std::string version;
+    std::string proxy;
+    bool foreign = false;
+    bool damaged_proxy = false;
+    bool legacy_config = false;
+    bool receipt = false;
+    bool recovery_pending = false;
+};
+InstallStatus install_status(const fs::path& game);
+std::vector<std::string> verify_install(const fs::path& game);
+void install(const fs::path& game, const Payload& payload, InstallOptions options);
+std::vector<std::string> uninstall(const fs::path& game, bool remove_config = false);
+void recover(const fs::path& game);
+
+LaunchEdit preview_steam(const fs::path& game, const fs::path& steam_root,
+                        const fs::path& configuration, bool vr);
+void apply_steam(const fs::path& game, const fs::path& steam_root, const fs::path& configuration,
+                 const LaunchEdit& preview);
+void set_openxr(const fs::path& game, bool enabled);
+bool openxr_registered(const fs::path& game);
+
+// Caller must hold the game lock when writing receipt or integration state.
+constexpr std::string_view journal_directory = ".edup-nhoe-transaction";
+constexpr std::string_view receipt_name = "ed-vr-haptics/.edup-nhoe-receipt.json";
+Json load_receipt(const fs::path& game);
+void write_receipt(const fs::path& game, const Json& receipt);
+void recover_integrations(const fs::path& game, Json& receipt);
+void preflight_remove_integrations(const fs::path& game, const Json& receipt);
+void remove_integrations(const fs::path& game, Json& receipt);
+
+fs::path executable_path();
+std::string bundled_zip();
+
+} // namespace nhoe

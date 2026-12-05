@@ -1,0 +1,335 @@
+#include "installer.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <winhttp.h>
+#else
+#include <curl/curl.h>
+#endif
+
+namespace nhoe {
+namespace {
+
+constexpr std::string_view api = "https://api.github.com/repos/Fenris159/EDUP-NHOE/releases?per_page=10";
+constexpr std::string_view downloads = "https://github.com/Fenris159/EDUP-NHOE/releases/download/";
+constexpr char user_agent[] = "EDUP-NHOE-Installer";
+
+struct Url {
+    std::string host, target;
+};
+
+Url allowed_url(std::string_view url, bool asset, bool redirect) {
+    constexpr auto scheme = std::string_view("https://");
+    if (url.substr(0, scheme.size()) != scheme || url.size() > 16 * 1024 ||
+        url.find_first_of("\r\n\t \\#") != url.npos || url.find('\0') != url.npos) {
+        throw std::runtime_error("GitHub returned an invalid HTTPS address.");
+    }
+    url.remove_prefix(scheme.size());
+    const auto slash = url.find('/');
+    const auto host = url.substr(0, slash);
+    const auto target = slash == url.npos ? std::string_view{} : url.substr(slash);
+    const bool beginning = asset ? host == "github.com" &&
+        target.compare(0, sizeof("/Fenris159/EDUP-NHOE/releases/download/") - 1,
+                       "/Fenris159/EDUP-NHOE/releases/download/") == 0 :
+        host == "api.github.com" && target == "/repos/Fenris159/EDUP-NHOE/releases?per_page=10";
+    const bool cdn = asset && redirect &&
+        (host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" ||
+         host == "github-releases.githubusercontent.com");
+    if ((!beginning && !cdn) || target.empty()) {
+        throw std::runtime_error("GitHub returned a download address outside the release allowlist.");
+    }
+    return {std::string(host), std::string(target)};
+}
+
+struct Response {
+    long code = 0;
+    std::string body, location;
+};
+
+#ifdef _WIN32
+struct CloseHttp {
+    void operator()(void* handle) const { WinHttpCloseHandle(handle); }
+};
+using Http = std::unique_ptr<void, CloseHttp>;
+
+Http require(HINTERNET handle) {
+    if (!handle) {
+        throw std::runtime_error("Cannot connect to GitHub. Check the network and try again.");
+    }
+    return Http(handle);
+}
+
+Response request(std::string_view, const Url& url, std::size_t limit) {
+    const auto session = require(WinHttpOpen(L"EDUP-NHOE-Installer", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    const auto host = fs::u8path(url.host).wstring();
+    const auto target = fs::u8path(url.target).wstring();
+    if (!WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 15000)) {
+        throw std::runtime_error("Cannot configure the GitHub request timeouts.");
+    }
+    const auto connection = require(WinHttpConnect(session.get(), host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    const auto query = require(WinHttpOpenRequest(connection.get(), L"GET", target.c_str(), nullptr,
+                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+    DWORD options = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+    if (!WinHttpSetOption(query.get(), WINHTTP_OPTION_DISABLE_FEATURE, &options, sizeof(options)) ||
+        !WinHttpSendRequest(query.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(query.get(), nullptr)) {
+        throw std::runtime_error("GitHub did not respond. The bundled package is available offline.");
+    }
+
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    if (!WinHttpQueryHeaders(query.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) {
+        throw std::runtime_error("Cannot read the GitHub response status.");
+    }
+    Response result;
+    result.code = status;
+    if (status >= 300 && status < 400) {
+        size = 0;
+        WinHttpQueryHeaders(query.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                            nullptr, &size, WINHTTP_NO_HEADER_INDEX);
+        if (size < sizeof(wchar_t) || size > 32 * 1024) {
+            throw std::runtime_error("GitHub returned an invalid redirect.");
+        }
+        std::wstring location(size / sizeof(wchar_t), L'\0');
+        if (!WinHttpQueryHeaders(query.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                 location.data(), &size, WINHTTP_NO_HEADER_INDEX)) {
+            throw std::runtime_error("Cannot read the GitHub download redirect.");
+        }
+        location.resize(wcsnlen(location.c_str(), location.size()));
+        result.location = fs::path(location).u8string();
+        return result;
+    }
+
+    char block[32 * 1024];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    if (status == 200) {
+        for (;;) {
+            DWORD count = 0;
+            if (std::chrono::steady_clock::now() >= deadline ||
+                !WinHttpReadData(query.get(), block, sizeof(block), &count)) {
+                throw std::runtime_error("The GitHub download timed out or stopped early.");
+            }
+            if (count == 0) {
+                break;
+            }
+            if (count > limit - result.body.size()) {
+                throw std::runtime_error("The GitHub download exceeds the size limit.");
+            }
+            result.body.append(block, count);
+        }
+    }
+    return result;
+}
+#else
+struct Transfer {
+    Response result;
+    std::size_t limit = 0;
+    bool oversized = false;
+};
+
+std::size_t receive_body(char* data, std::size_t size, std::size_t count, void* context) noexcept {
+    auto& transfer = *static_cast<Transfer*>(context);
+    const auto length = size * count;
+    if (length > transfer.limit - transfer.result.body.size()) {
+        transfer.oversized = true;
+        return 0;
+    }
+    try {
+        transfer.result.body.append(data, length);
+        return length;
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::size_t receive_header(char* data, std::size_t size, std::size_t count, void* context) noexcept {
+    auto& transfer = *static_cast<Transfer*>(context);
+    const std::string_view header(data, size * count);
+    try {
+        if (header.substr(0, 5) == "HTTP/") {
+            transfer.result.location.clear();
+        } else if (header.size() >= 9 && lower(std::string(header.substr(0, 9))) == "location:") {
+            const auto first = header.find_first_not_of(" \t", 9);
+            const auto last = header.find_last_not_of(" \t\r\n");
+            if (first == header.npos || last < first || last - first + 1 > 16 * 1024) {
+                return 0;
+            }
+            transfer.result.location = header.substr(first, last - first + 1);
+        }
+        return header.size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+Response request(std::string_view address, const Url&, std::size_t limit) {
+    class CurlGlobal {
+    public:
+        CurlGlobal() {
+            if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+                throw std::runtime_error("Cannot initialize HTTPS.");
+            }
+        }
+        ~CurlGlobal() { curl_global_cleanup(); }
+    };
+    static const CurlGlobal initialized;
+    const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+    if (!curl) {
+        throw std::runtime_error("Cannot start the GitHub request.");
+    }
+
+    Transfer transfer{{}, limit, false};
+    const std::string url(address);
+    curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, user_agent);
+    curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(limit));
+    curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, receive_body);
+    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &transfer);
+    curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, receive_header);
+    curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &transfer);
+    for (const auto* certificate : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                    "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-bundle.crt"}) {
+        if (fs::is_regular_file(certificate)) {
+            curl_easy_setopt(curl.get(), CURLOPT_CAINFO, certificate);
+            break;
+        }
+    }
+    const auto status = curl_easy_perform(curl.get());
+    if (transfer.oversized || status == CURLE_FILESIZE_EXCEEDED) {
+        throw std::runtime_error("The GitHub download exceeds the size limit.");
+    }
+    if (status != CURLE_OK) {
+        throw std::runtime_error(std::string("Cannot reach GitHub. ") + curl_easy_strerror(status));
+    }
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &transfer.result.code);
+    return std::move(transfer.result);
+}
+#endif
+
+std::string get(std::string address, std::size_t size, bool asset) {
+    for (int count = 0; count <= 4; ++count) {
+        const auto response = request(address, allowed_url(address, asset, count != 0), size);
+        if (response.code == 200) {
+            return response.body;
+        }
+        if (response.code == 301 || response.code == 302 || response.code == 303 ||
+            response.code == 307 || response.code == 308) {
+            if (!asset || response.location.empty()) {
+                throw std::runtime_error("GitHub returned an unexpected redirect.");
+            }
+            address = response.location;
+        } else {
+            throw std::runtime_error("GitHub returned HTTP " + std::to_string(response.code) +
+                                     ". You can still install the bundled package.");
+        }
+    }
+    throw std::runtime_error("GitHub redirected the download too many times.");
+}
+
+std::string asset_name(std::string_view version) {
+    return "EDUP-NHOE-" + std::string(version) + "-" + std::string(platform) + ".zip";
+}
+
+std::string asset_address(std::string_view version, std::string_view name) {
+    return std::string(downloads) + "v" + std::string(version) + "/" + std::string(name);
+}
+
+} // namespace
+
+std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews) {
+    const auto releases = Json::parse(response);
+    if (!releases.is_array()) {
+        throw std::runtime_error("GitHub returned an unexpected releases list.");
+    }
+    auto floor = parse_version(baseline);
+    std::optional<Release> result;
+    for (const auto& entry : releases) {
+        try {
+            if (!entry.is_object() || entry.value("draft", true) || (!previews && entry.value("prerelease", true))) {
+                continue;
+            }
+            const auto tag = entry.value("tag_name", "");
+            if (tag.empty() || tag.front() != 'v') {
+                continue;
+            }
+            const auto version = tag.substr(1);
+            const auto candidate = parse_version(version);
+            if (!(floor < candidate) || (!previews && candidate.preview)) {
+                continue;
+            }
+            const auto name = asset_name(version);
+            const auto url = asset_address(version, name);
+            const auto checksum_url = url + ".sha256";
+            bool package_found = false;
+            bool checksum_found = false;
+            for (const auto& asset : entry.at("assets")) {
+                const auto size = asset.at("size").get<std::uint64_t>();
+                if (asset.value("state", "") != "uploaded" || size == 0) {
+                    continue;
+                }
+                const auto asset_url = asset.value("browser_download_url", "");
+                const auto asset_name = asset.value("name", "");
+                package_found |= asset_name == name && size <= package_limit && asset_url == url;
+                checksum_found |= asset_name == name + ".sha256" && size <= 4096 && asset_url == checksum_url;
+            }
+            if (package_found && checksum_found) {
+                floor = candidate;
+                result = Release{version, name, url, checksum_url};
+            }
+        } catch (const std::runtime_error&) {
+            // Other tags can use unrelated version conventions.
+        } catch (const Json::exception&) {
+            // An incomplete release entry cannot supply a verified package.
+        }
+    }
+    return result;
+}
+
+std::optional<Release> check_updates(std::string_view baseline, bool previews) {
+    return select_release(get(std::string(api), 4 * 1024 * 1024, false), baseline, previews);
+}
+
+VerifiedPackage download_release(const Release& release) {
+    parse_version(release.version);
+    const auto name = asset_name(release.version);
+    const auto url = asset_address(release.version, name);
+    if (release.asset != name || release.url != url || release.checksum_url != url + ".sha256") {
+        throw std::runtime_error("The release package address is invalid.");
+    }
+
+    const auto checksum = get(release.checksum_url, 4096, true);
+    const auto expected = checksum.substr(0, 64);
+    if (!is_digest(expected) || (checksum != expected + "  " + name + "\n" &&
+                                checksum != expected + "  " + name + "\r\n")) {
+        throw std::runtime_error("GitHub supplied an invalid package checksum.");
+    }
+    const auto root = cache_directory();
+    fs::create_directories(root);
+    const auto local = contained(fs::canonical(root), name);
+    if (const auto cached = read_if_exists(local); cached && digest(*cached) == expected) {
+        const auto package = verify_payload(*cached);
+        if (package.version == release.version) {
+            return {local, expected};
+        }
+    }
+
+    const auto bytes = get(release.url, package_limit, true);
+    if (digest(bytes) != expected || verify_payload(bytes).version != release.version) {
+        throw std::runtime_error("The downloaded package fails release verification.");
+    }
+    atomic_write(local, bytes);
+    return {local, expected};
+}
+
+} // namespace nhoe

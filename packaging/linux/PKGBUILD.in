@@ -1,0 +1,16 @@
+pkgname=edup-nhoe-bin
+pkgver=@ARCH_VERSION@
+pkgrel=1
+pkgdesc='Installer for Elite Dangerous haptics'
+arch=('x86_64')
+url='https://github.com/Fenris159/EDUP-NHOE'
+license=('LicenseRef-EDUP-NHOE' 'MIT' 'Zlib' 'LicenseRef-Microsoft-GameInput')
+depends=('sdl2-compat' 'curl' 'openssl' 'sqlite' 'glib2' 'ca-certificates')
+source=("$url/releases/download/v@VERSION@/@TARBALL@")
+sha256sums=('@SHA256@')
+
+package() {
+    cp -a usr "$pkgdir/"
+    install -dm755 "$pkgdir/usr/share/licenses/$pkgname"
+    cp "$srcdir/usr/share/edup-nhoe/notices/"* "$pkgdir/usr/share/licenses/$pkgname/"
+}

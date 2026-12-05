@@ -19,6 +19,8 @@
 !/tools/
 !/docs/
 !/config/
+!/installer/
+!/packaging/
 __pycache__/
 *.pyc
 *.dmp
