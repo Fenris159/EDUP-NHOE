@@ -18,7 +18,15 @@ spec = importlib.util.spec_from_file_location("package_preview", ROOT / "tools/p
 package = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = package
 spec.loader.exec_module(package)
+from package_installer import asset_names  # noqa: E402
 from verify_release import verify  # noqa: E402
+
+
+class InstallerAssetContract(unittest.TestCase):
+    def test_installer_filenames_survive_github_upload(self):
+        for name in asset_names():
+            with self.subTest(name=name):
+                self.assertRegex(name, r"\A[A-Za-z0-9._-]+\Z")
 
 
 class PackageContract(unittest.TestCase):

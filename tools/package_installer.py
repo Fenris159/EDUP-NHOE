@@ -25,10 +25,11 @@ NATIVE_INSTALLER = "edup-nhoe-installer"
 
 
 def asset_names():
+    # GitHub rewrites tildes in uploaded filenames. Debian's control version still uses one.
     return (
         f"EDUP-NHOE-Installer-{VERSION}-win64.exe",
         f"EDUP-NHOE-Installer-{VERSION}-x86_64.AppImage",
-        f"edup-nhoe-installer_{VERSION.replace('-preview.', '~preview')}_amd64.deb",
+        f"edup-nhoe-installer_{VERSION.replace('-preview.', '.preview')}_amd64.deb",
         f"EDUP-NHOE-Installer-{VERSION}-linux-x86_64.tar.gz",
         f"EDUP-NHOE-Installer-{VERSION}-aur.tar.gz",
     )
