@@ -26,7 +26,7 @@ Run without arguments to open the desktop installer.
                        [--replace-foreign] [--reset-config]
   verify --game FOLDER
   repair --game FOLDER [--from-zip ZIP]
-  uninstall --game FOLDER [--remove-config]
+  uninstall --game FOLDER [--remove-config] [--remove-vr-wrapper]
   recover --game FOLDER
   check-updates [--game FOLDER] [--stable-only]
   download-update [--game FOLDER] [--stable-only]
@@ -52,7 +52,7 @@ struct Arguments {
         };
         const std::set<std::string> switches = {
             "--latest", "--stable-only", "--replace-foreign", "--reset-config",
-            "--remove-config", "--disable", "--vr"
+            "--remove-config", "--remove-vr-wrapper", "--disable", "--vr"
         };
         for (std::size_t i = 1; i < arguments.size(); ++i) {
             const auto& arg = arguments[i];
@@ -187,7 +187,7 @@ int cli(const Arguments& args) {
         emit({{"verified", problems.empty()}, {"problems", problems}});
         return problems.empty() ? 0 : 2;
     } else if (command == "uninstall") {
-        emit({{"uninstalled", true}, {"preserved", uninstall(game, args.flag("--remove-config"))}});
+        emit({{"uninstalled", true}, {"preserved", uninstall(game, args.flag("--remove-config"), args.flag("--remove-vr-wrapper"))}});
     } else if (command == "recover") {
         recover(game);
         emit({{"recovered", true}});

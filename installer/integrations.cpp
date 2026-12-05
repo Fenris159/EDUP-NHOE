@@ -230,12 +230,26 @@ void reconcile_steam(const fs::path& game, Json& receipt, bool account_locked = 
     const auto pending = receipt.at("pending_steam");
     const auto next = pending.at("record");
     const auto root = fs::u8path(next.at("root").get<std::string>());
-    const auto file = account_file(root, fs::u8path(pending.at("file").get<std::string>()));
+    const auto file = account_file(root, fs::u8path(pending.at("file").get<std::string>()), true);
     std::optional<Lock> lock;
-    if (!account_locked) {
+    if (!account_locked && fs::is_directory(file.parent_path())) {
         lock.emplace(account_lock_path(file));
     }
     require_steam_stopped(root);
+    const auto profile_reset = [&] {
+        if (fs::is_directory(file.parent_path())) {
+            clear_steam_owner(game, file);
+        }
+        if (receipt.contains("steam")) {
+            receipt["steam"].erase(utf8(file));
+        }
+        receipt.erase("pending_steam");
+        write_receipt(game, receipt);
+    };
+    if (!path_exists(file)) {
+        profile_reset();
+        return;
+    }
     if (owned_by_other(game, file) && !steam_record(receipt, file)) {
         receipt.erase("pending_steam");
         write_receipt(game, receipt);
@@ -245,11 +259,14 @@ void reconcile_steam(const fs::path& game, Json& receipt, bool account_locked = 
     const auto bytes = read(file);
     const auto actual = digest(bytes);
     const auto options = steam_option_value(bytes);
-    const auto json_options = options ? Json(*options) : Json(nullptr);
-    if (pending.at("after_hash") == actual || next.at("after") == json_options) {
+    if (!options) {
+        profile_reset();
+        return;
+    }
+    if (pending.at("after_hash") == actual || next.at("after") == *options) {
         atomic_write(owner_path(file), utf8(game), false, true, true);
         receipt["steam"][utf8(file)] = next;
-    } else if (pending.at("before_hash") == actual || pending.at("attempt_before") == json_options) {
+    } else if (pending.at("before_hash") == actual || pending.at("attempt_before") == *options) {
         if (!steam_record(receipt, file)) {
             clear_steam_owner(game, file);
         }

@@ -82,6 +82,7 @@ struct App {
     bool reset = false;
     bool openxr = false;
     bool remove_config = false;
+    bool remove_vr_wrapper = false;
     bool startup = false;
     int account = -1;
     LaunchEdit preview;
@@ -537,6 +538,7 @@ void actions(App& app) {
         ImGui::EndDisabled();
         if (ImGui::Button("Uninstall…")) {
             app.remove_config = false;
+            app.remove_vr_wrapper = false;
             ImGui::OpenPopup("Uninstall EDUP-NHOE");
         }
     }
@@ -620,9 +622,13 @@ void dialogs(App& app) {
     if (ImGui::BeginPopupModal("Uninstall EDUP-NHOE", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Remove the mod and reverse its launcher and OpenXR setup.");
         ImGui::Checkbox("Remove unmodified installer-created nhoe.ini", &app.remove_config);
+#ifndef _WIN32
+        ImGui::Checkbox("Remove the SteamVR script after clearing manual launch options", &app.remove_vr_wrapper);
+#endif
         if (primary("Uninstall mod")) {
-            app.run("Removing installer-managed files…", [target = app.target, remove = app.remove_config]() -> Finish {
-                const auto preserved = uninstall(target.game, remove);
+            app.run("Removing installer-managed files…", [target = app.target, remove = app.remove_config,
+                    remove_wrapper = app.remove_vr_wrapper]() -> Finish {
+                const auto preserved = uninstall(target.game, remove, remove_wrapper);
                 auto readback = game_details(target);
                 return [target, readback = std::move(readback), preserved](App& a) mutable {
                     a.finish_selection(target, std::move(readback));

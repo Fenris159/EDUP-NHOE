@@ -200,6 +200,10 @@ def test_steam(installer, steam, config, game, package):
     new = config.read_bytes().replace(b"other-app", b"new-other-value").replace(b"%command% /vr", b"%command% /vr /autoquit")
     config.write_bytes(new)
     installer.call("uninstall", "--game", game)
+    script = game / "ed-vr-haptics/launch-with-vr.sh"
+    launch = subprocess.run(["bash", str(script), "/bin/sh", "-c", "exit 23"], check=False)
+    assert launch.returncode == 23
+    assert not (game / "ed-vr-haptics/ed-vr-haptics").exists()
     preserved = template.replace(b"other-app", b"new-other-value")
     assert config.read_bytes() == preserved.replace(
         b"@VALUE@", b"PROTON_LOG=1 WINEDLLOVERRIDES='dxgi=n,b' gamemoderun mangohud other-wrapper %command% /vr /autoquit"
@@ -219,15 +223,29 @@ def test_profile_reset(installer, steam, config, game, release):
         preview = installer.json("steam-preview", *command)
         installer.call("steam-apply", *command, "--expect", preview["confirm"])
         assert owner.is_file()
+
+        # Simulate a crash after Steam intent was saved but before a mode switch completed.
+        receipt_file = game / "ed-vr-haptics/.edup-nhoe-receipt.json"
+        receipt = json.loads(receipt_file.read_text())
+        record = receipt["steam"][str(config)]
+        receipt["pending_steam"] = {
+            "record": {**record, "after": "WINEDLLOVERRIDES=dinput8=n,b %command% /alternate"},
+            "file": str(config), "before_hash": sha(config.read_bytes()),
+            "after_hash": "0" * 64, "attempt_before": record["after"],
+        }
+        receipt_file.write_text(json.dumps(receipt))
         reset = b'"UserLocalConfigStore" {"Software" {"Valve" {"Steam" {"apps" {"100" {"LaunchOptions" "other"}}}}}}'
         if delete_profile:
             config.unlink()
             game_exe.unlink()
         else:
             config.write_bytes(reset)
-        installer.call("uninstall", "--game", game)
+        installer.call("recover", "--game", game)
+        assert not installer.json("status", "--game", game)["recovery_pending"]
+        installer.call("uninstall", "--game", game, "--remove-vr-wrapper")
         assert not owner.exists()
         assert not (game / "dinput8.dll").exists()
+        assert not (game / "ed-vr-haptics/launch-with-vr.sh").exists()
         if delete_profile:
             assert not config.exists()
         else:

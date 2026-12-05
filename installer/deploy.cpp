@@ -13,6 +13,8 @@ constexpr std::string_view proxy_name = "dinput8.dll";
 constexpr std::string_view foreign_backup = "dinput8.dll.edup-nhoe-backup";
 constexpr std::string_view config_name = "nhoe.ini";
 constexpr std::string_view legacy_config_name = "ed-onfoot-haptics.ini";
+constexpr std::string_view launch_wrapper = "ed-vr-haptics/launch-with-vr.sh";
+constexpr std::string_view launch_passthrough = "#!/bin/sh\nexec \"$@\"\n";
 
 bool user_config(std::string_view name) {
     return name == config_name || name == legacy_config_name;
@@ -456,7 +458,9 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
              std::any_of(std::begin(prior_release_support), std::end(prior_release_support), [&](const auto& known) {
                  return known.first == name && known.second == *current_hash_value;
              }));
-        bool owned = !migrated && (!current_hash_value || previously_owned || name == proxy_name || known_support);
+        const bool prior_passthrough = name == launch_wrapper && current_hash_value == digest(launch_passthrough);
+        bool owned = !migrated && (!current_hash_value || previously_owned || name == proxy_name ||
+                                  known_support || prior_passthrough);
         if (config && current_hash_value) {
             if (path_exists(contained(game, config_backup))) {
                 throw std::runtime_error("Move the existing nhoe.ini backup before resetting settings again.");
@@ -482,7 +486,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     run_transaction(game, changes);
 }
 
-std::vector<std::string> uninstall(const fs::path& game, bool remove_config) {
+std::vector<std::string> uninstall(const fs::path& game, bool remove_config, bool remove_vr_wrapper) {
     require_game_stopped();
     const Lock lock(target_lock(game));
     recover_locked(game);
@@ -528,6 +532,9 @@ std::vector<std::string> uninstall(const fs::path& game, bool remove_config) {
             }
             plan_change(changes, game, name, read(backup));
             plan_change(changes, game, config_backup, {});
+        } else if (name == launch_wrapper && !remove_vr_wrapper) {
+            plan_change(changes, game, name, std::string(launch_passthrough));
+            preserved.push_back("Kept a launch script so manual SteamVR options can still start Elite.");
         } else if (!user_config(name) || remove_config) {
             plan_change(changes, game, name, {});
         }

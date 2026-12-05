@@ -31,6 +31,7 @@ The Steam editor locates the exact LaunchOptions value under app ID 359320. It p
 - Supported options retain existing arguments, command wrappers and other DLL overrides.
 - If a different dinput8 override, duplicate keys or a shell expression make the edit ambiguous, use the launcher’s manual setup.
 - A successful write keeps a sibling recovery copy. Uninstall edits the current file to remove the approved additions. It preserves edits added elsewhere after installation.
+- Linux uninstall keeps a small launch script that starts Elite directly when a manually configured SteamVR command still references it. Clear any manual launch options before choosing to remove the script.
 
 On Linux the installer can report whether a detected Xbox Elite Series 2 needs HID access for optional four-motor output. System device permissions are managed outside the installer.
 

@@ -163,7 +163,8 @@ InstallStatus install_status(const fs::path& game);
 std::optional<fs::path> managed_folder(const fs::path& selected);
 std::vector<std::string> verify_install(const fs::path& game);
 void install(const fs::path& game, const Payload& payload, InstallOptions options);
-std::vector<std::string> uninstall(const fs::path& game, bool remove_config = false);
+std::vector<std::string> uninstall(const fs::path& game, bool remove_config = false,
+                                   bool remove_vr_wrapper = false);
 void recover(const fs::path& game);
 
 LaunchEdit preview_steam(const fs::path& game, const fs::path& steam_root,
