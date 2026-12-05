@@ -15,6 +15,7 @@
 
 namespace mb=edtrace::macbridge;
 using edtrace::HapticFrame;
+static constexpr NSInteger kStoppedEngineException = -3;
 static std::uint64_t Now() {
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -55,21 +56,28 @@ static std::uint64_t Now() {
 -(BOOL)apply:(float)value {
   if(!self.healthy) return NO;
   value=edtrace::HapticUnit(value);NSError* error=nil;
-  if(value==0) {
-    if(self.intensity>0&&![self.player stopAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
-  } else {
-    CHHapticDynamicParameter* parameter=[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:value relativeTime:0];
-    if(![self.player sendParameters:@[parameter] atTime:CHHapticTimeImmediate error:&error]||
-       ![self.player startAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
-    // Restarting an already-playing player restarts its finite pattern. A
-    // helper crash cannot leave an infinite controller request behind.
+  @try {
+    if(value==0) {
+      if(self.intensity>0&&![self.player stopAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+    } else {
+      CHHapticDynamicParameter* parameter=[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:value relativeTime:0];
+      if(![self.player sendParameters:@[parameter] atTime:CHHapticTimeImmediate error:&error]||
+         ![self.player startAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+      // A finite pattern ends on its own if the companion loses the controller.
+    }
+  } @catch (NSException*) {
+    self.healthy=NO;self.errorCode=kStoppedEngineException;return NO;
   }
   self.intensity=value;return YES;
 }
 -(void)close {
-  self.engine.stoppedHandler=^(CHHapticEngineStoppedReason reason) { (void)reason; };self.engine.resetHandler=^{};
-  [self.player stopAtTime:CHHapticTimeImmediate error:nil];
-  [self.engine stopWithCompletionHandler:nil];self.player=nil;self.engine=nil;self.healthy=NO;
+  // Core Haptics can raise after a disconnect has already stopped the engine.
+  @try { [self.player stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException*) {}
+  @try {
+    self.engine.stoppedHandler=^(CHHapticEngineStoppedReason reason) { (void)reason; };self.engine.resetHandler=^{};
+    [self.engine stopWithCompletionHandler:nil];
+  } @catch (NSException*) {}
+  self.player=nil;self.engine=nil;self.healthy=NO;
 }
 @end
 
@@ -277,14 +285,14 @@ int main(int argc,char** argv) {
         }
         now=Now();
         if(sentOnce&&now-lastServer>=mb::kClientLeaseMs) { [device zero:now];active=false; }
-        if(sentOnce&&now-lastServer>=2000) done=true;
+        if(sentOnce&&now-lastServer>=mb::kServerTimeoutMs) done=true;
         if(!done&&!receiver.Pending(now)) {
           mb::Message poll{};poll.token=token;poll.sequence=++sequence;poll.generation=receiver.Generation();
           poll.active=[device ready];poll.zeroed=[device quiet:now];poll.controllers=device.count;poll.motors=device.mask;poll.error=device.status;poll.device_epoch=device.epoch;
           const auto packet=mb::Encode(poll);
           if(send(channel,packet.data(),packet.size(),0)==static_cast<ssize_t>(packet.size())) {
             const auto sent=Now();receiver.Begin(sequence,sent);if(!sentOnce) lastServer=sent;sentOnce=true;
-          } else if(!sentOnce&&now-lastServer>=2000) done=true;
+          } else if(!sentOnce&&now-lastServer>=mb::kServerTimeoutMs) done=true;
         }
         if(now-lastStatus>=1000||done) { Status(statusPath,device,active,frames);lastStatus=now; }
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:[device ready]?.005:.02]];

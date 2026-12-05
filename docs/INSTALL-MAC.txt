@@ -137,6 +137,8 @@ mask and engine readiness. During a normal game launch, check the newest
 session in the bottle's Windows temporary directory:
   %TEMP%\EDRumbleRestoration\<session>\restoration-status.json
   %TEMP%\EDRumbleRestoration\<session>\macos-haptics-status.json
+After a companion restart, macos_status_file in restoration-status.json points
+to the newer companion's numbered status file.
 Each launch keeps the four newest inactive sessions alongside the current one
 and removes older mod logs. Save a copy of a session if you need it later.
 The host reports macos-corehaptics when native output is active, macos-handoff

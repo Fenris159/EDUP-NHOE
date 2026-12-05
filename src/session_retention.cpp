@@ -88,6 +88,13 @@ bool IsSessionLog(std::wstring_view name, const std::wstring& pid) {
   if (name == L"restoration-status.json" || name == L"macos-haptics-status.json" ||
       name == L"native-gain-" + pid + L".jsonl") return true;
 
+  constexpr std::wstring_view mac_prefix = L"macos-haptics-status-", mac_suffix = L".json";
+  if (name.size() > mac_prefix.size() + mac_suffix.size() && name.substr(0, mac_prefix.size()) == mac_prefix &&
+      name.substr(name.size() - mac_suffix.size()) == mac_suffix) {
+    ULONGLONG attempt;
+    return ReadNumber(name.substr(mac_prefix.size(), name.size() - mac_prefix.size() - mac_suffix.size()), attempt);
+  }
+
   for (const auto prefix : {L"onfoot-events-", L"authored-trigger-"}) {
     const std::wstring stem = prefix + pid + L"-";
     constexpr std::wstring_view suffix = L".jsonl";

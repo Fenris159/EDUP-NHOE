@@ -2,12 +2,20 @@
 #include "edtrace/mac_output.hpp"
 #include "edtrace/mac_haptics.hpp"
 #include "result_file.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 namespace mb=edtrace::macbridge;
 static std::uint64_t instant=100;
 static std::uint64_t Clock() noexcept { return instant; }
+static mb::Token replacement_token{};
+static unsigned launches=0,replacement_port=0;
+static DWORD launch_result=ERROR_SUCCESS;
+static DWORD CaptureRelaunch(const unsigned char* token,unsigned port) noexcept {
+  std::copy_n(token,replacement_token.size(),replacement_token.begin());
+  replacement_port=port;++launches;return launch_result;
+}
 static void Check(bool value,const char* name) { if(!value) { std::fprintf(stderr,"FAIL %s\n",name);std::exit(1); } }
 int wmain(int argc,wchar_t** argv) {
   if(argc==5&&std::wcscmp(argv[1],L"launch")==0) {
@@ -23,7 +31,7 @@ int wmain(int argc,wchar_t** argv) {
   Check(native.native&&!native.gameinput,"macos mode enables the native companion without GameInput");
   Check(automatic.native&&automatic.gameinput,"auto keeps the existing native and GameInput output paths");
   Check(!fallback.native&&!fallback.gameinput,"xinput skips both optional output paths");
-  Check(edtrace::MacOutputStartControlled(&Clock)==0,"owned relay starts on an ephemeral loopback port");
+  Check(edtrace::MacOutputStartControlled(&Clock,&CaptureRelaunch)==0,"owned relay starts on an ephemeral loopback port");
   const auto info=edtrace::MacOutputGetStats();Check(info.listening&&info.port>0,"owned relay reports its private port");
   SOCKET client=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);Check(client!=INVALID_SOCKET,"synthetic native client socket created");
   DWORD timeout=500;setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
@@ -60,6 +68,36 @@ int wmain(int argc,wchar_t** argv) {
   instant=1250;exchange();instant=1300;Check(edtrace::MacOutputSelect(true),"native route can reacquire after focus return");
   instant=1410;Check(!edtrace::MacOutputSelect(true)&&edtrace::MacOutputBlocksFallback(),"lost native heartbeat shuts down output");
   instant=1910;edtrace::MacOutputSelect(false);Check(!edtrace::MacOutputBlocksFallback(),"lost helper eventually returns to working fallback");
+  instant=3750;edtrace::MacOutputPoll();
+  Check(launches==1&&replacement_port==info.port&&replacement_token!=request.token&&replacement_token!=mb::Token{},
+        "silent helper is restarted on the same listener with fresh credentials");
+  ++request.sequence;const auto obsolete=mb::Encode(request);
+  const auto previous_polls=edtrace::MacOutputGetStats().polls;
+  Check(sendto(client,reinterpret_cast<const char*>(obsolete.data()),obsolete.size(),0,
+               reinterpret_cast<const sockaddr*>(&address),sizeof(address))==static_cast<int>(obsolete.size()),"old helper poll sent");
+  edtrace::MacOutputPoll();
+  Check(edtrace::MacOutputGetStats().polls==previous_polls,"old helper can no longer refresh the lease");
+  const auto replacement=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+  Check(replacement!=INVALID_SOCKET,"replacement gets its own client port");
+  closesocket(client);client=replacement;
+  setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+  request.token=replacement_token;request.sequence=0;request.generation=0;
+  Check(!exchange().active&&!edtrace::MacOutputSelect(true),"replacement authenticates and respects the acquisition fence");
+  instant=4200;exchange();instant=4250;
+  Check(edtrace::MacOutputSelect(true),"replacement can regain native output");
+  const auto active_generation=edtrace::MacOutputGetStats().generation;
+  instant=13750;launch_result=ERROR_NOT_ENOUGH_MEMORY;edtrace::MacOutputPoll();
+  Check(launches==2&&edtrace::MacOutputGetStats().launch_error==ERROR_NOT_ENOUGH_MEMORY,
+        "a stalled worker can attempt to replace a formerly active helper");
+  Check(!edtrace::MacOutputSelect(true)&&edtrace::MacOutputGetStats().generation>active_generation,
+        "the mixer selector expires a stale active lease even when the game still wants output");
+  instant=23749;edtrace::MacOutputPoll();
+  Check(launches==2&&!edtrace::MacOutputSelect(true)&&!edtrace::MacOutputBlocksFallback(),
+        "fallback remains available during the failed launch cooldown");
+  const auto failed_token=replacement_token;
+  instant=23750;launch_result=ERROR_SUCCESS;edtrace::MacOutputPoll();
+  Check(launches==3&&replacement_token!=failed_token&&edtrace::MacOutputGetStats().launched,
+        "a transient relaunch failure can recover using a fresh token after the cooldown");
   closesocket(client);edtrace::MacOutputStop();
   Check(VerificationResult("PASS"),"fixture result saved");
   std::puts("PASS native Mac loopback relay, separate channels, source expiry, focus stop and lost-helper fallback");return 0;

@@ -230,6 +230,7 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
   }
   if (EqualsIgnoreCase(section, "ShipCombat.Weapons")) {
     if (EqualsIgnoreCase(key, "HullSizeScaling")) ParseBool(value, config.ship_scales.hull_size_scaling);
+    else if (EqualsIgnoreCase(key, "TriggerStrength")) ParsePercent(value, 300, config.ship_scales.trigger_strength);
     else if (EqualsIgnoreCase(key, "BeamLasers")) ParsePercent(value, 200, config.ship_scales.beam_lasers);
     else if (EqualsIgnoreCase(key, "PulseAndBurstLasers")) ParsePercent(value, 200, config.ship_scales.pulse_and_burst_lasers);
     else if (EqualsIgnoreCase(key, "Multicannons")) ParsePercent(value, 200, config.ship_scales.multicannons);

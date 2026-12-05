@@ -94,9 +94,18 @@ set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp sr
   src/gameinput_output.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
   src/authored_trigger_trace.cpp src/haptics_config.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
+set(EDUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/edup_build_identity.hpp")
+add_custom_target(generate_edup_build_identity
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DHEADER_FILE=${EDUP_BUILD_HEADER}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_build_identity.cmake"
+  BYPRODUCTS "${EDUP_BUILD_HEADER}" VERBATIM)
+add_library(edup_build_identity INTERFACE)
+add_dependencies(edup_build_identity generate_edup_build_identity)
+target_include_directories(edup_build_identity INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 function(runtime_target target directory)
   trace_settings(${target})
-  target_link_libraries(${target} PRIVATE bcrypt minhook authored_motion_output gameinput_compat)
+  target_link_libraries(${target} PRIVATE bcrypt minhook authored_motion_output gameinput_compat edup_build_identity)
   target_link_options(${target} PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME dinput8
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}")
@@ -124,7 +133,7 @@ target_link_libraries(dinput_restoration_chain_proxy PRIVATE "${PREVIOUS_DINPUT_
 add_library(dinput_crossover_proxy SHARED ${RESTORATION_HOST_SOURCES} src/output_slot_router.cpp src/mac_output.cpp)
 trace_settings(dinput_crossover_proxy)
 target_compile_definitions(dinput_crossover_proxy PRIVATE ED_CROSSOVER_COMPAT=1)
-target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 xinput9_1_0)
+target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 xinput9_1_0 edup_build_identity)
 target_link_options(dinput_crossover_proxy PRIVATE -Wl,--exclude-all-symbols)
 set_target_properties(dinput_crossover_proxy PROPERTIES PREFIX "" OUTPUT_NAME dinput8
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crossover-dinput8"

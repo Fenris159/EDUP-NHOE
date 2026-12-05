@@ -68,22 +68,22 @@ struct Shape {
   std::uint32_t duration_ms, attack_ms;
   HapticFrame onset, sustain;
 };
-// Ship-mounted effects use the same two main motors across all backends.
-// Low motor conveys weight; high motor supplies the sharper firing texture.
+// The supplemental weapons use symmetric trigger kick. The firing cue does
+// not identify a trigger, and the pulse follows the same envelope as the grips.
 constexpr Shape kShapes[] = {
-    {0, 60, {.15f,.25f}, {.09f,.15f}},  // Beam
-    {76, 0, {.36f,.28f}, {}},           // Multicannon
-    {65, 0, {.10f,.32f}, {}},           // Pulse laser
-    {85, 0, {.15f,.35f}, {}},           // Burst laser
-    {135, 0, {.43f,.33f}, {}},          // Plasma accelerator
-    {70, 0, {.16f,.32f}, {}},           // Plasma repeater
-    {120, 24, {.33f,.25f}, {}},         // Missile
-    {195, 38, {.49f,.24f}, {}},         // Torpedo
-    {92, 0, {.28f,.23f}, {}},           // Flak
-    {105, 0, {.45f,.36f}, {}},          // Fragment cannon
-    {115, 18, {.23f,.15f}, {}},         // Mine
-    {0, 65, {.08f,.14f}, {.04f,.08f}},                     // Mining laser
-    {100, 14, {.27f,.23f}, {}},                            // Seismic charge launcher
+    {0, 60, {.15f,.25f,.25f,.25f}, {.09f,.15f,.12f,.12f}}, // Beam
+    {76, 0, {.36f,.28f,.45f,.45f}, {}},                    // Multicannon
+    {65, 0, {.10f,.32f,.30f,.30f}, {}},                    // Pulse laser
+    {85, 0, {.15f,.35f,.35f,.35f}, {}},                    // Burst laser
+    {135, 0, {.43f,.33f,.60f,.60f}, {}},                   // Plasma accelerator
+    {70, 0, {.16f,.32f,.35f,.35f}, {}},                    // Plasma repeater
+    {120, 24, {.33f,.25f,.40f,.40f}, {}},                  // Missile
+    {195, 38, {.49f,.24f,.55f,.55f}, {}},                  // Torpedo
+    {92, 0, {.28f,.23f,.45f,.45f}, {}},                    // Flak
+    {105, 0, {.45f,.36f,.55f,.55f}, {}},                   // Fragment cannon
+    {115, 18, {.23f,.15f,.30f,.30f}, {}},                  // Mine
+    {0, 65, {.08f,.14f,.12f,.12f}, {.04f,.08f,.06f,.06f}}, // Mining laser
+    {100, 14, {.27f,.23f,.40f,.40f}, {}},                  // Seismic charge launcher
     {220, 18, {.24f,.42f,.18f,.18f}, {}},                  // Heat Sink Launcher (cryo vent + canister eject)
     {240, 20, {.28f,.40f,.24f,.24f}, {}},                  // Caustic Sink Launcher (acid purge + eject)
     {0, 40, {.12f,.32f,.10f,.10f}, {.08f,.22f,.06f,.06f}}, // Chaff Launcher (held metallic foil burst)
@@ -226,11 +226,12 @@ ShipHullGain ShipHullScale(const ShipWeaponProfile& profile, float ship_size) no
       return ShipWeaponHullScale(profile.size, ship_size);
   }
 }
-HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance, float low_gain, float high_gain) noexcept {
+HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance,
+                    float low_gain, float high_gain, float trigger_gain) noexcept {
   return {HapticUnit((from.low + balance * (to.low - from.low)) * low_gain),
           HapticUnit((from.high + balance * (to.high - from.high)) * high_gain),
-          HapticUnit((from.left + balance * (to.left - from.left)) * high_gain),
-          HapticUnit((from.right + balance * (to.right - from.right)) * high_gain)};
+          HapticUnit((from.left + balance * (to.left - from.left)) * trigger_gain),
+          HapticUnit((from.right + balance * (to.right - from.right)) * trigger_gain)};
 }
 float FamilyAspectScale(ShipWeaponFamily family, const ShipWeaponCategoryScales& scales) noexcept {
   switch (family) {
@@ -579,16 +580,19 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, floa
   const auto hull = scales.hull_size_scaling ? ShipHullScale(profile, ship_size) : ShipHullGain{1.0f, 1.0f};
   const auto low_gain = base_gain * hull.low * config_gain;
   const auto high_gain = base_gain * hull.high * config_gain;
+  const auto trigger_gain = high_gain * (profile.family <= ShipWeaponFamily::MiningCharge
+      ? ClampScale(scales.trigger_strength, 0.0f, 3.0f) : 1.0f);
   const auto duration = PulseDuration(profile);
   if (!duration) {
     const auto balance = static_cast<float>(std::min<std::uint64_t>(elapsed, shape.attack_ms)) / shape.attack_ms;
-    return ToMotors(shape.onset, shape.sustain, balance, low_gain, high_gain);
+    return ToMotors(shape.onset, shape.sustain, balance, low_gain, high_gain, trigger_gain);
   }
   if (elapsed >= duration) return {};
   const auto attack = shape.attack_ms * SizePercent(profile) / 100;
   if (elapsed < attack)
-    return ToMotors({}, shape.onset, static_cast<float>(elapsed) / attack, low_gain, high_gain);
-  return ToMotors(shape.onset, {}, static_cast<float>(elapsed - attack) / (duration - attack), low_gain, high_gain);
+    return ToMotors({}, shape.onset, static_cast<float>(elapsed) / attack, low_gain, high_gain, trigger_gain);
+  return ToMotors(shape.onset, {}, static_cast<float>(elapsed - attack) / (duration - attack),
+                  low_gain, high_gain, trigger_gain);
 }
 
 HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) noexcept {

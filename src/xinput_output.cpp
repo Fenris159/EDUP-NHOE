@@ -42,6 +42,9 @@ SRWLOCK mixer_lock = SRWLOCK_INIT;
 XINPUT_VIBRATION authored_request{};
 float authored_left = 0, authored_right = 0;
 HapticFrame onfoot_frame{};
+#ifdef ED_CROSSOVER_COMPAT
+std::uint64_t mixed_mac_generation=0;
+#endif
 bool gamepad_focused = true;
 std::atomic<bool> fallback_active{false};
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
@@ -351,9 +354,10 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
     ;
   gamepad_focused = focused;
 #ifdef ED_CROSSOVER_COMPAT
-  const auto previous_generation=MacOutputGetStats().generation;
   MacOutputSelect(enabled&&focused&&unique_gamepad);
-  if(previous_generation!=MacOutputGetStats().generation) {
+  const auto generation=MacOutputGetStats().generation;
+  if(mixed_mac_generation!=generation) {
+    mixed_mac_generation=generation;
     authored_request={};authored_left=0;authored_right=0;onfoot_frame={};
   }
   const bool mac_owned=MacOutputBlocksFallback();

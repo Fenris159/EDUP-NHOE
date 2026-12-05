@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,13 @@ import time
 
 def windows(path):
     return str(path) if os.name == "nt" else "Z:" + str(path).replace("/", "\\")
+
+
+def build_identity(header):
+    match = re.search(r'^#define EDUP_BUILD_IDENTITY "([A-Za-z0-9._+/-]+)"$', header.read_text(), re.M)
+    if match is None:
+        raise RuntimeError(f"Missing build identity in {header}")
+    return match[1]
 
 
 def main():
@@ -30,10 +38,11 @@ def main():
         env.update(WINEPREFIX=str(build / "owned-test-prefix"), WINEARCH="win64",
                    WINEDEBUG="-all", WINEDLLOVERRIDES="dinput8=n,b;winemenubuilder.exe=d")
     runs = []
+    identity = build_identity(build / "generated/edup_build_identity.hpp")
     with tempfile.TemporaryDirectory(prefix="owned-checks-", dir=build) as directory:
         owned = Path(directory)
 
-        def run(name, executable, arguments=(), result=False):
+        def run(name, executable, arguments=(), result=False, status_build=None):
             if not executable.is_file():
                 raise FileNotFoundError(f"Build the fixture first: {executable}")
             output = owned / (name + ".txt")
@@ -43,6 +52,10 @@ def main():
             process = subprocess.run(command, env=env, text=True, capture_output=True, timeout=90)
             if process.returncode or (result and (not output.is_file() or output.read_text() != "PASS")):
                 raise RuntimeError(f"{name} failed ({process.returncode}):\n{process.stdout}\n{process.stderr}")
+            if status_build is not None:
+                statuses = list(output.with_name(output.name + ".tmp").glob("EDRumbleRestoration/*/restoration-status.json"))
+                if len(statuses) != 1 or json.loads(statuses[0].read_text()).get("build") != status_build:
+                    raise RuntimeError(f"{name} runtime status did not identify build {status_build}")
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
@@ -96,18 +109,28 @@ def main():
         run("motor_headroom_writecopy", build / "motor_headroom_slot_verification.exe", ["writecopy"])
         run("motor_headroom_writecopy_conflict", build / "motor_headroom_slot_verification.exe", ["writecopy-conflict"])
         run("dinput_controlled", build / "dinput_proxy_verification.exe",
-            [windows(build / "verification/dinput/dinput8.dll"), "controlled"], result=True)
+            [windows(build / "verification/dinput/dinput8.dll"), "controlled"], result=True, status_build=identity)
         run("dinput_system", build / "dinput_proxy_verification.exe",
-            [windows(build / "restoration-dinput8/dinput8.dll"), "system"], result=True)
+            [windows(build / "restoration-dinput8/dinput8.dll"), "system"], result=True, status_build=identity)
         run("dinput_crossover", build / "dinput_proxy_verification.exe",
-            [windows(build / "crossover-dinput8/dinput8.dll"), "system"], result=True)
+            [windows(build / "crossover-dinput8/dinput8.dll"), "system"], result=True, status_build=identity)
         chain = owned / "chain"
         chain.mkdir()
         shutil.copyfile(build / "restoration-dinput8-chain/dinput8.dll", chain / "dinput8.dll")
         shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", chain / "ed_rumble_dinput8_previous.dll")
-        run("dinput_chain", build / "dinput_proxy_verification.exe", [windows(chain / "dinput8.dll"), "chain"], result=True)
+        run("dinput_chain", build / "dinput_proxy_verification.exe", [windows(chain / "dinput8.dll"), "chain"],
+            result=True, status_build=identity)
         if args.vr_build:
             vr = args.vr_build.resolve()
+            vr_identity = build_identity(vr / "core/generated/edup_build_identity.hpp")
+            run("dinput_vr", build / "dinput_proxy_verification.exe",
+                [windows(vr / "experimental-proxy/dinput8.dll"), "system"], result=True, status_build=vr_identity)
+            vr_chain = owned / "vr-chain"
+            vr_chain.mkdir()
+            shutil.copyfile(vr / "experimental-chain-proxy/dinput8.dll", vr_chain / "dinput8.dll")
+            shutil.copyfile(chain / "ed_rumble_dinput8_previous.dll", vr_chain / "ed_rumble_dinput8_previous.dll")
+            run("dinput_vr_chain", build / "dinput_proxy_verification.exe",
+                [windows(vr_chain / "dinput8.dll"), "chain"], result=True, status_build=vr_identity)
             run("vr_mirror", vr / "vr_mirror_verification.exe", [backend, "verified"], result=True)
             run("vr_broker", vr / "vr_broker_verification.exe")
     report = {"passed": True, "scope": "Owned API/controller fixtures only; no game, headset or motor output.", "runs": runs}

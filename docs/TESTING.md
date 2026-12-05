@@ -12,8 +12,11 @@ Test one action at a time and report what you felt:
 6. Focus loss/regain and disabling added effects. Background output should stop, and disabling additions should preserve any active original authored effect.
 7. In a SCO-capable ship already in supercruise, engage SCO, wait, then disengage. Check for a rough shake that settles over 2.5 seconds (plus dynamic turbulence if SCO interference builds) and a smooth slowdown of the same length on disengage. Verify both effects are independent of the Odyssey setting. Ordinary jumps, manual supercruise exits, and regaining focus during SCO should add no SCO effect. SCO hooks the game's native `SCOBoost` switch and `Supercruise_SCOInterference` RTPC directly without reading `Status.json`.
 8. Fire a short beam burst in combat, then release while the ship is otherwise steady. Report the beam size and whether vibration stops with the beam or continues into the audio tail.
+9. Compare both trigger actuators on a synthesized pulse laser shot at `[ShipCombat.Weapons] TriggerStrength=100` and `0` in `nhoe.ini`. The grip motors should pulse at both values. On Mac, disconnect and reconnect the controller and confirm the companion resumes output or the fallback remains usable.
 
 For VR, identify whether the output was per hand or separately localized at a trigger. Stock SteamVR and legacy Meta output blend trigger contributions into the corresponding hand. OpenXR trigger separation requires the application's negotiated profile and bound endpoints.
+
+The `build` field in `restoration-status.json` identifies the running proxy. Mac status also records `macos_trigger_frames` and `macos_relaunches` for the current session.
 
 Frontier's native `<= 0.05` PC converter noise floor is preserved so faint sub-cutoff distant ambient/exterior NPC ship bleed stays quiet (for example while docked on an open Fleet Carrier deck). Supplemental world/proximity cues also reject emitters explicitly marked `attachedToPlayer == 0` and mute unattached exterior cues while docked in a ship (`dock_status = docked` or `player_location = inside_docking_bay*`).
 
@@ -32,3 +35,13 @@ gain. Charging the railgun and nearby impacts should leave the linked
 firing counters unchanged. The session status counts accepted and failed Motion posts in
 `ship_motion_posts` and `ship_motion_rejected`. Feel the effect on hardware
 to confirm delivery.
+
+## Identify weapon events in a capture
+
+During a support recording, save a tab-separated `timeline.tsv` with `epoch_ms` and `event` columns. Use Unix milliseconds for each mark. Record `baseline quiet start`, `ready <weapon>`, `fire <weapon>`, and `marker removed`. Repeat the ready and fire marks for each weapon. The ready period counts as quiet, and the firing window ends at the next ready mark or at marker removal.
+
+Run the report with Python 3.10 or later. It lists queue posts absent from the recorded quiet periods and shows each event's current synthesized or native Motion mapping. The report flags partial recordings and uncovered windows. A returned playing ID records queue acceptance. Physical output still needs a controller or headset check.
+
+```bash
+python3 tools/weapon_capture_report.py timeline.tsv onfoot-events-123.jsonl --json report.json
+```
