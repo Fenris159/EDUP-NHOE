@@ -125,6 +125,7 @@ struct ConfigFileStamp {
 bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
                            HapticsConfig& config, bool force) noexcept {
   try {
+    constexpr std::size_t kMaxConfigBytes = 262144;
     WIN32_FILE_ATTRIBUTE_DATA info{};
     const bool exists = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) != 0 &&
                         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
@@ -133,6 +134,11 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
       stamp = {};
       if (changed) config = HapticsConfig{};
       return changed;
+    }
+    // Reject oversized files explicitly rather than parsing a truncated prefix.
+    if (info.nFileSizeHigh != 0 || info.nFileSizeLow > kMaxConfigBytes) {
+      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
+      return false;
     }
     const bool same = !force && stamp.exists &&
                       stamp.size_low == info.nFileSizeLow && stamp.size_high == info.nFileSizeHigh &&
@@ -146,20 +152,46 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
       if (force) { stamp = {}; config = HapticsConfig{}; return true; }
       return false;
     }
-    constexpr std::size_t kMaxConfigBytes = 262144;
+    BY_HANDLE_FILE_INFORMATION handle_info{};
+    if (!GetFileInformationByHandle(file, &handle_info) ||
+        handle_info.nFileSizeHigh != 0 || handle_info.nFileSizeLow > kMaxConfigBytes ||
+        handle_info.nFileSizeLow != info.nFileSizeLow ||
+        handle_info.ftLastWriteTime.dwLowDateTime != info.ftLastWriteTime.dwLowDateTime ||
+        handle_info.ftLastWriteTime.dwHighDateTime != info.ftLastWriteTime.dwHighDateTime) {
+      CloseHandle(file);
+      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
+      return false;
+    }
+    const std::size_t expected_bytes = static_cast<std::size_t>(info.nFileSizeLow);
     std::string contents;
+    contents.reserve(expected_bytes);
     std::array<char, 8192> chunk{};
     DWORD read_bytes = 0;
     bool ok = true;
-    while (contents.size() < kMaxConfigBytes) {
-      const DWORD want = static_cast<DWORD>(
-          (kMaxConfigBytes - contents.size()) < chunk.size() ? (kMaxConfigBytes - contents.size()) : chunk.size());
-      if (!ReadFile(file, chunk.data(), want, &read_bytes, nullptr)) { ok = false; break; }
+    bool overflow = false;
+    while (true) {
+      if (!ReadFile(file, chunk.data(), static_cast<DWORD>(chunk.size()), &read_bytes, nullptr)) {
+        ok = false; break;
+      }
       if (!read_bytes) break;
+      if (contents.size() + read_bytes > kMaxConfigBytes) { overflow = true; break; }
       contents.append(chunk.data(), read_bytes);
     }
+    BY_HANDLE_FILE_INFORMATION post_handle{};
+    const bool post_handle_ok = ok && !overflow && GetFileInformationByHandle(file, &post_handle) != 0;
     CloseHandle(file);
-    if (!ok) {
+    WIN32_FILE_ATTRIBUTE_DATA after_info{};
+    const bool consistent = post_handle_ok && contents.size() == expected_bytes &&
+        post_handle.nFileSizeHigh == 0 && post_handle.nFileSizeLow == info.nFileSizeLow &&
+        post_handle.ftLastWriteTime.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
+        post_handle.ftLastWriteTime.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime &&
+        GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &after_info) != 0 &&
+        (after_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        after_info.nFileSizeHigh == info.nFileSizeHigh && after_info.nFileSizeLow == info.nFileSizeLow &&
+        after_info.ftLastWriteTime.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
+        after_info.ftLastWriteTime.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime;
+    if (!consistent) {
+      // File changed mid-save or truncated; retain last valid config and retry next tick.
       if (force) { stamp = {}; config = HapticsConfig{}; return true; }
       return false;
     }
@@ -230,6 +262,7 @@ void SaveStatus() noexcept {
       ",\"trigger_contexts\":" + std::to_string(s.trigger_contexts) + ",\"trigger_negotiated\":" + std::to_string(s.trigger_negotiated) +
       ",\"trigger_frames\":" + std::to_string(s.trigger_frames) + ",\"trigger_late_frames\":" + std::to_string(s.trigger_late_frames) +
       ",\"trigger_consume_two\":" + std::to_string(s.trigger_consume_two) + ",\"trigger_consume_four\":" + std::to_string(s.trigger_consume_four) +
+      ",\"native_category_scaling\":" + std::to_string(AuthoredTriggersOwnsMotionExecute()) +
       ",\"gameinput_supported_motors\":" + std::to_string(s.gameinput_supported_motors) + ",\"gameinput_trigger_submissions\":" + std::to_string(s.gameinput_trigger_submissions) +
       ",\"trigger_trace_error\":" + std::to_string(s.trigger_trace_error) +
       ",\"trigger_trace_time_limit_reached\":" + std::to_string(s.trigger_trace_time_limit_reached) +
@@ -378,10 +411,9 @@ DWORD WINAPI Run(void*) noexcept {
     bool feedback_allowed = feedback_requested;
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
-    // Diagnostic source/audio reads are opt-in, separate from authored motor
-    // routing. Each native writer also enforces its own monotonic deadline.
-    if (capture_claim)
-      trigger_trace_error.store(StartAuthoredTriggerTrace(image, size, true, log_directory.c_str()));
+    // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
+    // onfoot_event_trace is always the single owner of Wwise SetState (0x4a28fd0)
+    // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
     if (supplemental_requested) {
       StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
                           feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
@@ -396,6 +428,10 @@ DWORD WINAPI Run(void*) noexcept {
         StartOnFootEventRecording(log_directory.c_str()) : source_result;
     onfoot_trace_error.store(recording_result);
     if (source_result && supplemental_requested) StopOnFootFeedback();
+    // Diagnostic source/audio reads are opt-in, separate from authored motor
+    // routing. Each native writer also enforces its own monotonic deadline.
+    if (capture_claim)
+      trigger_trace_error.store(StartAuthoredTriggerTrace(image, size, true, log_directory.c_str()));
     if (use_gameinput) {
       startup_stage = "gameinput";
       const auto gameinput_path = directory + L"\\GameInputRedist.dll";
@@ -430,12 +466,15 @@ DWORD WINAPI Run(void*) noexcept {
       XINPUT_CAPABILITIES capability{};
       const auto gain = NaturalRestorationGetStatus();
       if (gain.error) throw gain.error;
-      bool connected = capabilities(0, 0, &capability) == ERROR_SUCCESS;
-      if (!connected && GameInputCompatGetStats().ready) {
-        for (DWORD slot = 1; slot < 4; ++slot) {
-          if (capabilities(slot, 0, &capability) == ERROR_SUCCESS) { connected = true; break; }
+      bool slot0_connected = false;
+      unsigned connected_slots = 0;
+      for (DWORD slot = 0; slot < 4; ++slot) {
+        if (capabilities(slot, 0, &capability) == ERROR_SUCCESS) {
+          ++connected_slots;
+          if (slot == 0) slot0_connected = true;
         }
       }
+      const bool connected = slot0_connected || (connected_slots > 0 && GameInputCompatGetStats().ready);
       DWORD foreground_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
       const bool focused = foreground_pid == GetCurrentProcessId();
       bool output_connected = connected;
@@ -451,10 +490,6 @@ DWORD WINAPI Run(void*) noexcept {
       const bool output_bound = XInputOutputRefresh();
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
-      unsigned connected_slots=connected?1:0;
-      for(DWORD slot=1;slot<4;++slot) {
-        XINPUT_CAPABILITIES other{};if(capabilities(slot,0,&other)==ERROR_SUCCESS) ++connected_slots;
-      }
       AuthoredTriggersSetReady(gain.enabled && output_connected && haptic_focused && output_bound);
       XInputOutputSetReady(gain.enabled && haptic_focused && output_bound,output_connected,focused,connected_slots==1);
 #else

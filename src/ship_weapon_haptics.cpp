@@ -358,6 +358,7 @@ bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcep
     case OnFootInputKind::Post:
       return FindCue(id) || FindMotionLink(id);
     case OnFootInputKind::StopPlayedEvent: {
+      if (FindMotionLink(id)) return true;
       const auto* cue = FindCue(id);
       return cue && cue->role == CueRole::Start && Pattern(*cue->profile).duration_ms == 0;
     }
@@ -470,8 +471,14 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     case OnFootInputKind::Post:
       break;
     case OnFootInputKind::StopPlayedEvent:
-      if (actor && input.result == 1 && input.playing && actor->voice.event == input.id &&
-          actor->voice.playing == input.playing) actor->voice = {};
+      if (actor && input.result == 1 && input.playing) {
+        if (actor->voice.event == input.id && actor->voice.playing == input.playing) actor->voice = {};
+        for (auto& motion : actor->motions) {
+          if (motion.pending && motion.source_event == input.id && motion.source_playing == input.playing) {
+            motion = {};
+          }
+        }
+      }
       return;
     default:
       return;
@@ -488,6 +495,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
   if (const auto* link = FindMotionLink(input.id)) {
     if (!active_ || !permitted || !actor->attached) return;
     if (publish_native_scale_) RecordNativeEmitterSize(actor->object, link->size);
+    if (ClampScale(scales_.master_scale, 0.0f, 1.0f) <= 0.0f) return;
     const auto now = input.milliseconds;
     if (now < actor->motion_quiet_until) return;
     const bool native = input.id == link->native_firing;
@@ -512,7 +520,7 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     }
     for (auto& motion : actor->motions) {
       if (!motion.event) {
-        motion = {link->motion, now, !native && !paired, native, paired != nullptr};
+        motion = {link->motion, now, !native && !paired, native, paired != nullptr, input.id, input.playing};
         return;
       }
     }
@@ -595,7 +603,7 @@ HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) no
 ShipMotionDispatch ShipWeaponHaptics::DispatchMotion(std::uint64_t now, ShipMotionPost post,
                                                       PendingCall pending) noexcept {
   ShipMotionDispatch result{};
-  if (!active_) return result;
+  if (!active_ || ClampScale(scales_.master_scale, 0.0f, 1.0f) <= 0.0f) return result;
   for (auto& actor : actors_) {
     for (auto& motion : actor.motions) {
       if (!motion.pending) continue;

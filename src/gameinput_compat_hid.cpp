@@ -101,17 +101,21 @@ void PublishError(DWORD error) noexcept {
 bool HasCompetingPhysicalGamepad() {
   WIN32_FIND_DATAW found{};
   HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\input\\js*", &found);
-  if (search == INVALID_HANDLE_VALUE) return false;
+  // Fail closed when joystick enumeration is unavailable: an incomplete view
+  // must never be treated as proof that no competing physical controller exists.
+  if (search == INVALID_HANDLE_VALUE) return true;
   bool competing = false;
   do {
     std::vector<unsigned char> data;
-    if (ReadFileBytes(L"Z:\\sys\\class\\input\\" + std::wstring(found.cFileName) + L"\\device\\uevent", data, 4096) &&
+    if (!ReadFileBytes(L"Z:\\sys\\class\\input\\" + std::wstring(found.cFileName) + L"\\device\\uevent", data, 4096) ||
         IsCompetingPhysicalGamepadUevent(reinterpret_cast<const char*>(data.data()), data.size())) {
       competing = true;
       break;
     }
   } while (FindNextFileW(search, &found));
+  const DWORD end_error = GetLastError();
   FindClose(search);
+  if (!competing && end_error != ERROR_NO_MORE_FILES) return true;
   return competing;
 }
 bool ProbeExclusiveEliteSync() {

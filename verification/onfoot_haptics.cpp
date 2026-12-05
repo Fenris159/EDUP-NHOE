@@ -298,6 +298,11 @@ int main() {
     Post(engine,901,4269076513,4100,1,2.0f,0.0f); Frame(engine.Sample(4110),{.06f,.12f,0,0},"nearby E-Breach port ticks crisply at 4 Hz");
     Parameter(engine,901,odyssey::kRtpcEbreachProgress,1.0f,4120);
     Frame(engine.Sample(4120),{.10f,.18f,0,0},"E-Breach intensifies as progress approaches completion");
+    // Unrelated distant/failed E-Breach stop from another emitter must not cancel the player's port
+    Registered(engine,902);
+    Post(engine,902,4269076518,4130,0,1.0f,0.0f);
+    Post(engine,902,4269076518,4135,1,25.0f,0.0f);
+    Check(HapticNonzero(engine.Sample(4140)),"failed or distant unrelated E-Breach stop never cuts off active player breach");
     Post(engine,901,4269076518,4200,1,2.0f,0.0f); Frame(engine.Sample(4210),{},"E-Breach stop silences loop");
   }
 
@@ -324,6 +329,11 @@ int main() {
     State(engine,1686696083,3684812586,4300);  // SocialSpace
     Post(engine,950,667112334,4300,1,1.0f,0.0f); Frame(engine.Sample(4550),{},"turbolift door-open speaker never starts cabin hum");
     Post(engine,950,odyssey::kEvTurboliftTravelStart,4600,1,1.0f,0.0f); Frame(engine.Sample(4850),{.11f,.05f,0,0},"turbolift cabin travel active inside SocialSpace <= 4.5 m");
+    // Distant unrelated elevator arrival chime (> 8 m) or failed post must not cancel player's turbolift
+    Registered(engine,952);
+    Post(engine,952,odyssey::kEvTurboliftArrivalChime,4860,1,25.0f,0.0f);
+    Post(engine,952,odyssey::kEvTurboliftArrivalChime,4865,0,1.0f,0.0f);
+    Frame(engine.Sample(4880),{.11f,.05f,0,0},"distant/failed turbolift stop never cancels player's active cabin ride");
     Post(engine,951,odyssey::kEvTurboliftArrivalChime,4900,1,1.0f,0.0f); Frame(engine.Sample(5200),{},"turbolift stops across sibling emitter after 280 ms decel");
   }
 
@@ -716,10 +726,13 @@ int main() {
     Frame(sh.Sample(10370),{},"Hyperdrive jump cleanly stops active shield-beam loop");
 
     State(sh,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,10500);
-    State(sh,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,10500);
-    Post(sh,900,odyssey::kEvShipShieldImpactSelf,10600);
-    Post(sh,900,odyssey::kEvShipShieldBeamStart,10605);
-    Frame(sh.Sample(10620),{},"docked-in-ship guard suppresses ShipShield_s events");
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,10510);
+    Check(HapticNonzero(sh.Sample(10530)),"shield beam active prior to entering docking bay");
+    State(sh,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,10550);
+    Frame(sh.Sample(10620),{},"entering docking bay terminates active shield-beam loop cleanly");
+    Post(sh,900,odyssey::kEvShipShieldImpactSelf,10650);
+    Post(sh,900,odyssey::kEvShipShieldBeamStart,10655);
+    Frame(sh.Sample(10670),{},"docked-in-ship guard suppresses new ShipShield_s events");
   }
   // --- SRV Expansion: Scarab Turret, All-SRV Cargo Scoop & Thrusters, MEV Rhino Mining Rig ---
   {

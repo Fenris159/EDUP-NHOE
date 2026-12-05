@@ -196,6 +196,25 @@ void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexc
   }
 }
 
+void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {
+  StopLoopByKind(LoopKind::ShipShieldBeam, now, 60);
+  StopLoopByKind(LoopKind::ShipShieldMultiBeam, now, 60);
+  StopLoopByKind(LoopKind::FuelScoop, now, 100);
+  StopLoopByKind(LoopKind::FsdSupercharge, now, 100);
+  StopLoopByKind(LoopKind::CodexScan, now, 80);
+  StopLoopByKind(LoopKind::LimpetAttach, now, 80);
+  StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
+  StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+  StopLoopByKind(LoopKind::SrvThrusters, now, 110);
+  StopLoopByKind(LoopKind::MiningRigDeployCharge, now, 60);
+  StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
+  srv_trigger_thruster_ = 0.0f;
+  srv_pitch_thruster_ = 0.0f;
+  srv_roll_thruster_ = 0.0f;
+  srv_thruster_active_ = false;
+  rig_deploy_bar_seen_ = false;
+}
+
 bool OnFootHaptics::PlayerDockedInShip() const noexcept {
   const bool on_foot = location_state_ != 0 && location_state_ != odyssey::kStNotOnFoot;
   if (on_foot) return false;
@@ -755,6 +774,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
   if (input.result != 1) return;
   if (input.id == odyssey::kStPlayerLocation) {
     player_location_ = input.state;
+    if (PlayerDockedInShip()) ClearDockedLoops(input.milliseconds);
     return;
   }
   if (input.id == odyssey::kStOnFootLocation) {
@@ -834,13 +854,23 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       ? input.distance
       : (local_self ? 0.0f : -1.0f);
 
-  // Stop cues always clear active loops cleanly even across sibling emitters.
+  // Proximity stop cues require a valid playing instance and either an exact
+  // active owner match or verified close sibling proximity (<= 8 m), so
+  // failed posts or unrelated distant elevators/ports cannot cancel player loops.
   if (input.id == odyssey::kEvEbreachStop) {
-    StopLoopByKind(LoopKind::EBreach, now);
+    if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+    if (!StopLoop(input.object, LoopKind::EBreach, now)) {
+      if (!local_self && (effective_dist < 0.0f || effective_dist > 8.0f)) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::EBreach, now);
+    }
     ++stats_.accepted; return true;
   }
   if (odyssey::IsTurboliftStopEvent(input.id)) {
-    StopLoopByKind(LoopKind::Turbolift, now, 280);
+    if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+    if (!StopLoop(input.object, LoopKind::Turbolift, now, 280)) {
+      if (effective_dist < 0.0f || effective_dist > 8.0f) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::Turbolift, now, 280);
+    }
     ++stats_.accepted; return true;
   }
 
@@ -1912,8 +1942,12 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       if (actor->first != first || actor->vehicle_view != vehicle) ClearOwner(input.object, true);
       actor->first = first; actor->vehicle_view = vehicle;
     } else if (input.id == odyssey::kSwDockStatus) {
-      if (input.state == odyssey::kSwDocked) actor->docked = true;
-      else if (input.state == odyssey::kSwUndocked) actor->docked = false;
+      if (input.state == odyssey::kSwDocked) {
+        actor->docked = true;
+        if (PlayerDockedInShip()) ClearDockedLoops(input.milliseconds);
+      } else if (input.state == odyssey::kSwUndocked) {
+        actor->docked = false;
+      }
     } else if (input.id == odyssey::kSwGrenadeType) {
       actor->grenade_type = input.state;
     } else if (input.id == odyssey::kSwRepairTool) {

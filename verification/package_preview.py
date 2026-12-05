@@ -173,6 +173,11 @@ class PackageContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Platform contents mismatch"):
             verify(self.output)
 
+    def test_release_check_rejects_mismatched_source_commit(self):
+        self.assemble()
+        with self.assertRaisesRegex(ValueError, "Source commit mismatch"):
+            verify(self.output, expected_commit="0" * 40)
+
 
 if __name__ == "__main__":
     unittest.main()

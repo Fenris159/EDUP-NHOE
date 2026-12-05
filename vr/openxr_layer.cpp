@@ -512,8 +512,8 @@ XrResult XRAPI_CALL LayerAttach(XrSession handle,const XrSessionActionSetsAttach
   LastError error; auto state=Find(handle);
   const auto original=state?state->instance->next.AttachSessionActionSets:Fallback<PFN_xrAttachSessionActionSets>(XR_NULL_HANDLE,"xrAttachSessionActionSets");
   if(!original) return XR_ERROR_FUNCTION_UNSUPPORTED;
-  if(!state||!info||info->countActionSets>kMaximumCallerArray||
-     (info->countActionSets&&!info->actionSets)) {
+  if(!state||!info||!info->countActionSets||info->countActionSets>kMaximumCallerArray||
+     !info->actionSets) {
     error.Before(); const auto result=original(handle,info); error.After(); return result;
   }
   std::lock_guard<std::recursive_mutex> lock(state->mutex);

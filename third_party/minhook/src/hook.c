@@ -63,6 +63,7 @@ typedef struct _HOOK_ENTRY
     UINT8  isEnabled   : 1;     // Enabled.
     UINT8  queueEnable : 1;     // Queued for enabling/disabling when != isEnabled.
     UINT8  removePending : 1;   // Disabled hook whose trampoline release needs a retry.
+    UINT8  relocationUncertain : 1; // Thread IP relocation failed; retain trampoline permanently.
 
     UINT   nIP : 4;             // Count of the instruction boundaries.
     UINT8  oldIPs[8];           // Instruction boundaries of the target function.
@@ -191,7 +192,7 @@ static DWORD_PTR FindNewIP(PHOOK_ENTRY pHook, DWORD_PTR ip)
 }
 
 //-------------------------------------------------------------------------
-static VOID ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
+static BOOL ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
 {
     // If the thread suspended in the overwritten area,
     // move IP to the proper address.
@@ -206,29 +207,41 @@ static VOID ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
 
     c.ContextFlags = CONTEXT_CONTROL;
     if (!GetThreadContext(hThread, &c))
-        return;
+        return FALSE;
 
     ip = enable ? FindNewIP(pHook, *pIP) : FindOldIP(pHook, *pIP);
     if (ip != 0)
     {
         *pIP = ip;
-        SetThreadContext(hThread, &c);
+        if (!SetThreadContext(hThread, &c))
+            return FALSE;
     }
+
+    return TRUE;
 }
 
-static VOID ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, BOOL enable)
+static BOOL ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, BOOL enable)
 {
     UINT i;
+    BOOL relocated = TRUE;
     for (i = 0; i < pThreads->size; ++i)
     {
         DWORD threadId = pThreads->pItems[i];
-        HANDLE hThread = threadId ? OpenThread(THREAD_ACCESS, FALSE, threadId) : NULL;
+        if (threadId == 0)
+            continue;
+        HANDLE hThread = OpenThread(THREAD_ACCESS, FALSE, threadId);
         if (hThread != NULL)
         {
-            ProcessThreadIP(hThread, pHook, enable);
+            if (!ProcessThreadIP(hThread, pHook, enable))
+                relocated = FALSE;
             CloseHandle(hThread);
         }
+        else
+        {
+            relocated = FALSE;
+        }
     }
+    return relocated;
 }
 
 //-------------------------------------------------------------------------
@@ -439,14 +452,17 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
     // Just-in-case measure.
     FlushInstructionCache(GetCurrentProcess(), pPatchTarget, patchSize);
 
+    BOOL relocated = TRUE;
     if (restored || !enable)
     {
-        ProcessThreadIPs(pThreads, pHook, enable);
+        relocated = ProcessThreadIPs(pThreads, pHook, enable);
+        if (!relocated)
+            pHook->relocationUncertain = TRUE;
         pHook->isEnabled   = enable;
         pHook->queueEnable = enable;
     }
 
-    return restored ? MH_OK : MH_ERROR_MEMORY_PROTECT;
+    return (restored && relocated) ? MH_OK : MH_ERROR_MEMORY_PROTECT;
 }
 
 static MH_STATUS ReleaseHookEntry(UINT pos)
@@ -454,6 +470,8 @@ static MH_STATUS ReleaseHookEntry(UINT pos)
     PHOOK_ENTRY pHook = &g_hooks.pItems[pos];
     pHook->removePending = TRUE;
     pHook->queueEnable = FALSE;
+    if (pHook->relocationUncertain)
+        return MH_ERROR_MEMORY_PROTECT;
     if (!FreeBuffer(pHook->pTrampoline))
         return MH_ERROR_MEMORY_PROTECT;
     DeleteHookEntry(pos);

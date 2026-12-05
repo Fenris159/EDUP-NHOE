@@ -158,6 +158,7 @@ class OnFootHaptics {
   };
   Actor* Find(std::uint64_t object) noexcept;
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
+  void ClearDockedLoops(std::uint64_t now) noexcept;
   bool PlayerDockedInShip() const noexcept;
   void PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
                 std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;

@@ -37,7 +37,8 @@ SRWLOCK mixer_lock = SRWLOCK_INIT;
 XINPUT_VIBRATION authored_request{};
 float authored_left = 0, authored_right = 0;
 HapticFrame onfoot_frame{};
-bool gamepad_focused = true, fallback_active = false;
+bool gamepad_focused = true;
+std::atomic<bool> fallback_active{false};
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 
 WORD Word(float value) noexcept { return static_cast<WORD>(HapticUnit(value) * 65535.0f); }
@@ -90,6 +91,21 @@ DWORD WINAPI UnownedOriginal(DWORD index, XINPUT_VIBRATION* vibration) noexcept 
 DWORD WINAPI AuthoredOriginal(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   return ForwardOriginal(index,vibration,true);
 }
+bool FallbackStopSettled(DWORD result) noexcept {
+  return result == ERROR_SUCCESS || result == ERROR_DEVICE_NOT_CONNECTED;
+}
+DWORD ClearFallbackSlot0Locked() noexcept {
+  if (!fallback_active.load(std::memory_order_acquire)) return ERROR_SUCCESS;
+  const auto fn = original.load(std::memory_order_acquire);
+  if (!fn) {
+    fallback_active.store(false, std::memory_order_release);
+    return ERROR_SUCCESS;
+  }
+  XINPUT_VIBRATION zero{};
+  const DWORD result = fn(0, &zero);
+  if (FallbackStopSettled(result)) fallback_active.store(false, std::memory_order_release);
+  return result;
+}
 DWORD ServiceShutdown() noexcept {
   auto outgoing = GetLastError();
   AcquireSRWLockExclusive(&original_slot_lock);
@@ -100,6 +116,11 @@ DWORD ServiceShutdown() noexcept {
     outgoing = GetLastError();
     if (result == ERROR_SUCCESS) wwise_original_active = false;
   }
+  const DWORD slot0_result = ClearFallbackSlot0Locked();
+  if (result == ERROR_SUCCESS && !FallbackStopSettled(slot0_result)) {
+    result = slot0_result;
+    outgoing = GetLastError();
+  }
   ReleaseSRWLockExclusive(&original_slot_lock);
   SetLastError(outgoing); return result;
 }
@@ -109,6 +130,9 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   if (selected_request_known) {
 #ifdef ED_CROSSOVER_COMPAT
     if(index==0&&MacOutputSubmit({selected_request.wLeftMotorSpeed/65535.0f,selected_request.wRightMotorSpeed/65535.0f,selected_left,selected_right})) {
+      AcquireSRWLockExclusive(&original_slot_lock);
+      ClearFallbackSlot0Locked();
+      ReleaseSRWLockExclusive(&original_slot_lock);
       SetLastError(incoming);return ERROR_SUCCESS;
     }
 #endif
@@ -117,16 +141,31 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
 #endif
     const auto outcome = GameInputOutputSubmit(index, selected_request, selected_left, selected_right);
     if (outcome != GameInputSubmission::NativeFallback) {
+      // Stop any previously active slot-0 XInput fallback regardless of which
+      // XInput slot the incoming GameInput/Elite device reports.
+      if (index == 0) {
+        AcquireSRWLockExclusive(&original_slot_lock);
+        ClearFallbackSlot0Locked();
+        ReleaseSRWLockExclusive(&original_slot_lock);
+      }
       // SetRumbleState is void: this is accepted submission/quieting, not a
       // fabricated claim that a native XInput call reached physical motors.
       SetLastError(incoming); return ERROR_SUCCESS;
     }
-    if (index == 0 && !gamepad_focused) { SetLastError(incoming); return ERROR_SUCCESS; }
+    if (index == 0 && !gamepad_focused) {
+      AcquireSRWLockExclusive(&original_slot_lock);
+      ClearFallbackSlot0Locked();
+      ReleaseSRWLockExclusive(&original_slot_lock);
+      SetLastError(incoming); return ERROR_SUCCESS;
+    }
   }
   SetLastError(incoming);
   const DWORD result = original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
-  if (selected_request_known && index == 0 && result == ERROR_SUCCESS)
-    fallback_active = selected_request.wLeftMotorSpeed || selected_request.wRightMotorSpeed;
+  if (selected_request_known && index == 0) {
+    const bool nonzero = selected_request.wLeftMotorSpeed || selected_request.wRightMotorSpeed;
+    if (result == ERROR_SUCCESS) fallback_active.store(nonzero, std::memory_order_release);
+    else if (!nonzero && result == ERROR_DEVICE_NOT_CONNECTED) fallback_active.store(false, std::memory_order_release);
+  }
   return result;
 }
 
@@ -276,18 +315,20 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   // Backend handoff and output submissions share the mixer's order. Native
   // Core Haptics must stop (or expire) before either fallback can resume.
   GameInputOutputPoll(enabled&&!mac_owned,focused);
-  if(mac_owned&&fallback_active) {
-    XINPUT_VIBRATION zero{};original.load(std::memory_order_acquire)(0,&zero);fallback_active=false;
+  if(mac_owned&&fallback_active.load(std::memory_order_acquire)) {
+    AcquireSRWLockExclusive(&original_slot_lock);
+    ClearFallbackSlot0Locked();
+    ReleaseSRWLockExclusive(&original_slot_lock);
   }
 #else
   (void)unique_gamepad;
 #endif
   ready.store(enabled, std::memory_order_release);
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
-  if ((!enabled || !focused) && fallback_active) {
+  if ((!enabled || !focused) && fallback_active.load(std::memory_order_acquire)) {
     XINPUT_VIBRATION zero{};
-    DispatchOwnedMotor(original.load(std::memory_order_acquire), true, true, Writer::OnFoot, 0, &zero, true, zero);
-    fallback_active = false;
+    const auto dispatched = DispatchOwnedMotor(original.load(std::memory_order_acquire), true, true, Writer::OnFoot, 0, &zero, true, zero);
+    if (FallbackStopSettled(dispatched.result)) fallback_active.store(false, std::memory_order_release);
   }
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import zipfile
 
@@ -36,8 +37,9 @@ def expected_members(platform):
     return common | vr | {"Copy-to-game/ed-vr-haptics/" + name for name in platform_files[platform]}
 
 
-def verify(directory):
+def verify(directory, expected_commit=None):
     assets = []
+    manifest_commits = set()
     for platform in RELEASE_PLATFORMS:
         path = directory / f"EDUP-NHOE-{VERSION}-{platform}.zip"
         checksum = path.with_suffix(".zip.sha256")
@@ -53,6 +55,12 @@ def verify(directory):
             manifest = json.loads(archive.read("manifest.json"))
             if manifest["version"] != VERSION or manifest["platform"] != platform:
                 raise ValueError(f"Release identity mismatch: {path.name}")
+            source_commit = manifest.get("source_commit")
+            if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+                raise ValueError(f"Missing or invalid source_commit: {path.name}")
+            if expected_commit is not None and source_commit != expected_commit:
+                raise ValueError(f"Source commit mismatch ({source_commit} != {expected_commit}): {path.name}")
+            manifest_commits.add(source_commit)
             members = manifest["supplied_files_sha256"]
             if set(names) != set(members) | {"manifest.json"}:
                 raise ValueError(f"Unlisted package files: {path.name}")
@@ -63,6 +71,8 @@ def verify(directory):
                 if info.get("CFBundleVersion") != MAC_COMPANION_VERSION:
                     raise ValueError(f"Expected native Mac companion {MAC_COMPANION_VERSION}")
         assets.extend((path, checksum))
+    if len(manifest_commits) != 1:
+        raise ValueError(f"Mixed source commits across platform archives: {sorted(manifest_commits)}")
     return assets
 
 
@@ -70,10 +80,11 @@ def command(*arguments):
     return subprocess.check_output(arguments, cwd=ROOT, text=True).strip()
 
 
-def publish(assets, notes):
+def publish(directory, notes):
     if command("git", "status", "--porcelain"):
         raise ValueError("Commit the reviewed source before publishing")
     commit = command("git", "rev-parse", "HEAD")
+    assets = verify(directory, expected_commit=commit)
     tag = "v" + VERSION
     if command("git", "rev-parse", tag + "^{commit}") != commit:
         raise ValueError("Release tag must identify the reviewed source commit")
@@ -100,10 +111,10 @@ def main():
     args = parser.parse_args()
     if args.publish and (not args.notes_file or not args.notes_file.is_file()):
         parser.error("--publish requires an existing --notes-file")
-    assets = verify(args.directory.resolve())
+    verify(args.directory.resolve())
     print("PASS all three packages, member hashes and six release assets", flush=True)
     if args.publish:
-        publish(assets, args.notes_file.resolve())
+        publish(args.directory.resolve(), args.notes_file.resolve())
 
 
 if __name__ == "__main__":

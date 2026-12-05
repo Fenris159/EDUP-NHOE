@@ -191,6 +191,7 @@ XrResult XRAPI_CALL Suggest(XrInstance,const XrInteractionProfileSuggestedBindin
 XrResult XRAPI_CALL Attach(XrSession handle,const XrSessionActionSetsAttachInfo* info) {
   ++attaches; auto& state=runtime_sessions.at(handle);
   if(state.attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
+  if(!info||!info->countActionSets||!info->actionSets) return XR_ERROR_VALIDATION_FAILURE;
   if(reject_attach&&std::find(info->actionSets,info->actionSets+info->countActionSets,own_set)!=info->actionSets+info->countActionSets)
     return XR_ERROR_RUNTIME_FAILURE;
   Check(info->next==reinterpret_cast<void*>(0x3333),"attachment extension chain preserved");
@@ -506,6 +507,10 @@ int main(int argc,char** argv) {
   AttachSets(request,instance,failed_session); reject_attach=false;
   Check(runtime_sessions.at(failed_session).sets==std::vector<XrActionSet>{app_set_a,app_set_b},"optional output attachment failure preserves original controls");
   auto late_session=Session(request,instance); Focus(request,instance,late_session,XR_SESSION_STATE_FOCUSED);
+  const auto attach_fn=Function<PFN_xrAttachSessionActionSets>(request,instance,"xrAttachSessionActionSets");
+  XrSessionActionSetsAttachInfo empty_attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO,reinterpret_cast<void*>(0x3333),0,nullptr};
+  Check(attach_fn(late_session,&empty_attach)==XR_ERROR_VALIDATION_FAILURE&&!runtime_sessions.at(late_session).attached,
+        "empty attach request passes through unchanged without consuming session attach slot");
   const auto attach_count=attaches; Frame(request,instance,late_session);
   Check(attaches==attach_count,"frame-only application retains future attachment opportunity");
   AttachSets(request,instance,late_session); SyncSets(request,instance,late_session);

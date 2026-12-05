@@ -69,6 +69,8 @@ def main():
             "srv_thruster_ignores_deadband": ("if (!std::isfinite(value) || value < 10.0f) return 0.0f;", "if (!std::isfinite(value) || value < 0.0f) return 0.0f;"),
             "rhino_rig_ignores_proximity": ("if (input.distance > 30.0f) return 0.0f;", "if (input.distance > 3000.0f) return 0.0f;"),
             "srv_cargo_scoop_ignores_docked": ("case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship)", "case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player)"),
+            "turbolift_stop_ignores_distance": ("if (!StopLoop(input.object, LoopKind::Turbolift, now, 280)) {\n      if (effective_dist < 0.0f || effective_dist > 8.0f) { ++stats_.rejected; return true; }", "if (!StopLoop(input.object, LoopKind::Turbolift, now, 280)) {\n      if (false) { ++stats_.rejected; return true; }"),
+            "docking_leaves_shield_beam_active": ("if (PlayerDockedInShip()) ClearDockedLoops(input.milliseconds);", "/* copied fault: keep loops active on docking */"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

@@ -1,5 +1,6 @@
 #include "edtrace/authored_trigger_trace.hpp"
 #include "edtrace/authored_triggers.hpp"
+#include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/source_identity.hpp"
 #include "MinHook.h"
 
@@ -86,6 +87,7 @@ SRWLOCK lifecycle = SRWLOCK_INIT;
 HANDLE stop_event = nullptr, worker = nullptr, file = INVALID_HANDLE_VALUE;
 Address image_base = 0;
 std::atomic<bool> controlled_fixture{false};
+std::atomic<bool> shared_state_hook{false};
 std::atomic<bool> shared_execute_hook{false};
 std::array<void*, 5> targets{};
 LARGE_INTEGER qpc_frequency{}, anchor_qpc_before{}, anchor_qpc_after{};
@@ -210,6 +212,21 @@ U32 WINAPI ObservePost(U32 event, U64 object, U32 flags, Callback callback, void
     record.event = event; record.game_object = object; record.playing = result; Enqueue(record, outgoing);
   }
   SetLastError(outgoing); return result;
+}
+void ObserveStateRequestShared(U32 group, U32 state, std::int32_t result,
+                               LONGLONG start_qpc, LONGLONG end_qpc,
+                               DWORD incoming, DWORD outgoing) noexcept {
+  CallGuard guard;
+  (void)end_qpc;
+  if (!CaptureOpen() || !IsGroup(group)) return;
+  Record record{};
+  Begin(record, Kind::StateRequest, incoming);
+  record.start = start_qpc;
+  state_count.fetch_add(1, std::memory_order_relaxed);
+  record.group = group;
+  record.state = state;
+  record.result = result;
+  Enqueue(record, outgoing);
 }
 std::int32_t WINAPI ObserveStateRequest(U32 group, U32 state) noexcept {
   const DWORD incoming = GetLastError(); CallGuard guard;
@@ -416,6 +433,10 @@ DWORD WINAPI Writer(void*) noexcept {
   return 0;
 }
 void DisableHooks() noexcept {
+  if (shared_state_hook.exchange(false, std::memory_order_acq_rel)) {
+    OnFootEventTraceSetStateObserver(nullptr);
+    hook_mask.fetch_and(~(DWORD{1} << 1), std::memory_order_release);
+  }
   if (shared_execute_hook.exchange(false, std::memory_order_acq_rel)) {
     AuthoredTriggersSetMotionExecuteObserver(nullptr);
     hook_mask.fetch_and(~(DWORD{1} << 4), std::memory_order_release);
@@ -436,10 +457,12 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
   if (started.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lifecycle); return ERROR_ALREADY_INITIALIZED; }
   if (!verified || !image || !log_directory || !*log_directory || image > std::numeric_limits<Address>::max() - image_size) error = ERROR_INVALID_PARAMETER;
   if (fixture && (!fixture->max_capture_ms || fixture->max_capture_ms > kMaxLiveObservationMs)) error = ERROR_INVALID_PARAMETER;
+  const bool share_state = !fixture && OnFootEventTraceOwnsSetState();
   const bool share_execute = !fixture && AuthoredTriggersOwnsMotionExecute();
-  const std::size_t hook_count = share_execute ? 4 : targets.size();
+  const std::array<bool, 5> own_hook{{true, !share_state, true, true, !share_execute}};
   std::array<unsigned char, 32> observed{};
-  for (std::size_t i = 0; error == ERROR_SUCCESS && i < hook_count; ++i) {
+  for (std::size_t i = 0; error == ERROR_SUCCESS && i < targets.size(); ++i) {
+    if (!own_hook[i]) { targets[i] = nullptr; continue; }
     if (fixture) {
       if (!ReadBytes(fixture->addresses[i], observed.data(), observed.size()) || observed != fixture->signatures[i]) error = ERROR_REVISION_MISMATCH;
       else targets[i] = reinterpret_cast<void*>(fixture->addresses[i]);
@@ -473,24 +496,32 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
     const MH_STATUS initialized = error ? MH_ERROR_NOT_INITIALIZED : MH_Initialize();
     if (!error && initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) error = ERROR_INVALID_FUNCTION;
     const std::array<void*, 5> detours{{reinterpret_cast<void*>(&ObservePost), reinterpret_cast<void*>(&ObserveStateRequest), reinterpret_cast<void*>(&ObserveApply), reinterpret_cast<void*>(&ObserveInit), reinterpret_cast<void*>(&ObserveExecute)}};
-    std::array<void*, 5> trampolines{}; std::size_t created = 0;
-    while (!error && created < hook_count) {
-      if (MH_CreateHook(targets[created], detours[created], &trampolines[created]) != MH_OK) error = ERROR_INVALID_FUNCTION;
-      else ++created;
+    std::array<void*, 5> trampolines{};
+    std::array<bool, 5> created_hook{};
+    for (std::size_t i = 0; !error && i < targets.size(); ++i) {
+      if (!own_hook[i]) continue;
+      if (MH_CreateHook(targets[i], detours[i], &trampolines[i]) != MH_OK) error = ERROR_INVALID_FUNCTION;
+      else created_hook[i] = true;
     }
     if (!error) {
       original_post.store(reinterpret_cast<PostFn>(trampolines[0]), std::memory_order_release);
-      original_state.store(reinterpret_cast<StateFn>(trampolines[1]), std::memory_order_release);
+      if (own_hook[1]) original_state.store(reinterpret_cast<StateFn>(trampolines[1]), std::memory_order_release);
       original_apply.store(reinterpret_cast<ApplyFn>(trampolines[2]), std::memory_order_release);
       original_init.store(reinterpret_cast<InitFn>(trampolines[3]), std::memory_order_release);
-      if (!share_execute) original_execute.store(reinterpret_cast<ExecuteFn>(trampolines[4]), std::memory_order_release);
+      if (own_hook[4]) original_execute.store(reinterpret_cast<ExecuteFn>(trampolines[4]), std::memory_order_release);
       worker = CreateThread(nullptr, 0, Writer, nullptr, 0, nullptr); if (!worker) error = GetLastError();
     }
     if (!error) {
       capture_open.store(true, std::memory_order_release);
-      for (std::size_t i = 0; i < hook_count; ++i) {
+      for (std::size_t i = 0; i < targets.size(); ++i) {
+        if (!own_hook[i]) continue;
         if (MH_EnableHook(targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
         hook_mask.fetch_or(DWORD{1} << i, std::memory_order_release);
+      }
+      if (!error && share_state) {
+        OnFootEventTraceSetStateObserver(&ObserveStateRequestShared);
+        shared_state_hook.store(true, std::memory_order_release);
+        hook_mask.fetch_or(DWORD{1} << 1, std::memory_order_release);
       }
       if (!error && share_execute) {
         AuthoredTriggersSetMotionExecuteObserver(&ObserveExecuteShared);
@@ -500,7 +531,7 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
     }
     if (error && !worker) {
       // No hook was enabled; these trampolines cannot be in use.
-      for (std::size_t i = 0; i < created; ++i) MH_RemoveHook(targets[i]);
+      for (std::size_t i = 0; i < targets.size(); ++i) if (created_hook[i]) MH_RemoveHook(targets[i]);
     }
   } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
   installation_error.store(error, std::memory_order_release);

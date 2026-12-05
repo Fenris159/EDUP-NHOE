@@ -94,6 +94,7 @@ std::atomic<SetMultiPosFn> original_set_multi_position{nullptr};
 std::atomic<SetStateFn> original_set_state{nullptr};
 std::atomic<OnFootInputConsumer> numeric_consumer{nullptr};
 std::atomic<ShipWeaponBegin> ship_weapon_begin{nullptr};
+std::atomic<OnFootSetStateObserver> state_observer{nullptr};
 SpatialCache spatial_cache{};
 Address image_base = 0;
 std::size_t image_size = 0;
@@ -354,9 +355,16 @@ std::int32_t WINAPI ObserveSetMultiPosition(U64 object, const AkTransform* trans
 std::int32_t WINAPI ObserveSetState(U32 group, U32 state) noexcept {
   const DWORD incoming = GetLastError();
   const auto delivery = ForwardedState(group) ? InputDelivery{numeric_consumer.load(std::memory_order_acquire)} : InputDelivery{};
+  const auto observer = state_observer.load(std::memory_order_acquire);
+  LARGE_INTEGER start_qpc{}, end_qpc{};
+  if (observer) QueryPerformanceCounter(&start_qpc);
   SetLastError(incoming);
   const auto result = original_set_state.load(std::memory_order_acquire)(group, state);
   const DWORD outgoing = GetLastError();
+  if (observer) {
+    QueryPerformanceCounter(&end_qpc);
+    observer(group, state, result, start_qpc.QuadPart, end_qpc.QuadPart, incoming, outgoing);
+  }
   state_calls.fetch_add(1, std::memory_order_relaxed);
   delivery.Publish(OnFootInputKind::State, 0, group, state, 0, result);
   SetLastError(outgoing);
@@ -655,6 +663,12 @@ DWORD StartOnFootEventSources(Address image, std::size_t size, bool verified,
   return StartTrace(image,size,verified,false,nullptr,nullptr,consumer,ship_begin);
 }
 void ClearOnFootEventConsumer() noexcept { numeric_consumer.store(nullptr,std::memory_order_release); }
+bool OnFootEventTraceOwnsSetState() noexcept {
+  return (hook_mask.load(std::memory_order_acquire) & (DWORD{1} << (kExtendedHookShift + 2))) != 0;
+}
+void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept {
+  state_observer.store(observer, std::memory_order_release);
+}
 bool ShipMotionStopReady() noexcept {
   return original_event_action.load(std::memory_order_acquire) != nullptr &&
          (hook_mask.load(std::memory_order_acquire) & kEventActionHook);

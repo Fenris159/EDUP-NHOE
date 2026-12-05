@@ -524,5 +524,40 @@ int main() {
     Check(g_reset.low == 1.0f && g_reset.high == 1.0f,
           "ResetShipSize clears native Motion195 scaling state");
   }
+
+  // --- Kilo review regressions: canceled linked shot & master_scale=0 mute ---
+  {
+    ShipWeaponHaptics guard;
+    guard.SetActive(true);
+    guard.Accept({OnFootInputKind::Register, 400, 1, 0, 0, 0, 1}, true, false);
+    guard.Accept({OnFootInputKind::Parameter, 400, 2, player_attachment, 0, 0, 1, 1}, true, false);
+
+    // 1) StopPlayedEvent before the 25 ms deferral window cancels pending linked Motion195
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, 1752407229u),
+          "StopPlayedEvent is observed for linked Motion195 weapon cues");
+    const auto before_cancel = posts;
+    guard.Accept({OnFootInputKind::Post, 400, 100, 1752407229u, 0, 77}, true, false);
+    guard.Accept({OnFootInputKind::StopPlayedEvent, 400, 110, 1752407229u, 0, 77, 1}, true, false);
+    const auto after_cancel = guard.DispatchMotion(130, &Post, nullptr);
+    Check(posts == before_cancel && after_cancel.posted == 0,
+          "stopping a linked audio-only shot before dispatch cancels its pending Motion195");
+
+    // Wrong playing ID does NOT cancel a different active shot
+    guard.Accept({OnFootInputKind::Post, 400, 300, 1752407229u, 0, 78}, true, false);
+    guard.Accept({OnFootInputKind::StopPlayedEvent, 400, 305, 1752407229u, 0, 999, 1}, true, false);
+    const auto kept = guard.DispatchMotion(330, &Post, nullptr);
+    Check(posts == before_cancel + 1 && kept.posted == 1,
+          "StopPlayedEvent with mismatched playing ID leaves active linked shot intact");
+
+    // 2) Setting ShipCombat master_scale = 0 mutes linked Motion195 restoration in DispatchMotion
+    edtrace::ShipWeaponCategoryScales muted{};
+    muted.master_scale = 0.0f;
+    guard.SetScales(muted);
+    const auto before_mute = posts;
+    guard.Accept({OnFootInputKind::Post, 400, 600, 1752407229u, 0, 79}, true, false);
+    const auto muted_dispatch = guard.DispatchMotion(630, &Post, nullptr);
+    Check(posts == before_mute && muted_dispatch.posted == 0,
+          "ShipCombat master_scale=0 suppresses linked Motion195 dispatch");
+  }
   return 0;
 }

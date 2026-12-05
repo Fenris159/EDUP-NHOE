@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
+import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,13 @@ OPENXR = ROOT / "third_party/openxr/24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8"
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def source_commit():
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"Unexpected source commit: {commit}")
+    return commit
 
 
 def universal_macho(data):
@@ -120,6 +128,7 @@ def collect(platform, windows, linux, gamepad, native_mac):
             if data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != 0x8664:
                 raise ValueError(f"Expected x64 Windows proxy: {name}")
     manifest = {"schema": 2, "profile": "edup-nhoe", "version": VERSION, "platform": platform,
+                "source_commit": source_commit(),
                 "game_sha256": GAME_SHA256, "physical_vr_output_verified": False,
                 "gait_boundary_live_verified": False, "automatic_system_configuration": False,
                 "mac_physical_output_verified": False, "mac_native_companion_included": mac, "vr_included": not mac,

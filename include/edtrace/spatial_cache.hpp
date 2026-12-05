@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace edtrace {
 
@@ -27,6 +29,9 @@ struct SpatialSample {
 // SetPosition / SetMultiplePositions updates. Keeps transform updates completely
 // out of the bounded discrete event queue so high emitter rates never cause
 // queue drops or runtime faults.
+// Payload words use std::atomic<std::uint64_t> relaxed accesses inside a
+// seqlock with acquire/release fences so concurrent reads and writes are free
+// of C++ data races.
 class SpatialCache {
  public:
   // Verified at 0x14080a480: Elite registers IDs 1..8 and calls
@@ -48,7 +53,7 @@ class SpatialCache {
     if (!FiniteVec3(transform.position)) return;
     if (object == kPlayerListenerId) {
       ListenerState next{};
-      next.valid = true;
+      next.valid = 1;
       next.pos[0] = transform.position[0];
       next.pos[1] = transform.position[1];
       next.pos[2] = transform.position[2];
@@ -94,7 +99,7 @@ class SpatialCache {
     if (!transforms || !count || !object || object == ~std::uint64_t{0}) return;
     const std::size_t limit = count < kMaxMultiScan ? static_cast<std::size_t>(count) : kMaxMultiScan;
     ListenerState listener{};
-    const bool has_listener = ReadSlot(listener_seq_, listener_data_, listener) && listener.valid;
+    const bool has_listener = ReadSlot(listener_seq_, listener_data_, listener) && listener.valid != 0;
     bool found = false;
     float best_d2 = 0.0f;
     AkTransform best{};
@@ -158,18 +163,27 @@ class SpatialCache {
 
  private:
   struct ListenerState {
-    float pos[3]{};
-    float right[3]{1.0f, 0.0f, 0.0f};
-    bool valid = false;
+    float pos[3];
+    float right[3];
+    std::uint32_t valid;
+    std::uint32_t pad;
   };
   struct EmitterState {
-    std::uint64_t object = 0;
-    float pos[3]{};
-    std::uint32_t valid = 0;
+    std::uint64_t object;
+    float pos[3];
+    std::uint32_t valid;
+  };
+  static_assert(std::is_trivial_v<ListenerState> && sizeof(ListenerState) == 32);
+  static_assert(std::is_trivial_v<EmitterState> && sizeof(EmitterState) == 24);
+  static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+  template <std::size_t Words>
+  struct AtomicWords {
+    std::array<std::atomic<std::uint64_t>, Words> words{};
   };
   struct EmitterSlot {
     std::atomic<std::uint64_t> seq{0};
-    EmitterState data{};
+    AtomicWords<sizeof(EmitterState) / sizeof(std::uint64_t)> data{};
   };
 
   static bool FiniteVec3(const float v[3]) noexcept {
@@ -178,8 +192,11 @@ class SpatialCache {
   static std::size_t Bucket(std::uint64_t object) noexcept {
     return static_cast<std::size_t>((object * 11400714819323198485ULL) >> 52) & (kBuckets - 1);
   }
-  template <typename T>
-  static void WriteSlot(std::atomic<std::uint64_t>& seq, T& storage, const T& value) noexcept {
+  template <typename T, std::size_t Words>
+  static void WriteSlot(std::atomic<std::uint64_t>& seq, AtomicWords<Words>& storage, const T& value) noexcept {
+    static_assert(sizeof(T) == Words * sizeof(std::uint64_t));
+    std::array<std::uint64_t, Words> raw{};
+    std::memcpy(raw.data(), &value, sizeof(T));
     std::uint64_t current = seq.load(std::memory_order_relaxed);
     for (unsigned attempt = 0; attempt < 32; ++attempt) {
       if (current & 1u) {
@@ -187,26 +204,32 @@ class SpatialCache {
         continue;
       }
       if (seq.compare_exchange_weak(current, current + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
-        storage = value;
+        for (std::size_t i = 0; i < Words; ++i) storage.words[i].store(raw[i], std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         seq.store(current + 2, std::memory_order_release);
         return;
       }
     }
   }
-  template <typename T>
-  static bool ReadSlot(const std::atomic<std::uint64_t>& seq, const T& storage, T& out) noexcept {
+  template <typename T, std::size_t Words>
+  static bool ReadSlot(const std::atomic<std::uint64_t>& seq, const AtomicWords<Words>& storage, T& out) noexcept {
+    static_assert(sizeof(T) == Words * sizeof(std::uint64_t));
+    std::array<std::uint64_t, Words> raw{};
     for (unsigned attempt = 0; attempt < 8; ++attempt) {
       const std::uint64_t before = seq.load(std::memory_order_acquire);
       if (before & 1u) continue;
-      out = storage;
+      for (std::size_t i = 0; i < Words; ++i) raw[i] = storage.words[i].load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
-      if (seq.load(std::memory_order_relaxed) == before) return true;
+      if (seq.load(std::memory_order_relaxed) == before) {
+        std::memcpy(&out, raw.data(), sizeof(T));
+        return true;
+      }
     }
     return false;
   }
 
   std::atomic<std::uint64_t> listener_seq_{0};
-  ListenerState listener_data_{};
+  AtomicWords<sizeof(ListenerState) / sizeof(std::uint64_t)> listener_data_{};
   std::array<EmitterSlot, kBuckets> emitters_{};
 };
 

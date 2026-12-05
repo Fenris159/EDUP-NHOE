@@ -41,6 +41,11 @@ DWORD StartOnFootEventSources(std::uintptr_t image, std::size_t image_size, bool
 // Clear before final Stop to disable all hooks. While a consumer remains,
 // StopOnFootEventTrace closes only the recorder and retains forwarding hooks.
 void ClearOnFootEventConsumer() noexcept;
+using OnFootSetStateObserver = void (*)(std::uint32_t group, std::uint32_t state, std::int32_t result,
+                                        LONGLONG start_qpc, LONGLONG end_qpc,
+                                        DWORD incoming_error, DWORD outgoing_error) noexcept;
+bool OnFootEventTraceOwnsSetState() noexcept;
+void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept;
 bool ShipMotionStopReady() noexcept;
 bool StopShipMotion(std::uint32_t event, std::uint64_t object, std::uint32_t playing) noexcept;
 // Re-arm recording on existing validated hooks after a clean recorder stop.

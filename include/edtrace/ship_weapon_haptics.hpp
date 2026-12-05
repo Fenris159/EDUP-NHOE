@@ -73,6 +73,7 @@ class ShipWeaponHaptics {
       std::uint32_t event = 0;
       std::uint64_t cue = 0;
       bool pending = false, native = false, paired = false;
+      std::uint32_t source_event = 0, source_playing = 0;
     };
     std::array<Motion, 8> motions{};
   };

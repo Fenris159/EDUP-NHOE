@@ -179,6 +179,25 @@ void WINAPI ObserveConsume(void* self, void* buffer, std::uint64_t gain) noexcep
   original_consume.load(std::memory_order_acquire)(self, buffer, gain);
 }
 
+bool WritableRange(std::uintptr_t address, std::size_t bytes) noexcept {
+  if (address < 65536 || !bytes || address > std::numeric_limits<std::uintptr_t>::max() - bytes) return false;
+  std::uintptr_t cursor = address;
+  const std::uintptr_t end = address + bytes;
+  while (cursor < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<const void*>(cursor), &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    const DWORD protect = mbi.Protect & 0xffu;
+    const bool writable = protect == PAGE_READWRITE || protect == PAGE_EXECUTE_READWRITE ||
+                          protect == PAGE_WRITECOPY || protect == PAGE_EXECUTE_WRITECOPY;
+    if (!writable || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+    const auto region_end = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= cursor) return false;
+    cursor = region_end;
+  }
+  return true;
+}
+
 void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
   const DWORD incoming = GetLastError();
   SetLastError(incoming);
@@ -203,12 +222,11 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
           const std::uint32_t channels = header.config & 0xffu;
           const std::size_t total_bytes =
               static_cast<std::size_t>(channels) * header.max_frames * sizeof(float);
-          float probe = 0.0f;
           if (channels >= 1 && channels <= 4 && header.max_frames >= 1 && header.max_frames <= 4096 &&
               header.valid_frames >= 1 && header.valid_frames <= header.max_frames &&
               header.data >= 65536 && header.data % alignof(float) == 0 &&
               header.data <= std::numeric_limits<std::uintptr_t>::max() - total_bytes &&
-              Read(header.data, &probe, sizeof(probe))) {
+              WritableRange(header.data, total_bytes)) {
             ScaleNativeMotionBuffer(reinterpret_cast<float*>(header.data), channels,
                                     header.max_frames, header.valid_frames,
                                     identity.sound_id, identity.game_object_id);
