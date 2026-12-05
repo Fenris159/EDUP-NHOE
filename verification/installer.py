@@ -277,6 +277,9 @@ def suite(installer, root, platform, bundled):
     invalid = root / "invalid.zip"
     release(older, platform, "0.13.0-preview.1")
     release(newer, platform, "0.13.0-preview.2")
+    for command in ("install", "repair"):
+        installer.call(command, "--game", legacy, "--from-zip", older, status=1, contains="Legacy 3.8")
+    assert not (legacy / "dinput8.dll").exists()
     release(invalid, platform, "0.13.0-preview.2", traversal=True)
     installer.call("install", "--game", game, "--from-zip", invalid, status=1, contains="Unexpected")
     assert not (game / "dinput8.dll").exists()

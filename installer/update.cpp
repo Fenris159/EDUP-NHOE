@@ -64,11 +64,37 @@ Http require(HINTERNET handle) {
     return Http(handle);
 }
 
+std::wstring http_wide(std::string_view value) {
+    const auto length = static_cast<int>(value.size());
+    const auto size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length, nullptr, 0);
+    if (size <= 0) {
+        throw std::runtime_error("GitHub returned an invalid HTTPS address.");
+    }
+    std::wstring result(static_cast<std::size_t>(size), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length, result.data(), size) != size) {
+        throw std::runtime_error("Cannot read the GitHub HTTPS address.");
+    }
+    return result;
+}
+
+std::string http_utf8(std::wstring_view value) {
+    const auto length = static_cast<int>(value.size());
+    const auto size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), length, nullptr, 0, nullptr, nullptr);
+    if (size <= 0) {
+        throw std::runtime_error("GitHub returned an invalid download redirect.");
+    }
+    std::string result(static_cast<std::size_t>(size), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), length, result.data(), size, nullptr, nullptr) != size) {
+        throw std::runtime_error("Cannot read the GitHub download redirect.");
+    }
+    return result;
+}
+
 Response request(std::string_view, const Url& url, std::size_t limit) {
     const auto session = require(WinHttpOpen(L"EDUP-NHOE-Installer", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    const auto host = fs::u8path(url.host).wstring();
-    const auto target = fs::u8path(url.target).wstring();
+    const auto host = http_wide(url.host);
+    const auto target = http_wide(url.target);
     if (!WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 15000)) {
         throw std::runtime_error("Cannot configure the GitHub request timeouts.");
     }
@@ -103,7 +129,7 @@ Response request(std::string_view, const Url& url, std::size_t limit) {
             throw std::runtime_error("Cannot read the GitHub download redirect.");
         }
         location.resize(wcsnlen(location.c_str(), location.size()));
-        result.location = fs::path(location).u8string();
+        result.location = http_utf8(location);
         return result;
     }
 

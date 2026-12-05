@@ -457,6 +457,9 @@ bool openxr_registered(const fs::path& game) {
 
 void set_openxr(const fs::path& game, bool enabled) {
     require_game_stopped();
+    if (enabled) {
+        validate_game(game);
+    }
     const Lock lock(contained(game, ".edup-nhoe.lock"));
     auto receipt = load_receipt(game);
     if (receipt.empty()) {

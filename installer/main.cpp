@@ -157,7 +157,8 @@ int cli(const Arguments& args) {
     }
 
     const bool allow_managed = command == "status" || command == "verify" ||
-                               command == "uninstall" || command == "recover";
+                               command == "uninstall" || command == "recover" ||
+                               (command == "openxr" && args.flag("--disable"));
     const auto game = game_folder(args.option("--game"), allow_managed);
     if (command == "inspect") {
         emit({{"game", utf8(game)}, {"build", validate_game(game)}});
@@ -177,6 +178,16 @@ int cli(const Arguments& args) {
             }
         }
         const auto package = load_payload(source.path, source.archive_hash);
+        if (args.flag("--latest") && source.path.empty()) {
+            const auto installed = load_receipt(game);
+            if (!installed.empty()) {
+                const auto version = installed.at("version").get<std::string>();
+                if (!(parse_version(version) < parse_version(package.version))) {
+                    emit({{"update", nullptr}, {"installed", version}});
+                    return 0;
+                }
+            }
+        }
         if (args.flag("--stable-only") && parse_version(package.version).preview) {
             throw std::runtime_error("No eligible stable package is available.");
         }
