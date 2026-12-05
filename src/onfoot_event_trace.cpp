@@ -3,6 +3,7 @@
 #include "edtrace/spatial_cache.hpp"
 #include "MinHook.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -460,12 +461,15 @@ DWORD WINAPI Writer(void*) noexcept {
     if (controlled_fixture.load() || active_game_sha256.empty()) header << "null}";
     else header << "\"" << active_game_sha256 << "\"}";
     bool writable = WriteLine(header.str());
+    LONGLONG last_stored_start_qpc = 0;
     for (;;) {
       if (observation_window.Expired()) CloseAdmission();
       Record record{};
       while (Dequeue(record)) {
-        if (writable && WriteLine(Json(record))) written.fetch_add(1, std::memory_order_relaxed);
-        else { writable = false; storage_drops.fetch_add(1, std::memory_order_relaxed); }
+        if (writable && WriteLine(Json(record))) {
+          written.fetch_add(1, std::memory_order_relaxed);
+          last_stored_start_qpc = std::max(last_stored_start_qpc, record.start);
+        } else { writable = false; storage_drops.fetch_add(1, std::memory_order_relaxed); }
       }
       const bool stop = WaitForSingleObject(stop_event, 20) == WAIT_OBJECT_0 ||
                         observation_window.TimeLimitReached() || limit_reached.load() || logging_error.load();
@@ -474,9 +478,13 @@ DWORD WINAPI Writer(void*) noexcept {
     }
     if (!numeric_consumer.load(std::memory_order_acquire)) DisableHook();
     const auto stats = GetOnFootEventTraceStats();
+    const auto closed_at = capture_end_qpc.load(std::memory_order_acquire);
+    // The writer may notice expiry late. A stored call start proves admission
+    // was still open at that point, even when the cutoff itself is uncertain.
+    const auto covered_until = stats.time_limit_reached ? std::min(closed_at, last_stored_start_qpc) : closed_at;
     std::ostringstream footer; footer.imbue(std::locale::classic());
     footer << "{\"type\":\"onfoot_event_summary\",\"capture_closed\":true,\"hooked\":" << (stats.hooked ? "true" : "false")
-           << ",\"capture_end_qpc\":" << capture_end_qpc.load(std::memory_order_acquire)
+           << ",\"capture_end_qpc\":" << covered_until
            << ",\"installation_error\":" << stats.installation_error << ",\"logging_error\":" << stats.logging_error
            << ",\"time_limit_reached\":" << (stats.time_limit_reached ? "true" : "false")
            << ",\"limit_reached\":" << (stats.limit_reached ? "true" : "false") << ",\"post_calls\":" << stats.post_calls
@@ -803,6 +811,7 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
 }
 bool StopOnFootEventTrace() noexcept {
   AcquireSRWLockExclusive(&lifecycle);
+  if (!(gate.load(std::memory_order_acquire) & kClosed)) observation_window.Expired();
   CloseAdmission();
   const bool retained = numeric_consumer.load(std::memory_order_acquire) != nullptr;
   if (!retained) DisableHook();

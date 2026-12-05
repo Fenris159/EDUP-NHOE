@@ -3,6 +3,7 @@
 #include "edtrace/onfoot_runtime.hpp"
 #include "edtrace/spatial_cache.hpp"
 #include "result_file.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -318,8 +319,13 @@ int wmain(int argc,wchar_t** argv) {
     Check(text.find("\"max_capture_ms\":600000") != std::string::npos && text.find("\"native_motion_route_schema\":1") != std::string::npos,"recording metadata missing");
     const std::string end_key = "\"capture_end_qpc\":";
     const auto deadline_field = text.find(end_key);
-    Check(deadline_field != std::string::npos && std::stoll(text.substr(deadline_field + end_key.size())) > 0,
-          "an automatic deadline records when the capture closed");
+    const std::string start_key = "\"start_qpc\":";
+    LONGLONG last_recorded_start = 0;
+    for (auto field = text.find(start_key); field != std::string::npos; field = text.find(start_key, field + start_key.size()))
+      last_recorded_start = std::max(last_recorded_start, std::stoll(text.substr(field + start_key.size())));
+    Check(deadline_field != std::string::npos && last_recorded_start > 0 &&
+          std::stoll(text.substr(deadline_field + end_key.size())) == last_recorded_start,
+          "a late timeout cannot claim coverage past the last recorded call start");
     for (const char* name : {"shield_strength_self","hull_strength_self","collision_velocity","friction_velocity"})
       Check(text.find(std::string("\"parameter_name\":\"")+name+"\"") != std::string::npos,"named strength parameter missing");
     Check(text.find("\"game_object_id\":18446744073709551615,\"result\":1,\"parameter_id\":1326349511") != std::string::npos,"global strength request discarded");
