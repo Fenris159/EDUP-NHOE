@@ -216,7 +216,7 @@ def test_profile_reset(installer, steam, config, game, release):
     owner = config.parent / ".edup-nhoe-359320-owner"
     command = ("--game", game, "--steam-root", steam, "--account", "123")
 
-    for delete_profile in (True, False):
+    for reset_type in ("removed_file", "removed_app", "empty_options"):
         config.write_bytes(original)
         game_exe.write_bytes(fake_pe())
         installer.call("install", "--game", game, "--from-zip", release)
@@ -235,18 +235,20 @@ def test_profile_reset(installer, steam, config, game, release):
         }
         receipt_file.write_text(json.dumps(receipt))
         reset = b'"UserLocalConfigStore" {"Software" {"Valve" {"Steam" {"apps" {"100" {"LaunchOptions" "other"}}}}}}'
-        if delete_profile:
+        if reset_type == "removed_file":
             config.unlink()
             game_exe.unlink()
         else:
+            if reset_type == "empty_options":
+                reset = reset.replace(b'"100"', b'"359320"').replace(b'"other"', b'""')
             config.write_bytes(reset)
         installer.call("recover", "--game", game)
         assert not installer.json("status", "--game", game)["recovery_pending"]
-        installer.call("uninstall", "--game", game, "--remove-vr-wrapper")
         assert not owner.exists()
+        installer.call("uninstall", "--game", game, "--remove-vr-wrapper")
         assert not (game / "dinput8.dll").exists()
         assert not (game / "ed-vr-haptics/launch-with-vr.sh").exists()
-        if delete_profile:
+        if reset_type == "removed_file":
             assert not config.exists()
         else:
             assert config.read_bytes() == reset

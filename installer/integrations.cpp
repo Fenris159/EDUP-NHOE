@@ -259,7 +259,7 @@ void reconcile_steam(const fs::path& game, Json& receipt, bool account_locked = 
     const auto bytes = read(file);
     const auto actual = digest(bytes);
     const auto options = steam_option_value(bytes);
-    if (!options) {
+    if (!options || options->find_first_not_of(" \t\r\n") == options->npos) {
         profile_reset();
         return;
     }
