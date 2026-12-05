@@ -96,6 +96,8 @@ class HelperRelaunch {
     ++attempts_;
     return true;
   }
+  // Retry a failed spawn after the cooldown. A spawned helper has to check in.
+  void LaunchFailed() noexcept { armed_ = true; }
 
  private:
   std::uint64_t last_poll_ = 0, last_attempt_ = 0;

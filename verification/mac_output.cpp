@@ -11,9 +11,10 @@ static std::uint64_t instant=100;
 static std::uint64_t Clock() noexcept { return instant; }
 static mb::Token replacement_token{};
 static unsigned launches=0,replacement_port=0;
+static DWORD launch_result=ERROR_SUCCESS;
 static DWORD CaptureRelaunch(const unsigned char* token,unsigned port) noexcept {
   std::copy_n(token,replacement_token.size(),replacement_token.begin());
-  replacement_port=port;++launches;return ERROR_SUCCESS;
+  replacement_port=port;++launches;return launch_result;
 }
 static void Check(bool value,const char* name) { if(!value) { std::fprintf(stderr,"FAIL %s\n",name);std::exit(1); } }
 int wmain(int argc,wchar_t** argv) {
@@ -85,10 +86,18 @@ int wmain(int argc,wchar_t** argv) {
   instant=4200;exchange();instant=4250;
   Check(edtrace::MacOutputSelect(true),"replacement can regain native output");
   const auto active_generation=edtrace::MacOutputGetStats().generation;
-  instant=13750;edtrace::MacOutputPoll();
-  Check(launches==2,"a stalled worker can replace a formerly active helper");
+  instant=13750;launch_result=ERROR_NOT_ENOUGH_MEMORY;edtrace::MacOutputPoll();
+  Check(launches==2&&edtrace::MacOutputGetStats().launch_error==ERROR_NOT_ENOUGH_MEMORY,
+        "a stalled worker can attempt to replace a formerly active helper");
   Check(!edtrace::MacOutputSelect(true)&&edtrace::MacOutputGetStats().generation>active_generation,
         "the mixer selector expires a stale active lease even when the game still wants output");
+  instant=23749;edtrace::MacOutputPoll();
+  Check(launches==2&&!edtrace::MacOutputSelect(true)&&!edtrace::MacOutputBlocksFallback(),
+        "fallback remains available during the failed launch cooldown");
+  const auto failed_token=replacement_token;
+  instant=23750;launch_result=ERROR_SUCCESS;edtrace::MacOutputPoll();
+  Check(launches==3&&replacement_token!=failed_token&&edtrace::MacOutputGetStats().launched,
+        "a transient relaunch failure can recover using a fresh token after the cooldown");
   closesocket(client);edtrace::MacOutputStop();
   Check(VerificationResult("PASS"),"fixture result saved");
   std::puts("PASS native Mac loopback relay, separate channels, source expiry, focus stop and lost-helper fallback");return 0;

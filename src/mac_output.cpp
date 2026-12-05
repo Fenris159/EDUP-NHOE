@@ -80,6 +80,7 @@ void LaunchHelper(const macbridge::Token& key,unsigned port,std::uint64_t attemp
     try { error=Launch(launch_directory,launch_status_directory,key,port,attempt); } catch(...) {}
   AcquireSRWLockExclusive(&lock);
   stats.launch_error=error;stats.launched=error==ERROR_SUCCESS;
+  if(attempt&&error!=ERROR_SUCCESS) relaunch.LaunchFailed();
   ReleaseSRWLockExclusive(&lock);
 }
 DWORD StartChannel() noexcept {
@@ -160,13 +161,16 @@ void MacOutputPoll() noexcept {
   AcquireSRWLockExclusive(&lock);
   PollLocked();
   const auto now=clock_now();
-  if(!closing&&stats.launched&&channel!=INVALID_SOCKET&&relaunch.Take(now)) {
+  if(!closing&&(stats.launched||stats.relaunches!=0)&&channel!=INVALID_SOCKET&&relaunch.Take(now)) {
     if(GenerateToken(key)) {
       // Select expires the old lease under the output mixer's handoff lock.
       latest={};latest_known=false;
       token=key;peer_known=false;last_sequence=0;
       port=stats.port;attempt=++stats.relaunches;
-    } else stats.launch_error=ERROR_GEN_FAILURE;
+    } else {
+      stats.launch_error=ERROR_GEN_FAILURE;
+      relaunch.LaunchFailed();
+    }
   }
   ReleaseSRWLockExclusive(&lock);
   if(port) LaunchHelper(key,port,attempt);
