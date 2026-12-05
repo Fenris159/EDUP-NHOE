@@ -2,20 +2,17 @@
 
 **Native Haptics Odyssey Expanded** restores the vibration Elite Dangerous already authored and adds new feedback for Odyssey actions and other mapped gameplay cues. The runtime handles haptic output through gamepads and compatible VR frontends. Elite retains control of input, bindings and event timing.
 
-The current public test preview is **0.12.1-preview.8**. The changelog tracks development previews separately. [Public preview](https://github.com/Fenris159/EDUP-NHOE/releases/tag/v0.12.1-preview.8) · [Changelog](CHANGELOG.md)
-
 ## Download and install
 
-- [Windows x64 preview](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.12.1-preview.8/EDUP-NHOE-0.12.1-preview.8-windows-x64.zip)
-- [Linux / Proton x64 preview](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.12.1-preview.8/EDUP-NHOE-0.12.1-preview.8-linux-proton-x64.zip)
-- [Mac / CrossOver gamepad preview](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.12.1-preview.8/EDUP-NHOE-0.12.1-preview.8-macos-crossover-x64.zip)
-- [All releases and checksums](https://github.com/Fenris159/EDUP-NHOE/releases)
+Download the **Windows .exe** or **Linux .AppImage or .deb** from the release page. Arch users can build the included edup-nhoe-bin recipe. The same release provides manual ZIPs for Windows, Linux/Proton and Mac/CrossOver. [Releases and checksums](https://github.com/Fenris159/EDUP-NHOE/releases) · [Changelog](CHANGELOG.md)
 
-Close the game and launcher, back up matching mod files, and copy the **contents** of `Copy-to-game` beside `EliteDangerous64.exe`. Keep the support folder intact and retain your existing settings. Follow the ZIP's `INSTALL.txt` for your platform and check its instructions for existing DirectInput proxies.
+1. Close Elite Dangerous and its launcher, then open the installer. Choose a detected Live installation or **Browse** to the folder where you installed the game.
+2. Select **Install mod** for the bundled package. Use **Check GitHub for updates** to select a newer package, or **Select ZIP** to use a local release.
+3. On Linux, choose gamepad or SteamVR launch setup. For Steam, copy the options into the game’s properties or exit Steam and preview the installer’s changes. Keep any launch options you already use.
 
-[Windows instructions](docs/INSTALL-WINDOWS.txt) · [Linux / Proton instructions](docs/INSTALL-LINUX.txt) · [Mac / CrossOver instructions](docs/INSTALL-MAC.txt) · [Optional OpenXR registration](docs/OPENXR.txt)
+The installer preserves your existing `nhoe.ini` by default. It can verify, repair or uninstall a managed installation. OpenXR users can register the haptics layer per user. [Installer guide](docs/INSTALLER-STRATEGY.md)
 
-Linux/Proton uses the documented launch wrapper and DLL override. In CrossOver, set `dinput8` to **Native then Builtin**. Open the bundled Mac app once for its silent capability check, then launch Elite normally. The companion requires macOS 11.3 or later and is ad hoc signed. Follow the Mac guide if macOS asks for approval. OpenXR users register the layer once before use.
+For manual installation, follow the ZIP’s `INSTALL.txt` and copy the contents of `Copy-to-game` beside `EliteDangerous64.exe`. In CrossOver, set `dinput8` to **Native then Builtin** and open the bundled Mac app once for its capability check. The Mac companion requires macOS 11.3 or later and is ad hoc signed. [Windows instructions](docs/INSTALL-WINDOWS.txt) · [Linux / Proton instructions](docs/INSTALL-LINUX.txt) · [Mac / CrossOver instructions](docs/INSTALL-MAC.txt) · [Optional OpenXR registration](docs/OPENXR.txt)
 
 ## Developer roadmap
 

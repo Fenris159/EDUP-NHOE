@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0-preview.1
+
+- Add a desktop installer for Windows and Linux with offline packages, GitHub release downloads and an editable game folder picker.
+- Preserve existing mod settings and support install, update, verification, repair and uninstall.
+- Preview optional Proton Launch Options changes before applying them to the selected Steam account. Remove the installer's additions from the current configuration on uninstall.
+- Offer per-user OpenXR registration and retain the manual ZIPs for Windows, Linux and Mac.
+
 ## 0.12.1-preview.8
 
 - Reconnect captured small fixed railgun and medium fixed cannon firing variants to their existing authored Motion cues on verified player-attached hardpoints.

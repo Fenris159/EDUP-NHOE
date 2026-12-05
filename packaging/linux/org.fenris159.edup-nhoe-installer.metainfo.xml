@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.fenris159.edup-nhoe-installer</id>
+  <name>EDUP-NHOE Installer</name>
+  <summary>Install haptics for Elite Dangerous</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>Find a Live installation of Elite Dangerous and manage EDUP-NHOE haptics from an offline package or a GitHub release.</p>
+  </description>
+  <launchable type="desktop-id">org.fenris159.edup-nhoe-installer.desktop</launchable>
+  <url type="homepage">https://github.com/Fenris159/EDUP-NHOE</url>
+</component>

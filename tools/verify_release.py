@@ -7,9 +7,11 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import tarfile
 import zipfile
 
 from package_preview import MAC_COMPANION_VERSION, ROOT, VERSION
+from package_installer import asset_names, checksum
 
 REPOSITORY = "Fenris159/EDUP-NHOE"
 RELEASE_PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
@@ -78,6 +80,45 @@ def verify(directory, expected_commit=None, require_clean_source=False):
     return assets
 
 
+def verify_installers(directory):
+    paths = [directory / name for name in asset_names()]
+    windows, appimage, deb, linux, aur = paths
+    assets = []
+    for path in paths:
+        sidecar = path.with_name(path.name + ".sha256")
+        if sidecar.read_text() != f"{checksum(path)}  {path.name}\n":
+            raise ValueError(f"Invalid installer checksum: {path.name}")
+        assets.extend((path, sidecar))
+    for path, signature in [(windows, b"MZ"), (appimage, b"\x7fELF"), (deb, b"!<arch>\n")]:
+        with path.open("rb") as stream:
+            if stream.read(len(signature)) != signature:
+                raise ValueError(f"Wrong installer format: {path.name}")
+    with tarfile.open(linux, "r:gz") as archive:
+        names = [member.name for member in archive.getmembers()]
+        if (len(set(names)) != len(names) or
+                any(not member.isfile() or ".." in Path(member.name).parts or not member.name.startswith("usr/")
+                    for member in archive.getmembers())):
+            raise ValueError("Unexpected member in installer tarball")
+        with archive.extractfile("usr/share/edup-nhoe/payload.zip") as bundled:
+            manual = directory / f"EDUP-NHOE-{VERSION}-linux-proton-x64.zip"
+            if hashlib.sha256(bundled.read()).hexdigest() != checksum(manual):
+                raise ValueError("Installer tarball contains a different Linux payload")
+        if not archive.getmember("usr/bin/edup-nhoe-installer").mode & 0o100:
+            raise ValueError("Installer tarball binary is not executable")
+    with tarfile.open(aur, "r:gz") as archive:
+        members = archive.getmembers()
+        if len(members) != 2 or {member.name for member in members} != {"PKGBUILD", ".SRCINFO"}:
+            raise ValueError("Unexpected contents in the AUR recipe")
+        for member in members:
+            if not member.isfile():
+                raise ValueError(f"Invalid AUR recipe file: {member.name}")
+            with archive.extractfile(member) as source:
+                text = source.read().decode()
+                if checksum(linux) not in text or linux.name not in text or f"/v{VERSION}/" not in text:
+                    raise ValueError(f"AUR recipe does not pin the release tarball: {member.name}")
+    return assets
+
+
 def command(*arguments):
     return subprocess.check_output(arguments, cwd=ROOT, text=True).strip()
 
@@ -87,6 +128,7 @@ def publish(directory, notes):
         raise ValueError("Commit the reviewed source before publishing")
     commit = command("git", "rev-parse", "HEAD")
     assets = verify(directory, expected_commit=commit, require_clean_source=True)
+    assets += verify_installers(directory)
     tag = "v" + VERSION
     if command("git", "rev-parse", tag + "^{commit}") != commit:
         raise ValueError("Release tag must identify the reviewed source commit")
@@ -96,10 +138,15 @@ def publish(directory, notes):
         raise ValueError("Push the reviewed commit to public main and its lightweight release tag first")
     pages = json.loads(command("gh", "api", f"repos/{REPOSITORY}/commits/{commit}/check-runs", "--paginate", "--slurp"))
     checks = [check for page in pages for check in page["check_runs"]]
-    for name in ("native", "windows", "macos"):
+    for name in ("native", "windows", "macos", "installer-linux", "release-packages"):
         matches = [check for check in checks if check["name"] == name]
         if not matches or any(check["conclusion"] != "success" for check in matches):
             raise ValueError(f"Required CI check has not succeeded: {name}")
+    for asset in assets:
+        subprocess.run(["gh", "attestation", "verify", str(asset), "--repo", REPOSITORY,
+                        "--source-ref", "refs/heads/main", "--source-digest", commit,
+                        "--signer-workflow", f"{REPOSITORY}/.github/workflows/ci.yml"],
+                       cwd=ROOT, check=True)
     subprocess.run(["gh", "release", "create", tag, *map(str, assets), "--repo", REPOSITORY,
                     "--verify-tag", "--prerelease", "--title", f"EDUP - NHOE {VERSION}",
                     "--notes-file", str(notes)], cwd=ROOT, check=True)
@@ -108,6 +155,7 @@ def publish(directory, notes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=ROOT / "dist")
+    parser.add_argument("--with-installers", action="store_true")
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--notes-file", type=Path)
     args = parser.parse_args()
@@ -115,6 +163,9 @@ def main():
         parser.error("--publish requires an existing --notes-file")
     verify(args.directory.resolve())
     print("PASS all three packages, member hashes and six release assets", flush=True)
+    if args.with_installers or args.publish:
+        verify_installers(args.directory.resolve())
+        print("PASS Windows installer, AppImage, Debian package and AUR release assets", flush=True)
     if args.publish:
         publish(args.directory.resolve(), args.notes_file.resolve())
 

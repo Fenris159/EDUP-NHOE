@@ -63,3 +63,108 @@ jobs:
           ed_vr_haptics dinput_vr_proxy dinput_vr_chain_proxy ed_vr_openxr
           vr_mirror_verification vr_publisher_verification vr_broker_verification
       - run: xvfb-run -a python3 tools/verify_windows.py --build build/windows --vr-build build/vr-windows
+      - name: Verify the Windows installer on an isolated Wine prefix
+        run: |
+          cmake -S installer -B build/installer-windows -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw64.cmake"
+          cmake --build build/installer-windows --parallel 2
+          xvfb-run -a python3 verification/installer.py build/installer-windows/edup-nhoe-installer.exe --wine
+      - name: Archive Windows release binaries and provenance
+        run: |
+          tar -czf build/windows-runtime.tar.gz -C build \
+            windows/crossover-dinput8/dinput8.dll windows/crossover-dinput8/dinput8.dll.provenance.json \
+            vr-windows/experimental-proxy/dinput8.dll vr-windows/experimental-proxy/dinput8.dll.provenance.json \
+            vr-windows/experimental-chain-proxy/dinput8.dll vr-windows/experimental-chain-proxy/dinput8.dll.provenance.json \
+            vr-windows/openxr/ed-vr-openxr.dll vr-windows/openxr/ed-vr-openxr.dll.provenance.json \
+            vr-windows/ed-vr-haptics.exe vr-windows/ed-vr-haptics.exe.provenance.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-runtime
+          path: build/windows-runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+  installer-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev libssl-dev libsqlite3-dev libglib2.0-dev
+      - name: Build and test the Linux installer
+        run: |
+          cmake -S installer -B build/installer-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/installer-linux --parallel 2
+          python3 verification/installer.py build/installer-linux/edup-nhoe-installer
+      - name: Build and test Linux VR outputs on the release baseline
+        run: |
+          cmake -S vr -B build/vr-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/vr-linux --parallel 2
+          ctest --test-dir build/vr-linux --output-on-failure
+          tar -czf build/linux-runtime.tar.gz -C build \
+            vr-linux/ed-vr-haptics vr-linux/ed-vr-haptics.provenance.json \
+            vr-linux/libed-vr-openxr.so vr-linux/libed-vr-openxr.so.provenance.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-runtime
+          path: build/linux-runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+  release-packages:
+    needs: [macos, native, windows, installer-linux]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: '*-runtime'
+          path: build/input
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mac-native-app
+          path: build/input
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix libsdl2-dev libcurl4-openssl-dev \
+            libssl-dev libsqlite3-dev libglib2.0-dev desktop-file-utils zsync wine xvfb xauth
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+      - name: Assemble and verify all release assets
+        run: |
+          mkdir -p build/mac
+          tar -xzf build/input/native-app.tar.gz -C build/mac
+          tar -xzf build/input/windows-runtime.tar.gz -C build
+          tar -xzf build/input/linux-runtime.tar.gz -C build
+          python3 tools/package_preview.py --windows-build build/vr-windows --linux-build build/vr-linux \
+            --gamepad-build build/windows --mac-build build/mac
+          python3 tools/package_installer.py
+          python3 tools/verify_release.py --directory dist --with-installers
+      - name: Install from the bundled payloads
+        run: |
+          set -eu
+          version=$(PYTHONPATH=tools python3 -c 'from package_preview import VERSION; print(VERSION)')
+          xvfb-run -a python3 verification/installer.py "dist/EDUP-NHOE-Installer-${version}-win64.exe" --wine --bundled
+          python3 verification/installer.py "dist/EDUP-NHOE-Installer-${version}-x86_64.AppImage" --appimage --bundled
+          dpkg-deb --extract dist/edup-nhoe-installer_*_amd64.deb build/installed-deb
+          python3 verification/installer.py build/installed-deb/usr/bin/edup-nhoe-installer --bundled
+      - name: Attest packages built from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'dist/*'
+      - name: Archive verified release downloads
+        run: tar -czf build/release-assets.tar.gz -C dist .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: build/release-assets.tar.gz
+          if-no-files-found: error
+          retention-days: 14
