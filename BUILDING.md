@@ -63,6 +63,10 @@ cmake --build build/mac --parallel 2
 ctest --test-dir build/mac --output-on-failure
 codesign --force --sign - --timestamp=none build/mac/ed-macos-haptics.app
 codesign --verify --deep --strict build/mac/ed-macos-haptics.app
+cmake -DSOURCE_DIR="$PWD" \
+  -DBINARY_FILE="$PWD/build/mac/ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics" \
+  -DOUTPUT_FILE="$PWD/build/mac/ed-macos-haptics.provenance.json" \
+  -P cmake/write_provenance.cmake
 ```
 
 CI builds both architectures with Apple's SDK, runs the no-hardware self-test and uploads `mac-native-app` as a tar archive preserving its app layout and signature. The Linux packager can consume that unpacked build directory. Never substitute a Linux executable or claim ad hoc signing is Developer ID notarization. The native helper's physical actuator and background playback behavior need testing on the target Mac.

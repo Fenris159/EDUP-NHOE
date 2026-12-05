@@ -247,6 +247,7 @@ static BOOL ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, 
                              UINT *pProcessedCount, BOOL *pMatchedRange)
 {
     UINT i;
+    BOOL allOk = TRUE;
     if (pProcessedCount != NULL)
         *pProcessedCount = 0;
     if (pMatchedRange != NULL)
@@ -258,15 +259,19 @@ static BOOL ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, 
         {
             if (!ProcessThreadIP(hThread, pHook, enable, pMatchedRange))
             {
-                if (pProcessedCount != NULL)
-                    *pProcessedCount = i;
-                return FALSE;
+                if (enable)
+                {
+                    if (pProcessedCount != NULL)
+                        *pProcessedCount = i;
+                    return FALSE;
+                }
+                allOk = FALSE;
             }
         }
     }
     if (pProcessedCount != NULL)
         *pProcessedCount = pThreads->size;
-    return TRUE;
+    return allOk;
 }
 
 static BOOL RollbackThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, UINT count)
@@ -476,10 +481,15 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
     if (enable && pHook->removePending)
         return MH_ERROR_MEMORY_PROTECT;
 
-    // Fail closed before modifying target instructions when enabling if any
-    // live thread could not be suspended or its context cannot be inspected.
-    if (enable && !VerifyThreadContexts(pThreads))
+    // Fail closed before modifying target instructions (for both enable and
+    // disable) if any live thread could not be suspended or its context
+    // cannot be inspected.
+    if (!VerifyThreadContexts(pThreads))
+    {
+        if (!enable)
+            pHook->relocationUncertain = TRUE;
         return MH_ERROR_MEMORY_PROTECT;
+    }
 
     if (pHook->patchAbove)
     {
@@ -528,8 +538,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
     if (restored || !enable)
     {
         UINT processed = 0;
-        BOOL matchedRange = FALSE;
-        relocated = ProcessThreadIPs(pThreads, pHook, enable, &processed, &matchedRange);
+        relocated = ProcessThreadIPs(pThreads, pHook, enable, &processed, NULL);
         if (enable && !relocated)
         {
             // Roll back target bytes and any already-relocated threads so a failed
@@ -554,19 +563,25 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
             else
             {
                 // Target bytes could not be reverted; keep already-relocated threads
-                // on the trampoline rather than pushing them back onto patched code.
+                // on the trampoline and still relocate any remaining threads past
+                // the failing index off the overwritten prologue.
+                UINT j;
+                for (j = processed + 1; j < pThreads->size; ++j)
+                {
+                    HANDLE hThread = pThreads->pHandles ? pThreads->pHandles[j] : NULL;
+                    if (hThread != NULL)
+                        ProcessThreadIP(hThread, pHook, TRUE, NULL);
+                }
                 pHook->relocationUncertain = TRUE;
                 pHook->isEnabled   = TRUE;
                 pHook->queueEnable = TRUE;
             }
             return MH_ERROR_MEMORY_PROTECT;
         }
-        if (!enable && (!relocated || pThreads->suspendFailed))
+        if (!enable && !relocated)
         {
             // A thread may still be inside trampoline storage; retain it permanently.
-            if (matchedRange || !relocated || pThreads->suspendFailed)
-                pHook->relocationUncertain = TRUE;
-            relocated = FALSE;
+            pHook->relocationUncertain = TRUE;
         }
         pHook->isEnabled   = enable;
         pHook->queueEnable = enable;

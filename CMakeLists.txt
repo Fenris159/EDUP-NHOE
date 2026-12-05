@@ -7,14 +7,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 set(OPENXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openxr/24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8")
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  add_custom_target(edup_build_provenance ALL
+function(attach_provenance target)
+  add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND}
       "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-      "-DOUTPUT_FILE=${CMAKE_BINARY_DIR}/build-provenance.json"
+      "-DBINARY_FILE=$<TARGET_FILE:${target}>"
+      "-DOUTPUT_FILE=$<TARGET_FILE:${target}>.provenance.json"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_provenance.cmake"
-    COMMENT "Recording build source provenance")
-endif()
+    COMMENT "Recording link provenance for ${target}")
+endfunction()
 
 function(trace_settings target)
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -102,6 +103,7 @@ function(runtime_target target directory)
 endfunction()
 add_library(dinput_restoration_proxy SHARED ${RESTORATION_HOST_SOURCES})
 runtime_target(dinput_restoration_proxy restoration-dinput8)
+attach_provenance(dinput_restoration_proxy)
 set(PREVIOUS_DINPUT_IMPORT "${CMAKE_BINARY_DIR}/libed_previous_dinput.a")
 add_custom_command(OUTPUT "${PREVIOUS_DINPUT_IMPORT}"
   COMMAND "${CMAKE_DLLTOOL}" -d "${CMAKE_CURRENT_SOURCE_DIR}/src/dinput8_previous.def" -l libed_previous_dinput.a
@@ -112,6 +114,7 @@ list(REMOVE_ITEM RESTORATION_CHAIN_SOURCES src/dinput8.def)
 list(APPEND RESTORATION_CHAIN_SOURCES src/dinput8_chain.def)
 add_library(dinput_restoration_chain_proxy SHARED ${RESTORATION_CHAIN_SOURCES})
 runtime_target(dinput_restoration_chain_proxy restoration-dinput8-chain)
+attach_provenance(dinput_restoration_chain_proxy)
 add_dependencies(dinput_restoration_chain_proxy previous_dinput_import)
 target_compile_definitions(dinput_restoration_chain_proxy PRIVATE ED_DINPUT_EARLY_CHAIN=1)
 target_link_libraries(dinput_restoration_chain_proxy PRIVATE "${PREVIOUS_DINPUT_IMPORT}")
@@ -126,6 +129,7 @@ target_link_options(dinput_crossover_proxy PRIVATE -Wl,--exclude-all-symbols)
 set_target_properties(dinput_crossover_proxy PROPERTIES PREFIX "" OUTPUT_NAME dinput8
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crossover-dinput8"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crossover-dinput8")
+attach_provenance(dinput_crossover_proxy)
 
 if(BUILD_TESTING)
   add_executable(page_protection_verification verification/page_protection.cpp)

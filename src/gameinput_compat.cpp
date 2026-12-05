@@ -354,9 +354,19 @@ DWORD Install(Device* device) noexcept {
   original_rumble.store(Function<RumbleFn>(trampoline), std::memory_order_release); installed_mask |= 2;
   if (MH_CreateHook(reinterpret_cast<void*>(image + kBasicRva), Bits(&BasicOutput), &trampoline) != MH_OK) return ERROR_NOT_SUPPORTED;
   original_basic.store(Function<BasicFn>(trampoline), std::memory_order_release); installed_mask |= 4;
-  for (const auto address : {caps, rumble, image + kBasicRva})
-    if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) return ERROR_NOT_SUPPORTED;
+  auto clear_queued = [&]() noexcept {
+    for (const auto address : {caps, rumble, image + kBasicRva})
+      MH_QueueDisableHook(reinterpret_cast<void*>(address));
+    MH_ApplyQueued();
+  };
+  for (const auto address : {caps, rumble, image + kBasicRva}) {
+    if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) {
+      clear_queued();
+      return ERROR_NOT_SUPPORTED;
+    }
+  }
   hooks_enabled = MH_ApplyQueued() == MH_OK;
+  if (!hooks_enabled) clear_queued();
   return hooks_enabled ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
 }
 void StopHid() noexcept {

@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,16 +195,57 @@ class PackageContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dirty working tree"):
             verify(self.output, require_clean_source=True)
 
-    def test_check_release_inputs_rejects_cross_branch_or_missing_provenance(self):
-        with self.assertRaisesRegex(ValueError, "Missing build provenance stamp"):
+    def write_all_provenance(self, commit=None, dirty=False):
+        head = commit or package.source_commit()
+        pairs = (
+            (self.windows / "experimental-proxy/dinput8.dll", self.windows / "experimental-proxy/dinput8.dll.provenance.json"),
+            (self.windows / "experimental-chain-proxy/dinput8.dll", self.windows / "experimental-chain-proxy/dinput8.dll.provenance.json"),
+            (self.windows / "openxr/ed-vr-openxr.dll", self.windows / "openxr/ed-vr-openxr.dll.provenance.json"),
+            (self.windows / "ed-vr-haptics.exe", self.windows / "ed-vr-haptics.exe.provenance.json"),
+            (self.linux / "ed-vr-haptics", self.linux / "ed-vr-haptics.provenance.json"),
+            (self.linux / "libed-vr-openxr.so", self.linux / "libed-vr-openxr.so.provenance.json"),
+            (self.gamepad / "crossover-dinput8/dinput8.dll", self.gamepad / "crossover-dinput8/dinput8.dll.provenance.json"),
+            (self.native_mac / "ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics", self.native_mac / "ed-macos-haptics.provenance.json"),
+        )
+        for binary, prov in pairs:
+            prov.write_text(json.dumps({
+                "source_commit": head,
+                "source_dirty": dirty,
+                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            }))
+
+    def test_check_release_inputs_enforces_per_binary_link_provenance(self):
+        with self.assertRaisesRegex(ValueError, "Missing link provenance stamp"):
             package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
-        head = package.source_commit()
-        for d in (self.windows, self.linux, self.gamepad):
-            (d / "build-provenance.json").write_text(json.dumps({"source_commit": head, "source_dirty": False}))
-        package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
-        (self.windows / "build-provenance.json").write_text(json.dumps({"source_commit": "0" * 40, "source_dirty": False}))
-        with self.assertRaisesRegex(ValueError, "provenance commit mismatch"):
-            package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
+        self.write_all_provenance()
+        with mock.patch.object(package, "source_dirty", return_value=False):
+            package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=False)
+            # Missing Mac provenance must fail closed.
+            mac_prov = self.native_mac / "ed-macos-haptics.provenance.json"
+            mac_prov.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing link provenance stamp"):
+                package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=False)
+            self.write_all_provenance()
+            # Commit mismatch must fail closed.
+            win_prov = self.windows / "experimental-proxy/dinput8.dll.provenance.json"
+            win_data = json.loads(win_prov.read_text())
+            win_data["source_commit"] = "0" * 40
+            win_prov.write_text(json.dumps(win_data))
+            with self.assertRaisesRegex(ValueError, "provenance commit mismatch"):
+                package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=False)
+            # Dirty linked binary must fail closed even after working tree is cleaned.
+            self.write_all_provenance()
+            win_data = json.loads(win_prov.read_text())
+            win_data["source_dirty"] = True
+            win_prov.write_text(json.dumps(win_data))
+            with self.assertRaisesRegex(ValueError, "linked from a dirty working tree"):
+                package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=False)
+            # Binary bytes modified without relinking must fail SHA-256 check.
+            self.write_all_provenance()
+            win_bin = self.windows / "experimental-proxy/dinput8.dll"
+            win_bin.write_bytes(win_bin.read_bytes() + b"tampered")
+            with self.assertRaisesRegex(ValueError, "binary hash mismatch"):
+                package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=False)
 
 
 if __name__ == "__main__":

@@ -315,9 +315,24 @@ DWORD Start(const AuthoredTriggerFixtureTargets& targets, bool controlled) noexc
       }
     }
   }
-  for (const auto address : {targets.common_init, targets.frame_update, targets.term})
-    if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
-  if (MH_ApplyQueued() != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
+  auto clear_queued = [&]() noexcept {
+    if (targets.consume) MH_QueueDisableHook(reinterpret_cast<void*>(targets.consume));
+    if (execute_hooked && targets.motion_execute)
+      MH_QueueDisableHook(reinterpret_cast<void*>(targets.motion_execute));
+    for (const auto address : {targets.common_init, targets.frame_update, targets.term})
+      MH_QueueDisableHook(reinterpret_cast<void*>(address));
+    MH_ApplyQueued();
+  };
+  for (const auto address : {targets.common_init, targets.frame_update, targets.term}) {
+    if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) {
+      clear_queued();
+      return Fail(ERROR_NOT_SUPPORTED);
+    }
+  }
+  if (MH_ApplyQueued() != MH_OK) {
+    clear_queued();
+    return Fail(ERROR_NOT_SUPPORTED);
+  }
   owns_execute.store(execute_hooked, std::memory_order_release);
   accepting.store(true, std::memory_order_release);
   error.store(ERROR_SUCCESS, std::memory_order_release);

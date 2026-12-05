@@ -183,28 +183,31 @@ def check_release_inputs(windows, linux, gamepad, native_mac, allow_dirty=False)
     if not allow_dirty and source_dirty():
         raise ValueError("Refusing to package a dirty working tree (commit changes first or pass --allow-dirty)")
     head = source_commit()
-    for label, build_dir in (("windows", windows), ("linux", linux), ("gamepad", gamepad)):
-        prov_path = build_dir / "build-provenance.json"
+    cutoff = latest_code_commit_timestamp()
+    shipped_binaries = (
+        (windows / "experimental-proxy/dinput8.dll", windows / "experimental-proxy/dinput8.dll.provenance.json"),
+        (windows / "experimental-chain-proxy/dinput8.dll", windows / "experimental-chain-proxy/dinput8.dll.provenance.json"),
+        (windows / "openxr/ed-vr-openxr.dll", windows / "openxr/ed-vr-openxr.dll.provenance.json"),
+        (windows / "ed-vr-haptics.exe", windows / "ed-vr-haptics.exe.provenance.json"),
+        (linux / "ed-vr-haptics", linux / "ed-vr-haptics.provenance.json"),
+        (linux / "libed-vr-openxr.so", linux / "libed-vr-openxr.so.provenance.json"),
+        (gamepad / "crossover-dinput8/dinput8.dll", gamepad / "crossover-dinput8/dinput8.dll.provenance.json"),
+        (native_mac / "ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics", native_mac / "ed-macos-haptics.provenance.json"),
+    )
+    for binary, prov_path in shipped_binaries:
+        if not binary.is_file():
+            raise FileNotFoundError(f"Missing shipped binary: {binary}")
         if not prov_path.is_file():
-            raise ValueError(f"Missing build provenance stamp ({prov_path}); rebuild {label} from {head}")
+            raise ValueError(f"Missing link provenance stamp ({prov_path}); rebuild {binary.name} from {head}")
         prov = json.loads(prov_path.read_text())
         if prov.get("source_commit") != head:
-            raise ValueError(f"Build provenance commit mismatch for {label} ({prov.get('source_commit')} != {head})")
-        if not allow_dirty and prov.get("source_dirty", True):
-            raise ValueError(f"Build artifact for {label} was built from a dirty tree")
-    cutoff = latest_code_commit_timestamp()
-    built_binaries = (
-        windows / "experimental-proxy/dinput8.dll",
-        windows / "experimental-chain-proxy/dinput8.dll",
-        windows / "openxr/ed-vr-openxr.dll",
-        windows / "ed-vr-haptics.exe",
-        linux / "ed-vr-haptics",
-        linux / "libed-vr-openxr.so",
-        gamepad / "crossover-dinput8/dinput8.dll",
-        native_mac / "ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics",
-    )
-    for binary in built_binaries:
-        if binary.is_file() and cutoff and binary.stat().st_mtime < cutoff:
+            raise ValueError(f"Build provenance commit mismatch for {binary} ({prov.get('source_commit')} != {head})")
+        if not allow_dirty and prov.get("source_dirty") is not False:
+            raise ValueError(f"Build artifact {binary} was linked from a dirty working tree")
+        actual_sha = digest(binary.read_bytes())
+        if prov.get("binary_sha256") != actual_sha:
+            raise ValueError(f"Build provenance binary hash mismatch for {binary} (relink required)")
+        if cutoff and binary.stat().st_mtime < cutoff:
             raise ValueError(f"Stale build artifact predates latest source commit: {binary}")
 
 

@@ -6,17 +6,21 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 get_filename_component(ED_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(OPENVR_ROOT "${ED_ROOT}/third_party/openvr/0924064316de3effbcd1acf1e309182a2deb1c05")
 set(OPENXR_ROOT "${ED_ROOT}/third_party/openxr/24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8")
-add_custom_target(edup_vr_build_provenance ALL
-  COMMAND ${CMAKE_COMMAND}
-    "-DSOURCE_DIR=${ED_ROOT}"
-    "-DOUTPUT_FILE=${CMAKE_BINARY_DIR}/build-provenance.json"
-    -P "${ED_ROOT}/cmake/write_provenance.cmake"
-  COMMENT "Recording VR build source provenance")
+function(attach_vr_provenance target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+      "-DSOURCE_DIR=${ED_ROOT}"
+      "-DBINARY_FILE=$<TARGET_FILE:${target}>"
+      "-DOUTPUT_FILE=$<TARGET_FILE:${target}>.provenance.json"
+      -P "${ED_ROOT}/cmake/write_provenance.cmake"
+    COMMENT "Recording link provenance for ${target}")
+endfunction()
 add_executable(ed_vr_haptics steamvr_bridge.cpp)
 target_include_directories(ed_vr_haptics PRIVATE "${ED_ROOT}/include")
 target_include_directories(ed_vr_haptics SYSTEM PRIVATE "${OPENVR_ROOT}/headers")
 target_compile_options(ed_vr_haptics PRIVATE -Wall -Wextra -Wpedantic -Werror)
 set_target_properties(ed_vr_haptics PROPERTIES OUTPUT_NAME ed-vr-haptics)
+attach_vr_provenance(ed_vr_haptics)
 if(WIN32)
   target_link_libraries(ed_vr_haptics PRIVATE "${OPENVR_ROOT}/lib/win64/openvr_api.lib" ws2_32)
   target_compile_definitions(ed_vr_haptics PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -30,6 +34,7 @@ if(WIN32)
   target_include_directories(ed_vr_openxr SYSTEM PRIVATE "${OPENXR_ROOT}/include")
   target_link_options(ed_vr_openxr PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(ed_vr_openxr PROPERTIES PREFIX "" OUTPUT_NAME ed-vr-openxr RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/openxr" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/openxr")
+  attach_vr_provenance(ed_vr_openxr)
   get_target_property(HOST_SOURCES dinput_restoration_proxy SOURCES)
   list(TRANSFORM HOST_SOURCES PREPEND "${ED_ROOT}/")
   list(REMOVE_ITEM HOST_SOURCES "${ED_ROOT}/src/dinput8.def")
@@ -42,6 +47,7 @@ if(WIN32)
   target_link_libraries(dinput_vr_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_compat ws2_32)
   target_link_options(dinput_vr_proxy PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(dinput_vr_proxy PROPERTIES PREFIX "" OUTPUT_NAME dinput8 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/experimental-proxy" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/experimental-proxy")
+  attach_vr_provenance(dinput_vr_proxy)
   get_target_property(CHAIN_SOURCES dinput_restoration_chain_proxy SOURCES)
   list(TRANSFORM CHAIN_SOURCES PREPEND "${ED_ROOT}/")
   list(REMOVE_ITEM CHAIN_SOURCES "${ED_ROOT}/src/dinput8_chain.def")
@@ -55,6 +61,7 @@ if(WIN32)
   target_link_libraries(dinput_vr_chain_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_compat "${CMAKE_BINARY_DIR}/libed_previous_dinput.a" ws2_32)
   target_link_options(dinput_vr_chain_proxy PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(dinput_vr_chain_proxy PROPERTIES PREFIX "" OUTPUT_NAME dinput8 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/experimental-chain-proxy" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/experimental-chain-proxy")
+  attach_vr_provenance(dinput_vr_chain_proxy)
   if(BUILD_TESTING)
   add_executable(vr_mirror_verification "${ED_ROOT}/verification/vr_mirror.cpp"
     "${ED_ROOT}/src/xinput_output.cpp" "${ED_ROOT}/src/gameinput_output.cpp"
@@ -84,6 +91,7 @@ else()
   target_link_libraries(ed_vr_openxr_native PRIVATE dl)
   target_link_options(ed_vr_openxr_native PRIVATE -pthread "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer.map")
   set_target_properties(ed_vr_openxr_native PROPERTIES OUTPUT_NAME ed-vr-openxr)
+  attach_vr_provenance(ed_vr_openxr_native)
   target_link_directories(ed_vr_haptics PRIVATE "${CMAKE_BINARY_DIR}")
   target_link_libraries(ed_vr_haptics PRIVATE openvr_api)
   target_link_options(ed_vr_haptics PRIVATE "-Wl,-rpath,$ORIGIN")

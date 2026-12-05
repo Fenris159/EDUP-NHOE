@@ -1,3 +1,6 @@
+if(NOT DEFINED BINARY_FILE OR NOT EXISTS "${BINARY_FILE}")
+  message(FATAL_ERROR "write_provenance.cmake requires an existing BINARY_FILE")
+endif()
 execute_process(
   COMMAND git rev-parse HEAD
   WORKING_DIRECTORY "${SOURCE_DIR}"
@@ -22,11 +25,6 @@ if(NOT STATUS_RC EQUAL 0 OR NOT "${GIT_STATUS}" STREQUAL "")
 else()
   set(GIT_DIRTY "false")
 endif()
-set(CONTENT "{\n  \"source_commit\": \"${GIT_HEAD}\",\n  \"source_dirty\": ${GIT_DIRTY}\n}\n")
-if(EXISTS "${OUTPUT_FILE}")
-  file(READ "${OUTPUT_FILE}" EXISTING)
-  if("${EXISTING}" STREQUAL "${CONTENT}")
-    return()
-  endif()
-endif()
+file(SHA256 "${BINARY_FILE}" BINARY_SHA256)
+set(CONTENT "{\n  \"source_commit\": \"${GIT_HEAD}\",\n  \"source_dirty\": ${GIT_DIRTY},\n  \"binary_sha256\": \"${BINARY_SHA256}\"\n}\n")
 file(WRITE "${OUTPUT_FILE}" "${CONTENT}")

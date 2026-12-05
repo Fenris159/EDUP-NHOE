@@ -548,8 +548,17 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   std::array<unsigned char, 32> observed{};
   for (std::size_t i = 0; !error && i < targets.size(); ++i) {
     const Address target = fixture ? fixture->addresses[i] : image + base_rvas[i];
+    const Address expected_index =
+        (resolved_events && resolved_events->wwise_index_global &&
+         resolved_events->wwise_index_global <= size - 8)
+            ? (image + resolved_events->wwise_index_global)
+            : 0;
+    const std::size_t max_queue_bytes =
+        (!fixture && base_rvas[i] < size) ? std::min<std::size_t>(0x180u, size - base_rvas[i]) : 0;
     const bool queue_abi_ok = !resolved_events || i != 0 ||
-                              VerifyQueuePostEvent(target, 0, &ReadTargetMemory, nullptr);
+                              (expected_index != 0 &&
+                               VerifyQueuePostEvent(target, expected_index, &ReadTargetMemory,
+                                                    nullptr, max_queue_bytes));
     if ((fixture && (fixture->max_file_bytes < 4096 || fixture->max_file_bytes > kMaxBytes)) ||
         (!fixture && (!base_rvas[i] || base_rvas[i] > size || observed.size() > size - base_rvas[i])) ||
         !ReadBytes(target, observed.data(), observed.size()) || !queue_abi_ok ||

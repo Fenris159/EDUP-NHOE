@@ -82,6 +82,7 @@ struct MotionSinkTargets {
 struct WwiseEventTargets {
   std::uintptr_t post_event = 0x4a236c0;
   std::uintptr_t queue_post_event = 0x4a23790;
+  std::uintptr_t wwise_index_global = 0x604e6e8;
   std::uintptr_t execute_action_on_event = 0x4a21030;
   std::uintptr_t set_rtpc = 0x4a28ae0;
   std::uintptr_t set_switch = 0x4a29150;
@@ -153,7 +154,8 @@ bool VerifyMotionSourceInit(std::uintptr_t addr, TargetMemoryReader reader,
 bool VerifyMotionSourceExecute(std::uintptr_t addr, TargetMemoryReader reader,
                                void* reader_context) noexcept;
 bool VerifyQueuePostEvent(std::uintptr_t addr, std::uintptr_t expected_index_addr,
-                          TargetMemoryReader reader, void* reader_context) noexcept;
+                          TargetMemoryReader reader, void* reader_context,
+                          std::size_t max_scan_bytes = 0x180) noexcept;
 
 // Resolves all game targets dynamically from a mapped PE64 image using PE
 // tables (exports, imports, .pdata) and masked signature/anchor scanning.

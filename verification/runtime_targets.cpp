@@ -75,7 +75,13 @@ struct SyntheticOpts {
   bool corrupt_sink_vtable = false;
   bool omit_set_state_export = false;
   bool wrong_queue_post_abi = false;
+  bool queue_post_missing_arg7 = false;
+  bool queue_post_extra_arg8 = false;
+  bool decoy_g_pindex_clobbered = false;
   bool break_bus_base_layout = false;
+  bool bus_spill_instead_of_this = false;
+  bool bus_nonzero_store = false;
+  bool bus_missing_rtpc_38 = false;
   bool break_sound_dtor = false;
   bool duplicate_bus_ctor = false;
 };
@@ -363,59 +369,91 @@ SyntheticLayout BuildSyntheticGamePe(const SyntheticOpts& opts) {
     s.img.WriteU64(s.sink_vtable + i * 8u, ptr);
   }
 
-  // ExecuteActionOnEvent: loads g_pIndex into r12, adds 0xc0, reads [r12+0x30], [r12+0x28],
-  // and compares node key at [rbx+0x10].
-  s.execute_action = alloc_t(0x70);
-  const unsigned char exec_act_code[] = {
-      0x41, 0x54, 0x48, 0x83, 0xec, 0x20,
-      0x4c, 0x8b, 0x25, 0, 0, 0, 0,              // mov r12, [rip+g_pindex]
-      0x8b, 0xf9,
-      0x49, 0x81, 0xc4, 0xc0, 0x00, 0x00, 0x00,  // add r12, 0xc0
-      0x41, 0x8b, 0x4c, 0x24, 0x30,              // (alternate: use rsi below for clean SIB-less disp8!)
-  };
-  (void)exec_act_code;
-  const unsigned char exec_act_real[] = {
-      0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
-      0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20,
-      0x48, 0x8b, 0x35, 0, 0, 0, 0,              // +0x18: mov rsi, [rip+g_pindex]
-      0x8b, 0xf9,
-      0x48, 0x81, 0xc6, 0xc0, 0x00, 0x00, 0x00,  // add rsi, 0xc0
-      0x41, 0x8b, 0xe9, 0x48, 0x8b, 0xce, 0x4d, 0x8b, 0xf0, 0x44, 0x8b, 0xfa,
-      0xff, 0x15, 0, 0, 0, 0,                    // call [EnterCriticalSection]
-      0x8b, 0x4e, 0x30,                          // mov ecx, [rsi+0x30]
-      0x85, 0xc9, 0x74, 0x21,
-      0x48, 0x8b, 0x5e, 0x28,                    // mov rbx, [rsi+0x28]
-      0x33, 0xd2, 0x8b, 0xc7, 0xf7, 0xf1, 0x48, 0x8b, 0x1c, 0xd3, 0x48, 0x85, 0xdb, 0x74, 0x0e,
-      0x39, 0x7b, 0x10,                          // cmp [rbx+0x10], edi
-      0xc3};
-  s.img.WriteBytes(s.execute_action, exec_act_real, sizeof(exec_act_real));
-  s.img.PatchRip32(s.execute_action + 0x1b, s.g_pindex);
-  s.img.PatchRip32(s.execute_action + 0x36, iat_enter_cs);
+  // ExecuteActionOnEvent: loads g_pIndex into rsi, adds 0xc0, reads [rsi+0x30], [rsi+0x28],
+  // indexes bucket [rbx+rdx*8], and compares node key at [rbx+0x10].
+  const std::uintptr_t decoy_global = data_vaddr + 0x8028;
+  s.execute_action = alloc_t(0x90);
+  if (opts.decoy_g_pindex_clobbered) {
+    // Earlier bogus `mov rsi, [rip+decoy]; add rsi, 0xc0` overwritten before real g_pIndex!
+    const unsigned char exec_with_decoy[] = {
+        0x48, 0x83, 0xec, 0x20,
+        0x48, 0x8b, 0x35, 0, 0, 0, 0,              // +0x04: mov rsi, [rip+decoy_global]
+        0x48, 0x81, 0xc6, 0xc0, 0x00, 0x00, 0x00,  // add rsi, 0xc0 (decoy!)
+        0x48, 0x8b, 0x35, 0, 0, 0, 0,              // +0x12: mov rsi, [rip+g_pindex] (clobbers decoy)
+        0x8b, 0xf9,
+        0x48, 0x81, 0xc6, 0xc0, 0x00, 0x00, 0x00,  // add rsi, 0xc0 (real)
+        0xff, 0x15, 0, 0, 0, 0,                    // +0x22: call [EnterCriticalSection]
+        0x8b, 0x4e, 0x30,                          // mov ecx, [rsi+0x30]
+        0x85, 0xc9, 0x74, 0x21,
+        0x48, 0x8b, 0x5e, 0x28,                    // mov rbx, [rsi+0x28]
+        0x33, 0xd2, 0x8b, 0xc7, 0xf7, 0xf1, 0x48, 0x8b, 0x1c, 0xd3, 0x48, 0x85, 0xdb, 0x74, 0x0e,
+        0x39, 0x7b, 0x10,                          // cmp [rbx+0x10], edi
+        0xc3};
+    s.img.WriteBytes(s.execute_action, exec_with_decoy, sizeof(exec_with_decoy));
+    s.img.PatchRip32(s.execute_action + 0x07, decoy_global);
+    s.img.PatchRip32(s.execute_action + 0x15, s.g_pindex);
+    s.img.PatchRip32(s.execute_action + 0x24, iat_enter_cs);
+  } else {
+    const unsigned char exec_act_real[] = {
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
+        0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20,
+        0x48, 0x8b, 0x35, 0, 0, 0, 0,              // +0x18: mov rsi, [rip+g_pindex]
+        0x8b, 0xf9,
+        0x48, 0x81, 0xc6, 0xc0, 0x00, 0x00, 0x00,  // add rsi, 0xc0
+        0x41, 0x8b, 0xe9, 0x48, 0x8b, 0xce, 0x4d, 0x8b, 0xf0, 0x44, 0x8b, 0xfa,
+        0xff, 0x15, 0, 0, 0, 0,                    // call [EnterCriticalSection]
+        0x8b, 0x4e, 0x30,                          // mov ecx, [rsi+0x30]
+        0x85, 0xc9, 0x74, 0x21,
+        0x48, 0x8b, 0x5e, 0x28,                    // mov rbx, [rsi+0x28]
+        0x33, 0xd2, 0x8b, 0xc7, 0xf7, 0xf1, 0x48, 0x8b, 0x1c, 0xd3, 0x48, 0x85, 0xdb, 0x74, 0x0e,
+        0x39, 0x7b, 0x10,                          // cmp [rbx+0x10], edi
+        0xc3};
+    s.img.WriteBytes(s.execute_action, exec_act_real, sizeof(exec_act_real));
+    s.img.PatchRip32(s.execute_action + 0x1b, s.g_pindex);
+    s.img.PatchRip32(s.execute_action + 0x36, iat_enter_cs);
+  }
 
-  // Full 72-byte QueuePostEvent function (plus .pdata entry).
-  s.queue_post_event = alloc_t(0x60);
-  unsigned char queue_code[76] = {
+  // Full QueuePostEvent function: 72-byte prologue + stack reads of arg5 ([rsp+0x70]),
+  // arg6 ([rsp+0x78]), arg7 ([rsp+0x80]), plus .pdata entry.
+  s.queue_post_event = alloc_t(0x90);
+  std::vector<unsigned char> queue_code{
       0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20, 0x41,
       0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x1d, 0,    0,    0,    0,
       0x8b, 0xf1, 0x48, 0x81, 0xc3, 0xc0, 0x00, 0x00, 0x00, 0x4d, 0x8b, 0xf1, 0x48, 0x8b, 0xcb, 0x45,
       0x8b, 0xf8, 0x4c, 0x8b, 0xe2, 0xff, 0x15, 0,    0,    0,    0,    0x8b, 0x4b, 0x30, 0x85, 0xc9,
-      0x74, 0x21, 0x48, 0x8b, 0x7b, 0x28, 0x33, 0xd2, 0x48, 0x83, 0xc4, 0x30};
+      0x74, 0x21, 0x48, 0x8b, 0x7b, 0x28, 0x33, 0xd2,
+      0x48, 0x8b, 0x44, 0x24, 0x78,              // mov rax, [rsp+0x78] (arg6)
+      0x4c, 0x8b, 0x4c, 0x24, 0x70,              // mov r9,  [rsp+0x70] (arg5)
+  };
+  if (!opts.queue_post_missing_arg7) {
+    const unsigned char load_arg7[] = {0x8b, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00};  // mov eax, [rsp+0x80]
+    queue_code.insert(queue_code.end(), std::begin(load_arg7), std::end(load_arg7));
+  }
+  if (opts.queue_post_extra_arg8) {
+    const unsigned char load_arg8[] = {0x48, 0x8b, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00};  // mov rax, [rsp+0x88]
+    queue_code.insert(queue_code.end(), std::begin(load_arg8), std::end(load_arg8));
+  }
+  const unsigned char queue_epi[] = {0x48, 0x83, 0xc4, 0x30, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5c, 0xc3};
+  queue_code.insert(queue_code.end(), std::begin(queue_epi), std::end(queue_epi));
   if (opts.wrong_queue_post_abi) queue_code[0] = 0x55;  // Different prologue/ABI!
-  s.img.WriteBytes(s.queue_post_event, queue_code, sizeof(queue_code));
+  s.img.WriteBytes(s.queue_post_event, queue_code.data(), queue_code.size());
   s.img.PatchRip32(s.queue_post_event + 0x1c, s.g_pindex);
   s.img.PatchRip32(s.queue_post_event + 0x37, iat_enter_cs);
 
-  // PostEvent with 7-arg stack store `mov [rsp+0x20], rax` immediately before `call QueuePostEvent`.
-  s.post_event = alloc_t(48);
+  // PostEvent storing all three outgoing stack args ([rsp+0x30] dword, [rsp+0x28] qword,
+  // [rsp+0x20] qword) immediately before `call QueuePostEvent`.
+  s.post_event = alloc_t(64);
   const unsigned char post_code[] = {
-      0x48, 0x83, 0xec, 0x38,
+      0x48, 0x83, 0xec, 0x60,
       0xe8, 0, 0, 0, 0,
-      0x48, 0x89, 0x44, 0x24, 0x20,
+      0x89, 0x44, 0x24, 0x30,                    // mov dword ptr [rsp+0x30], eax (arg7)
+      0x4c, 0x89, 0x54, 0x24, 0x28,              // mov qword ptr [rsp+0x28], r10 (arg6)
+      0x48, 0x89, 0x44, 0x24, 0x20,              // mov qword ptr [rsp+0x20], rax (arg5)
       0xe8, 0, 0, 0, 0,
-      0x48, 0x83, 0xc4, 0x38, 0xc3};
+      0x48, 0x83, 0xc4, 0x60, 0xc3};
   s.img.WriteBytes(s.post_event, post_code, sizeof(post_code));
   s.img.PatchRip32(s.post_event + 5, dummy_fn);
-  s.img.PatchRip32(s.post_event + 15, s.queue_post_event);
+  s.img.PatchRip32(s.post_event + 24, s.queue_post_event);
 
   auto make_stub = [&]() {
     const auto fn = alloc_t(32);
@@ -447,17 +485,48 @@ SyntheticLayout BuildSyntheticGamePe(const SyntheticOpts& opts) {
   s.img.WriteU64(s.motion_src_vtable + 6 * 8u, s.img.base + s.motion_src_init);
   s.img.WriteU64(s.motion_src_vtable + 12 * 8u, s.img.base + s.motion_src_exec);
 
+  // Sub-constructors: CAkStateAware::ctor (zeroes [this+0x10] -> +0x28) & CAkRTPC::ctor (zeroes [this+0x08] -> +0x38).
+  const auto state_aware_ctor = alloc_t(0x30);
+  const unsigned char state_aware_code[] = {
+      0x40, 0x53, 0x48, 0x83, 0xec, 0x20,
+      0x48, 0x8b, 0xd9,                          // mov rbx, rcx
+      0x48, 0xc7, 0x43, 0x10, 0x00, 0x00, 0x00, 0x00,  // mov qword ptr [rbx+0x10], 0
+      0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3};
+  s.img.WriteBytes(state_aware_ctor, state_aware_code, sizeof(state_aware_code));
+
+  const auto rtpc_ctor = alloc_t(0x20);
+  unsigned char rtpc_code[] = {
+      0x48, 0xc7, 0x41, 0x08, 0x00, 0x00, 0x00, 0x00,  // mov qword ptr [rcx+0x08], 0
+      0xc3};
+  if (opts.bus_missing_rtpc_38) rtpc_code[3] = 0x10;
+  s.img.WriteBytes(rtpc_ctor, rtpc_code, sizeof(rtpc_code));
+
   // CAkParameterNodeBase ctor -> CAkBusBase ctor -> CAkBus ctor chain!
-  const auto param_node_base_ctor = alloc_t(0xd0);
-  unsigned char pnb_code[0xc0]{};
-  std::memset(pnb_code, 0x90, sizeof(pnb_code));
-  const unsigned char pnb_stores[] = {
-      0x49, 0x89, 0x5e, 0x68,                          // mov [r14+0x68], rbx (sis)
-      0x49, 0x89, 0x9e, 0xa8, 0x00, 0x00, 0x00, 0xc3,  // mov [r14+0xa8], rbx (authored)
-  };
-  std::memcpy(pnb_code + 0x20, pnb_stores, sizeof(pnb_stores));
-  if (opts.break_bus_base_layout) pnb_code[0x20 + 7] = 0xb0;  // Shifted authored offset!
+  const auto param_node_base_ctor = alloc_t(0x100);
+  unsigned char pnb_code[] = {
+      0x41, 0x56, 0x48, 0x83, 0xec, 0x20,
+      0x4c, 0x8b, 0xf1,                          // mov r14, rcx (this)
+      0x49, 0x8d, 0x4e, 0x18,                    // lea rcx, [r14+0x18]
+      0xe8, 0, 0, 0, 0,                          // +0x0e: call CAkStateAware::ctor
+      0x49, 0x8d, 0x4e, 0x30,                    // lea rcx, [r14+0x30]
+      0xe8, 0, 0, 0, 0,                          // +0x17: call CAkRTPC::ctor
+      0x33, 0xdb,                                // +0x1b: xor ebx, ebx
+      0x49, 0x89, 0x5e, 0x68,                    // +0x1d: mov [r14+0x68], rbx (sis)
+      0x49, 0x89, 0x9e, 0xa8, 0x00, 0x00, 0x00,  // +0x21: mov [r14+0xa8], rbx (authored)
+      0x48, 0x83, 0xc4, 0x20, 0x41, 0x5e, 0xc3};
+  if (opts.break_bus_base_layout) pnb_code[0x24] = 0xb0;  // Shifted authored offset!
+  if (opts.bus_spill_instead_of_this) {
+    // Store to [rbp+0x68] and [rbp+0xa8] instead of [r14+...] (stack spill decoy!)
+    pnb_code[0x1d] = 0x48; pnb_code[0x1f] = 0x5d;
+    pnb_code[0x21] = 0x48; pnb_code[0x23] = 0x9d;
+  }
+  if (opts.bus_nonzero_store) {
+    // Replace `xor ebx, ebx` with `nop; nop` so rbx is not proven zero!
+    pnb_code[0x1b] = 0x90; pnb_code[0x1c] = 0x90;
+  }
   s.img.WriteBytes(param_node_base_ctor, pnb_code, sizeof(pnb_code));
+  s.img.PatchRip32(param_node_base_ctor + 0x0e, state_aware_ctor);
+  s.img.PatchRip32(param_node_base_ctor + 0x17, rtpc_ctor);
 
   const auto bus_base_ctor = alloc_t(0x30);
   unsigned char bb_code[0x20]{};
@@ -576,7 +645,7 @@ SyntheticLayout BuildSyntheticGamePe(const SyntheticOpts& opts) {
   std::vector<std::pair<std::uintptr_t, std::uintptr_t>> pdata_entries{
       {s.sink_init, s.sink_init + sizeof(init_code)},
       {s.post_event, s.post_event + sizeof(post_code)},
-      {s.queue_post_event, s.queue_post_event + sizeof(queue_code)},
+      {s.queue_post_event, s.queue_post_event + queue_code.size()},
   };
   std::sort(pdata_entries.begin(), pdata_entries.end());
   for (std::size_t i = 0; i < pdata_entries.size(); ++i) {
@@ -803,12 +872,48 @@ void TestFailClosedAndGracefulDegradation() {
   }
   {
     SyntheticOpts opts{};
+    opts.decoy_g_pindex_clobbered = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "earlier clobbered decoy global before real g_pIndex resolves real global");
+    Check(t.wwise_index_global_rva == s.g_pindex, "decoy g_pIndex ignored after register clobber");
+  }
+  {
+    SyntheticOpts opts{};
     opts.break_bus_base_layout = true;
     const auto s = BuildSyntheticGamePe(opts);
     edtrace::GameTargets t{};
     Check(!edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
           "shifted CAkParameterNodeBase property offset fails closed");
     Check(!t.core_ready && std::strcmp(t.failure_stage, "wwise_bus_vtable") == 0, "bus base layout stage");
+  }
+  {
+    SyntheticOpts opts{};
+    opts.bus_spill_instead_of_this = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(!edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "stack spill at +0x68/+0xa8 instead of this-register fails closed");
+    Check(!t.core_ready && std::strcmp(t.failure_stage, "wwise_bus_vtable") == 0, "bus spill stage");
+  }
+  {
+    SyntheticOpts opts{};
+    opts.bus_nonzero_store = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(!edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "non-zero store to +0x68/+0xa8 fails closed");
+    Check(!t.core_ready && std::strcmp(t.failure_stage, "wwise_bus_vtable") == 0, "bus nonzero stage");
+  }
+  {
+    SyntheticOpts opts{};
+    opts.bus_missing_rtpc_38 = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(!edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "shifted RTPC +0x38 subobject offset fails closed");
+    Check(!t.core_ready && std::strcmp(t.failure_stage, "wwise_bus_vtable") == 0, "bus rtpc stage");
   }
   {
     // Unreadable page in .text must fail closed instead of accepting partial-scan uniqueness.
@@ -830,6 +935,26 @@ void TestFailClosedAndGracefulDegradation() {
           "wrong QueuePostEvent ABI degrades wwise_events gracefully without hooking wrong function");
     Check(t.core_ready && !t.wwise_events_ready && t.wwise_events.queue_post_event == 0,
           "QueuePostEvent rejected on ABI mismatch");
+  }
+  {
+    SyntheticOpts opts{};
+    opts.queue_post_missing_arg7 = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "QueuePostEvent missing 7th stack argument degrades wwise_events safely");
+    Check(t.core_ready && !t.wwise_events_ready && t.wwise_events.queue_post_event == 0,
+          "QueuePostEvent rejected without arg7 stack load");
+  }
+  {
+    SyntheticOpts opts{};
+    opts.queue_post_extra_arg8 = true;
+    const auto s = BuildSyntheticGamePe(opts);
+    edtrace::GameTargets t{};
+    Check(edtrace::ResolveGameTargets(s.img.base, &ReadImageBuf, const_cast<ImageBuf*>(&s.img), t),
+          "QueuePostEvent reading unexpected 8th stack argument degrades wwise_events safely");
+    Check(t.core_ready && !t.wwise_events_ready && t.wwise_events.queue_post_event == 0,
+          "QueuePostEvent rejected on unexpected arg8 stack load");
   }
   {
     SyntheticOpts opts{};

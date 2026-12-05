@@ -15,6 +15,14 @@ target_link_libraries(ed_macos_haptics PRIVATE "-framework AppKit" "-framework F
   "-framework GameController" "-framework CoreHaptics")
 set_target_properties(ed_macos_haptics PROPERTIES OUTPUT_NAME ed-macos-haptics
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist")
+get_filename_component(ED_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+add_custom_command(TARGET ed_macos_haptics POST_BUILD
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${ED_ROOT}"
+    "-DBINARY_FILE=$<TARGET_FILE:ed_macos_haptics>"
+    "-DOUTPUT_FILE=${CMAKE_BINARY_DIR}/ed-macos-haptics.provenance.json"
+    -P "${ED_ROOT}/cmake/write_provenance.cmake"
+  COMMENT "Recording link provenance for ed_macos_haptics")
 enable_testing()
 add_test(NAME mac_companion_selftest COMMAND "$<TARGET_FILE:ed_macos_haptics>" --self-test)
 add_executable(mac_controller_check_verification ../verification/mac_controller_check.cpp)

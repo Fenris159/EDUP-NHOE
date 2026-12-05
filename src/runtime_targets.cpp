@@ -388,11 +388,12 @@ bool FindImportSlotRva(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
   return false;
 }
 
-bool FindRuntimeFunctionBounds(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
-                               std::uintptr_t target_rva, std::uintptr_t& out_begin,
-                               std::uintptr_t& out_end) noexcept {
+bool FindRuntimeFunctionEntry(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
+                              std::uintptr_t target_rva, std::uintptr_t& out_begin,
+                              std::uintptr_t& out_end, std::uintptr_t& out_unwind) noexcept {
   out_begin = 0;
   out_end = 0;
+  out_unwind = 0;
   if (!pe.exception_dir.rva || pe.exception_dir.size < 12) return false;
   const std::size_t count = pe.exception_dir.size / 12u;
   if (!count || count > 2000000u || !pe.ValidRange(pe.exception_dir.rva, count * 12u)) return false;
@@ -404,6 +405,7 @@ bool FindRuntimeFunctionBounds(const PeLayout& pe, TargetMemoryReader reader, vo
     if (!ReadRva(pe, reader, ctx, pe.exception_dir.rva + mid * 12u, entry.data(), 12)) return false;
     const std::uint32_t begin = ReadU32(entry.data() + 0);
     const std::uint32_t end = ReadU32(entry.data() + 4);
+    const std::uint32_t unwind = ReadU32(entry.data() + 8);
     if (target_rva < begin) {
       hi = mid;
     } else if (target_rva >= end) {
@@ -412,10 +414,352 @@ bool FindRuntimeFunctionBounds(const PeLayout& pe, TargetMemoryReader reader, vo
       if (end <= begin || end - begin > 0x4000u || !pe.InCode(begin, end - begin)) return false;
       out_begin = begin;
       out_end = end;
+      out_unwind = unwind;
       return true;
     }
   }
   return false;
+}
+
+bool FindRuntimeFunctionBounds(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
+                               std::uintptr_t target_rva, std::uintptr_t& out_begin,
+                               std::uintptr_t& out_end) noexcept {
+  std::uintptr_t unwind = 0;
+  return FindRuntimeFunctionEntry(pe, reader, ctx, target_rva, out_begin, out_end, unwind);
+}
+
+// Resolves a function's full contiguous extent across MSVC shrink-wrapped
+// UNW_FLAG_CHAININFO runtime-function continuations.
+bool FindFunctionExtentWithChains(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
+                                  std::uintptr_t fn_rva, std::uintptr_t& out_end) noexcept {
+  out_end = 0;
+  std::uintptr_t begin = 0, end = 0, unwind = 0;
+  if (!FindRuntimeFunctionEntry(pe, reader, ctx, fn_rva, begin, end, unwind) || begin != fn_rva) {
+    return false;
+  }
+  for (unsigned chain = 0; chain < 16u && end - fn_rva < 0x4000u; ++chain) {
+    std::uintptr_t next_begin = 0, next_end = 0, next_unwind = 0;
+    if (!FindRuntimeFunctionEntry(pe, reader, ctx, end, next_begin, next_end, next_unwind) ||
+        next_begin != end || next_end <= next_begin || next_end - fn_rva > 0x4000u) {
+      break;
+    }
+    std::array<unsigned char, 4> unw_hdr{};
+    if (!next_unwind || !ReadRva(pe, reader, ctx, next_unwind, unw_hdr.data(), 4)) break;
+    const unsigned flags = unw_hdr[0] >> 3;
+    if ((flags & 0x04u) == 0) break;  // UNW_FLAG_CHAININFO
+    const std::size_t code_count = unw_hdr[2];
+    const std::size_t aligned_codes = (code_count + 1u) & ~std::size_t{1u};
+    const std::uintptr_t chain_rf_rva = next_unwind + 4u + aligned_codes * 2u;
+    std::array<unsigned char, 12> chain_rf{};
+    if (!ReadRva(pe, reader, ctx, chain_rf_rva, chain_rf.data(), 12)) break;
+    const std::uintptr_t parent_begin = ReadU32(chain_rf.data() + 0);
+    if (parent_begin < fn_rva || parent_begin >= end) break;
+    end = next_end;
+  }
+  out_end = end;
+  return true;
+}
+
+struct X64Insn {
+  std::size_t len = 0;
+  unsigned char rex = 0;
+  unsigned char op = 0;
+  unsigned char op2 = 0;
+  bool is_0f = false;
+  bool p66 = false;
+  bool p67 = false;
+  bool lock = false;
+  bool rep = false;
+  bool has_modrm = false;
+  bool has_sib = false;
+  unsigned char modrm = 0;
+  unsigned char sib = 0;
+  std::size_t disp_size = 0;
+  std::size_t imm_size = 0;
+  std::int64_t disp = 0;
+  std::int64_t imm = 0;
+
+  bool RexW() const noexcept { return (rex & 0x08u) != 0; }
+  bool RexR() const noexcept { return (rex & 0x04u) != 0; }
+  bool RexX() const noexcept { return (rex & 0x02u) != 0; }
+  bool RexB() const noexcept { return (rex & 0x01u) != 0; }
+  unsigned Mod() const noexcept { return (modrm >> 6) & 3u; }
+  unsigned RegField() const noexcept { return (RexR() ? 8u : 0u) | ((modrm >> 3) & 7u); }
+  unsigned RmField() const noexcept { return (RexB() ? 8u : 0u) | (modrm & 7u); }
+  unsigned SibScale() const noexcept { return (sib >> 6) & 3u; }
+  unsigned SibIndex() const noexcept { return (RexX() ? 8u : 0u) | ((sib >> 3) & 7u); }
+  unsigned SibBase() const noexcept { return (RexB() ? 8u : 0u) | (sib & 7u); }
+  bool IsRipRel() const noexcept { return has_modrm && Mod() == 0 && (modrm & 7u) == 5u; }
+  bool IsRspMem() const noexcept {
+    return has_modrm && Mod() != 3 && has_sib && !RexB() && !RexX() &&
+           (sib & 7u) == 4u && ((sib >> 3) & 7u) == 4u;
+  }
+  bool IsSimpleBaseMem(unsigned& base_reg) const noexcept {
+    if (!has_modrm || Mod() == 3 || IsRipRel()) return false;
+    if (!has_sib) {
+      base_reg = RmField();
+      return true;
+    }
+    if (!RexX() && ((sib >> 3) & 7u) == 4u && !(Mod() == 0 && (sib & 7u) == 5u)) {
+      base_reg = SibBase();
+      return true;
+    }
+    return false;
+  }
+};
+
+// Bounded, self-contained x86-64 instruction decoder for standard MSVC/Clang
+// codegen inside Wwise functions. Returns false on unknown or truncated opcodes.
+bool DecodeX64(const unsigned char* data, std::size_t rem, X64Insn& out) noexcept {
+  out = {};
+  if (!data || !rem) return false;
+  std::size_t p = 0;
+  // Legacy prefixes (at most 4).
+  for (int i = 0; i < 4 && p < rem; ++i) {
+    const unsigned char b = data[p];
+    if (b == 0x66u) { out.p66 = true; ++p; }
+    else if (b == 0x67u) { out.p67 = true; ++p; }
+    else if (b == 0xf0u) { out.lock = true; ++p; }
+    else if (b == 0xf2u || b == 0xf3u) { out.rep = true; ++p; }
+    else if (b == 0x26u || b == 0x2eu || b == 0x36u || b == 0x3eu || b == 0x64u || b == 0x65u) { ++p; }
+    else break;
+  }
+  if (out.p67 || p >= rem) return false;
+  if ((data[p] & 0xf0u) == 0x40u) {
+    out.rex = data[p++];
+    if (p >= rem) return false;
+  }
+
+  const unsigned char op = data[p++];
+  out.op = op;
+  bool need_modrm = false;
+  std::size_t imm_size = 0;
+  bool f6_f7_imm = false;
+
+  if (op == 0x0fu) {
+    if (p >= rem) return false;
+    out.is_0f = true;
+    const unsigned char op2 = data[p++];
+    out.op2 = op2;
+    if ((op2 >= 0x10u && op2 <= 0x17u) || op2 == 0x1fu ||
+        (op2 >= 0x28u && op2 <= 0x2fu) || (op2 >= 0x40u && op2 <= 0x4fu) ||
+        (op2 >= 0x50u && op2 <= 0x6fu) || op2 == 0x7eu || op2 == 0x7fu ||
+        (op2 >= 0x90u && op2 <= 0x9fu) || op2 == 0xa3u || op2 == 0xabu ||
+        op2 == 0xafu || op2 == 0xb0u || op2 == 0xb1u || op2 == 0xb6u ||
+        op2 == 0xb7u || op2 == 0xbbu || op2 == 0xbcu || op2 == 0xbdu ||
+        op2 == 0xbeu || op2 == 0xbfu || op2 == 0xc0u || op2 == 0xc1u) {
+      need_modrm = true;
+    } else if ((op2 >= 0x70u && op2 <= 0x73u) || op2 == 0xa4u || op2 == 0xacu ||
+               op2 == 0xbau || op2 == 0xc2u || op2 == 0xc6u) {
+      need_modrm = true;
+      imm_size = 1;
+    } else if (op2 >= 0x80u && op2 <= 0x8fu) {
+      imm_size = 4;
+    } else if (op2 >= 0xc8u && op2 <= 0xcfu) {
+      // bswap r32/r64
+    } else {
+      return false;
+    }
+  } else {
+    const unsigned char lo = op & 0x07u;
+    if (op < 0x40u) {
+      if (lo <= 3u) need_modrm = true;
+      else if (lo == 4u) imm_size = 1;
+      else if (lo == 5u) imm_size = (out.p66 && !out.RexW()) ? 2 : 4;
+      else return false;
+    } else if (op >= 0x50u && op <= 0x5fu) {
+      // push / pop r64
+    } else if (op == 0x63u || (op >= 0x84u && op <= 0x8bu) || op == 0x8du ||
+               (op >= 0xd0u && op <= 0xd3u) || op == 0xfeu || op == 0xffu) {
+      need_modrm = true;
+    } else if (op == 0x68u) {
+      imm_size = (out.p66 && !out.RexW()) ? 2 : 4;
+    } else if (op == 0x69u || op == 0x81u || op == 0xc7u) {
+      need_modrm = true;
+      imm_size = (out.p66 && !out.RexW()) ? 2 : 4;
+    } else if (op == 0x6au || (op >= 0x70u && op <= 0x7fu) || op == 0xa8u ||
+               (op >= 0xb0u && op <= 0xb7u) || op == 0xebu) {
+      imm_size = 1;
+    } else if (op == 0x6bu || op == 0x80u || op == 0x82u || op == 0x83u ||
+               op == 0xc0u || op == 0xc1u || op == 0xc6u) {
+      need_modrm = true;
+      imm_size = 1;
+    } else if ((op >= 0x90u && op <= 0x99u) || op == 0xc3u || op == 0xc9u || op == 0xccu) {
+      // nop / xchg / cdq / ret / leave / int3
+    } else if (op == 0xa9u) {
+      imm_size = (out.p66 && !out.RexW()) ? 2 : 4;
+    } else if (op >= 0xb8u && op <= 0xbfu) {
+      imm_size = out.RexW() ? 8 : (out.p66 ? 2 : 4);
+    } else if (op == 0xc2u) {
+      imm_size = 2;
+    } else if (op == 0xe8u || op == 0xe9u) {
+      imm_size = 4;
+    } else if (op == 0xf6u || op == 0xf7u) {
+      need_modrm = true;
+      f6_f7_imm = true;
+    } else {
+      return false;
+    }
+  }
+
+  if (need_modrm) {
+    if (p >= rem) return false;
+    out.has_modrm = true;
+    out.modrm = data[p++];
+    const unsigned mod = out.Mod();
+    const unsigned rm = out.modrm & 7u;
+    if (f6_f7_imm && ((out.modrm >> 3) & 7u) <= 1u) {
+      imm_size = (op == 0xf6u) ? 1 : ((out.p66 && !out.RexW()) ? 2 : 4);
+    }
+    if (mod != 3u) {
+      if (rm == 4u) {
+        if (p >= rem) return false;
+        out.has_sib = true;
+        out.sib = data[p++];
+        if (mod == 0u && (out.sib & 7u) == 5u) out.disp_size = 4;
+      } else if (mod == 0u && rm == 5u) {
+        out.disp_size = 4;
+      }
+      if (mod == 1u) out.disp_size = 1;
+      else if (mod == 2u) out.disp_size = 4;
+    }
+  }
+
+  if (out.disp_size) {
+    if (p + out.disp_size > rem) return false;
+    if (out.disp_size == 1) out.disp = static_cast<std::int8_t>(data[p]);
+    else if (out.disp_size == 4) out.disp = ReadI32(data + p);
+    p += out.disp_size;
+  }
+
+  out.imm_size = imm_size;
+  if (imm_size) {
+    if (p + imm_size > rem) return false;
+    if (imm_size == 1) out.imm = static_cast<std::int8_t>(data[p]);
+    else if (imm_size == 2) out.imm = static_cast<std::int16_t>(ReadU16(data + p));
+    else if (imm_size == 4) out.imm = ReadI32(data + p);
+    else if (imm_size == 8) out.imm = static_cast<std::int64_t>(ReadU64(data + p));
+    p += imm_size;
+  }
+
+  if (p == 0 || p > 15u) return false;
+  out.len = p;
+  return true;
+}
+
+unsigned GprBit8(bool has_rex, unsigned reg) noexcept {
+  if (!has_rex && reg >= 4u && reg < 8u) return 1u << (reg - 4u);
+  return 1u << (reg & 15u);
+}
+
+// Conservative bitmask of GPRs (0..15) written by `insn` (Win64 ABI for calls).
+unsigned GprWriteMask(const X64Insn& insn) noexcept {
+  constexpr unsigned kWin64Volatile =
+      (1u << 0) | (1u << 1) | (1u << 2) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11);
+  if (insn.is_0f) {
+    const unsigned char op2 = insn.op2;
+    if ((op2 >= 0x40u && op2 <= 0x4fu) || op2 == 0xafu || op2 == 0xb6u || op2 == 0xb7u ||
+        op2 == 0xbcu || op2 == 0xbdu || op2 == 0xbeu || op2 == 0xbfu) {
+      return 1u << insn.RegField();
+    }
+    if (op2 >= 0x90u && op2 <= 0x9fu) {
+      return insn.Mod() == 3u ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+    }
+    if (op2 == 0xb0u || op2 == 0xb1u) {
+      unsigned mask = 1u << 0;
+      if (insn.Mod() == 3u) mask |= (op2 == 0xb0u ? GprBit8(insn.rex != 0, insn.RmField()) : (1u << insn.RmField()));
+      return mask;
+    }
+    if (op2 == 0xc0u || op2 == 0xc1u) {
+      unsigned mask = (op2 == 0xc0u) ? GprBit8(insn.rex != 0, insn.RegField()) : (1u << insn.RegField());
+      if (insn.Mod() == 3u) mask |= (op2 == 0xc0u ? GprBit8(insn.rex != 0, insn.RmField()) : (1u << insn.RmField()));
+      return mask;
+    }
+    if (op2 >= 0xc8u && op2 <= 0xcfu) {
+      return 1u << ((insn.RexB() ? 8u : 0u) | static_cast<unsigned>(op2 - 0xc8u));
+    }
+    if (op2 == 0x7eu && insn.Mod() == 3u) return 1u << insn.RmField();
+    return 0u;
+  }
+
+  const unsigned char op = insn.op;
+  if (op == 0xe8u) return kWin64Volatile;
+  if (op == 0xffu) {
+    const unsigned ext = (insn.modrm >> 3) & 7u;
+    if (ext == 2u) return kWin64Volatile;  // call r/m64
+    if (ext == 6u) return 1u << 4;         // push r/m64
+    if (ext <= 1u && insn.Mod() == 3u) return 1u << insn.RmField();
+    return 0u;
+  }
+  if (op == 0xfeu) {
+    const unsigned ext = (insn.modrm >> 3) & 7u;
+    return (ext <= 1u && insn.Mod() == 3u) ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+  }
+  if (op >= 0x50u && op <= 0x57u) return 1u << 4;  // push
+  if (op >= 0x58u && op <= 0x5fu) {
+    return (1u << 4) | (1u << ((insn.RexB() ? 8u : 0u) | static_cast<unsigned>(op - 0x58u)));
+  }
+  if (op >= 0xb0u && op <= 0xb7u) {
+    return GprBit8(insn.rex != 0, (insn.RexB() ? 8u : 0u) | static_cast<unsigned>(op - 0xb0u));
+  }
+  if (op >= 0xb8u && op <= 0xbfu) {
+    return 1u << ((insn.RexB() ? 8u : 0u) | static_cast<unsigned>(op - 0xb8u));
+  }
+  if (op == 0x90u && !insn.RexB()) return 0u;  // nop
+  if (op >= 0x90u && op <= 0x97u) {
+    return (1u << 0) | (1u << ((insn.RexB() ? 8u : 0u) | static_cast<unsigned>(op - 0x90u)));
+  }
+  if (op == 0x98u) return 1u << 0;
+  if (op == 0x99u) return 1u << 2;
+  if (op == 0x63u || op == 0x69u || op == 0x6bu || op == 0x8bu || op == 0x8du) {
+    return 1u << insn.RegField();
+  }
+  if (op == 0x8au) return GprBit8(insn.rex != 0, insn.RegField());
+  if (op == 0x88u) return insn.Mod() == 3u ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+  if (op == 0x89u) return insn.Mod() == 3u ? (1u << insn.RmField()) : 0u;
+  if (op == 0x86u) {
+    unsigned mask = GprBit8(insn.rex != 0, insn.RegField());
+    if (insn.Mod() == 3u) mask |= GprBit8(insn.rex != 0, insn.RmField());
+    return mask;
+  }
+  if (op == 0x87u) {
+    unsigned mask = 1u << insn.RegField();
+    if (insn.Mod() == 3u) mask |= (1u << insn.RmField());
+    return mask;
+  }
+  if (op < 0x38u) {
+    const unsigned char lo = op & 0x07u;
+    if (lo == 0u) return insn.Mod() == 3u ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+    if (lo == 1u) return insn.Mod() == 3u ? (1u << insn.RmField()) : 0u;
+    if (lo == 2u) return GprBit8(insn.rex != 0, insn.RegField());
+    if (lo == 3u) return 1u << insn.RegField();
+    if (lo == 4u || lo == 5u) return 1u << 0;
+  }
+  if (op == 0x80u || op == 0x82u) {
+    const unsigned ext = (insn.modrm >> 3) & 7u;
+    return (ext != 7u && insn.Mod() == 3u) ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+  }
+  if (op == 0x81u || op == 0x83u) {
+    const unsigned ext = (insn.modrm >> 3) & 7u;
+    return (ext != 7u && insn.Mod() == 3u) ? (1u << insn.RmField()) : 0u;
+  }
+  if (op == 0xc0u || op == 0xc6u || op == 0xd0u || op == 0xd2u) {
+    return insn.Mod() == 3u ? GprBit8(insn.rex != 0, insn.RmField()) : 0u;
+  }
+  if (op == 0xc1u || op == 0xc7u || op == 0xd1u || op == 0xd3u) {
+    return insn.Mod() == 3u ? (1u << insn.RmField()) : 0u;
+  }
+  if (op == 0xf6u || op == 0xf7u) {
+    const unsigned ext = (insn.modrm >> 3) & 7u;
+    if (ext <= 1u) return 0u;  // test
+    if (ext <= 3u) {
+      if (insn.Mod() != 3u) return 0u;
+      return (op == 0xf6u) ? GprBit8(insn.rex != 0, insn.RmField()) : (1u << insn.RmField());
+    }
+    return (1u << 0) | (1u << 2);  // mul/imul/div/idiv
+  }
+  if (op == 0xc9u) return (1u << 4) | (1u << 5);  // leave
+  return 0u;
 }
 
 bool MatchMasked(const unsigned char* actual, const unsigned char* pattern, std::size_t len,
@@ -521,76 +865,253 @@ constexpr std::array<std::int16_t, 78> kSoundDtorPattern{{
     0x81, 0xc1, 0xd8, 0x00, 0x00, 0x00, 0xe8, -1,   -1,   -1,   -1,   0x48, 0x8b, 0xcf, 0xe8, -1,
     -1,   -1,   -1,   0xf6, 0xc3, 0x01, 0x74, 0x0d, 0xba, 0xf8, 0x00, 0x00, 0x00, 0x48}};
 
-// Finds `mov <reg>, [rip+disp32]` (target in writable .data), followed by
-// `add <same_reg>, 0xc0` AND verifies the Wwise map bucket count (+0x30),
-// bucket pointer (+0x28), and CAkIndexable key (+0x10) layout used by natural_probe.
+struct UniqueRva {
+  std::uintptr_t value = 0;
+  std::uint32_t count = 0;
+  void Add(std::uintptr_t rva) noexcept {
+    if (count == 0) {
+      value = rva;
+      count = 1;
+    } else if (value != rva) {
+      ++count;
+    }
+  }
+  bool Unique() const noexcept { return count == 1 && value != 0; }
+};
+
+// Decodes ExecuteActionOnEvent instruction-by-instruction and proves the full
+// register dataflow chain:
+//   mov <reg>, [rip+g_pIndex] -> add/lea <map>, <reg>+0xc0 ->
+//   mov r32, [<map>+0x30] (count) & mov <buckets>, [<map>+0x28] ->
+//   mov <node>, [<buckets>+<idx>*8] -> cmp [<node>+0x10], r32 (key)
+// without any intervening clobber of tracked registers.
 bool FindIndexGlobalInExecuteAction(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
                                     std::uintptr_t fn_rva, std::uintptr_t& out_global_rva) noexcept {
   out_global_rva = 0;
-  std::array<unsigned char, 0x70> code{};
-  const std::size_t len = std::min(code.size(), pe.image_size - fn_rva);
-  if (len < 0x50 || !ReadRva(pe, reader, ctx, fn_rva, code.data(), len)) return false;
+  std::size_t max_len = 0x70u;
+  std::uintptr_t fn_end = 0;
+  if (FindFunctionExtentWithChains(pe, reader, ctx, fn_rva, fn_end) && fn_end > fn_rva) {
+    max_len = std::min<std::size_t>(fn_end - fn_rva, 0x90u);
+  }
+  std::array<unsigned char, 0x90> code{};
+  const std::size_t len = std::min(max_len, pe.image_size - fn_rva);
+  if (len < 0x38u || !ReadRva(pe, reader, ctx, fn_rva, code.data(), len)) return false;
 
-  for (std::size_t i = 0; i + 7 <= len; ++i) {
-    const unsigned char rex = code[i];
-    if ((rex != 0x48 && rex != 0x4c) || code[i + 1] != 0x8b) continue;
-    const unsigned char modrm = code[i + 2];
-    if ((modrm & 0xc7u) != 0x05u) continue;
-    const unsigned reg = ((rex == 0x4c ? 8u : 0u) | ((modrm >> 3) & 7u));
-    std::uintptr_t target_rva = 0;
-    if (!SafeRipTargetRva(fn_rva + i + 7u, ReadI32(code.data() + i + 3u), pe.image_size,
-                          target_rva)) {
-      continue;
-    }
-    if (!pe.InWritableData(target_rva, 8)) continue;
+  int loaded_reg = -1;
+  std::uintptr_t loaded_global = 0;
+  int map_reg = -1;
+  std::uintptr_t map_global = 0;
+  bool saw_count_30 = false;
+  bool saw_buckets_28 = false;
+  int buckets_reg = -1;
+  int node_reg = -1;
+  bool saw_key_10 = false;
 
-    // Look for `add <reg>, 0xc0` within 16 bytes.
-    const unsigned char add_rex = reg >= 8 ? 0x49u : 0x48u;
-    const unsigned char add_modrm = static_cast<unsigned char>(0xc0u | (reg & 7u));
-    const std::size_t add_end = std::min(len, i + 7u + 16u + 7u);
-    std::size_t add_pos = 0;
-    for (std::size_t j = i + 7u; j + 7u <= add_end; ++j) {
-      if (code[j] == add_rex && code[j + 1] == 0x81u && code[j + 2] == add_modrm &&
-          code[j + 3] == 0xc0u && code[j + 4] == 0x00u && code[j + 5] == 0x00u &&
-          code[j + 6] == 0x00u) {
-        add_pos = j + 7u;
-        break;
+  UniqueRva found{};
+  std::size_t pos = 0;
+  while (pos < len) {
+    X64Insn insn{};
+    if (!DecodeX64(code.data() + pos, len - pos, insn)) break;
+    const std::size_t next_pos = pos + insn.len;
+    if (!insn.is_0f && (insn.op == 0xc3u || insn.op == 0xccu)) break;
+
+    bool set_loaded = false;
+    bool set_map = false;
+    bool set_buckets = false;
+    bool set_node = false;
+
+    // 1. `mov r64, qword ptr [rip+disp32]` targeting writable .data.
+    if (!insn.is_0f && insn.op == 0x8bu && insn.RexW() && insn.IsRipRel()) {
+      std::uintptr_t target_rva = 0;
+      if (SafeRipTargetRva(fn_rva + next_pos, static_cast<std::int32_t>(insn.disp), pe.image_size,
+                           target_rva) &&
+          pe.InWritableData(target_rva, 8)) {
+        loaded_reg = static_cast<int>(insn.RegField());
+        loaded_global = target_rva;
+        set_loaded = true;
       }
     }
-    if (!add_pos) continue;
 
-    // Verify the hash table layout reads after add: `[<reg>+0x30]` (count),
-    // `[<reg>+0x28]` (buckets ptr), and `cmp [<node>+0x10], ...` (key).
-    bool saw_count_30 = false, saw_buckets_28 = false, saw_key_10 = false;
-    const unsigned char rm_bits = static_cast<unsigned char>(reg & 7u);
-    for (std::size_t k = add_pos; k + 3u <= len; ++k) {
-      // `mov r32, [<reg>+0x30]` -> optional REX(0x41/0x44/0x45) + 8b + (0x40|dst<<3|rm_bits) + 0x30
-      if (code[k] == 0x8bu && (code[k + 1] & 0xc7u) == (0x40u | rm_bits) && code[k + 2] == 0x30u) {
-        const bool prev_rex_b = k > add_pos && (code[k - 1] & 0xf0u) == 0x40u && (code[k - 1] & 1u);
-        if (prev_rex_b == (reg >= 8)) saw_count_30 = true;
+    // 2. `add <loaded_reg>, 0xc0` or `lea <dst>, [<loaded_reg>+0xc0]`.
+    if (loaded_reg >= 0) {
+      if (!insn.is_0f && insn.op == 0x81u && insn.RexW() && insn.Mod() == 3u &&
+          ((insn.modrm >> 3) & 7u) == 0u && static_cast<int>(insn.RmField()) == loaded_reg &&
+          insn.imm == 0xc0) {
+        map_reg = loaded_reg;
+        map_global = loaded_global;
+        saw_count_30 = false;
+        saw_buckets_28 = false;
+        buckets_reg = -1;
+        node_reg = -1;
+        saw_key_10 = false;
+        set_map = true;
+      } else if (!insn.is_0f && insn.op == 0x8du && insn.RexW() && insn.disp == 0xc0) {
+        unsigned base = 0;
+        if (insn.IsSimpleBaseMem(base) && static_cast<int>(base) == loaded_reg) {
+          map_reg = static_cast<int>(insn.RegField());
+          map_global = loaded_global;
+          saw_count_30 = false;
+          saw_buckets_28 = false;
+          buckets_reg = -1;
+          node_reg = -1;
+          saw_key_10 = false;
+          set_map = true;
+        }
       }
-      // `mov r64, [<reg>+0x28]` -> REX.W (0x48/0x49/0x4c/0x4d) + 8b + (0x40|dst<<3|rm_bits) + 0x28
-      if (k + 4u <= len && (code[k] & 0xf8u) == 0x48u &&
-          static_cast<bool>(code[k] & 1u) == (reg >= 8) && code[k + 1] == 0x8bu &&
-          (code[k + 2] & 0xc7u) == (0x40u | rm_bits) && code[k + 3] == 0x28u) {
+    }
+
+    // 3. Reads bound strictly to `map_reg`, `buckets_reg`, and `node_reg`.
+    if (map_reg >= 0 && !set_map) {
+      unsigned base = 0;
+      if (!insn.is_0f && insn.op == 0x8bu && !insn.RexW() && !insn.p66 &&
+          insn.IsSimpleBaseMem(base) && static_cast<int>(base) == map_reg && insn.disp == 0x30) {
+        saw_count_30 = true;
+      } else if (!insn.is_0f && insn.op == 0x8bu && insn.RexW() &&
+                 insn.IsSimpleBaseMem(base) && static_cast<int>(base) == map_reg &&
+                 insn.disp == 0x28) {
         saw_buckets_28 = true;
+        buckets_reg = static_cast<int>(insn.RegField());
+        node_reg = -1;
+        set_buckets = true;
       }
-      // `cmp [<node>+0x10], r32` -> 39 + (0x40|...) + 0x10
-      if (saw_buckets_28 && code[k] == 0x39u && (code[k + 1] & 0xc0u) == 0x40u &&
-          code[k + 2] == 0x10u) {
+    }
+    if (buckets_reg >= 0 && !set_buckets && !insn.is_0f && insn.op == 0x8bu && insn.RexW() &&
+        insn.Mod() == 0u && insn.has_sib && insn.SibScale() == 3u &&
+        static_cast<int>(insn.SibBase()) == buckets_reg && insn.SibIndex() != 4u) {
+      node_reg = static_cast<int>(insn.RegField());
+      set_node = true;
+    }
+    if (node_reg >= 0 && !set_node && !insn.is_0f && (insn.op == 0x39u || insn.op == 0x3bu) &&
+        !insn.RexW() && !insn.p66) {
+      unsigned base = 0;
+      if (insn.IsSimpleBaseMem(base) && static_cast<int>(base) == node_reg && insn.disp == 0x10) {
         saw_key_10 = true;
       }
     }
-    if (saw_count_30 && saw_buckets_28 && saw_key_10) {
-      out_global_rva = target_rva;
+
+    if (map_reg >= 0 && saw_count_30 && saw_buckets_28 && saw_key_10) {
+      found.Add(map_global);
+      map_reg = -1;
+      buckets_reg = -1;
+      node_reg = -1;
+      saw_count_30 = saw_buckets_28 = saw_key_10 = false;
+    }
+
+    // 4. Invalidate any tracked register overwritten by this instruction.
+    const unsigned written = GprWriteMask(insn);
+    if (!set_loaded && loaded_reg >= 0 && (written & (1u << static_cast<unsigned>(loaded_reg)))) {
+      loaded_reg = -1;
+      loaded_global = 0;
+    }
+    if (!set_map && map_reg >= 0 && (written & (1u << static_cast<unsigned>(map_reg)))) {
+      map_reg = -1;
+      map_global = 0;
+      saw_count_30 = saw_buckets_28 = saw_key_10 = false;
+      buckets_reg = -1;
+      node_reg = -1;
+    }
+    if (!set_buckets && buckets_reg >= 0 && (written & (1u << static_cast<unsigned>(buckets_reg)))) {
+      buckets_reg = -1;
+    }
+    if (!set_node && node_reg >= 0 && (written & (1u << static_cast<unsigned>(node_reg)))) {
+      node_reg = -1;
+    }
+
+    pos = next_pos;
+  }
+
+  if (!found.Unique()) return false;
+  out_global_rva = found.value;
+  return true;
+}
+
+// Updates `this_mask` and `zero_mask` register sets across a single x64 instruction.
+void StepCtorRegMasks(const X64Insn& insn, unsigned& this_mask, unsigned& zero_mask) noexcept {
+  // Check `xor r32, r32` / `xor r64, r64` (self-zeroing) or `mov r, 0`.
+  if (!insn.is_0f && (insn.op == 0x31u || insn.op == 0x33u) && !insn.p66 && insn.Mod() == 3u &&
+      insn.RegField() == insn.RmField()) {
+    const unsigned dst = 1u << insn.RmField();
+    zero_mask |= dst;
+    this_mask &= ~dst;
+    return;
+  }
+  if (!insn.is_0f && insn.op >= 0xb8u && insn.op <= 0xbfu && !insn.p66 && insn.imm == 0) {
+    const unsigned dst = 1u << ((insn.RexB() ? 8u : 0u) | static_cast<unsigned>(insn.op - 0xb8u));
+    zero_mask |= dst;
+    this_mask &= ~dst;
+    return;
+  }
+  if (!insn.is_0f && insn.op == 0xc7u && !insn.p66 && insn.Mod() == 3u &&
+      ((insn.modrm >> 3) & 7u) == 0u && insn.imm == 0) {
+    const unsigned dst = 1u << insn.RmField();
+    zero_mask |= dst;
+    this_mask &= ~dst;
+    return;
+  }
+  // Propagate `mov r64, r64`.
+  if (!insn.is_0f && (insn.op == 0x89u || insn.op == 0x8bu) && insn.RexW() && insn.Mod() == 3u) {
+    const unsigned src = (insn.op == 0x89u) ? insn.RegField() : insn.RmField();
+    const unsigned dst = (insn.op == 0x89u) ? insn.RmField() : insn.RegField();
+    const unsigned dst_bit = 1u << dst;
+    if (this_mask & (1u << src)) this_mask |= dst_bit;
+    else this_mask &= ~dst_bit;
+    if (zero_mask & (1u << src)) zero_mask |= dst_bit;
+    else zero_mask &= ~dst_bit;
+    return;
+  }
+  const unsigned written = GprWriteMask(insn);
+  this_mask &= ~written;
+  zero_mask &= ~written;
+}
+
+bool IsZeroStoreToThisOffset(const X64Insn& insn, unsigned this_mask, unsigned zero_mask,
+                             std::int64_t& out_offset) noexcept {
+  unsigned base = 0;
+  if (insn.is_0f || !insn.RexW() || !insn.IsSimpleBaseMem(base)) return false;
+  if (!(this_mask & (1u << base))) return false;
+  if (insn.op == 0x89u && (zero_mask & (1u << insn.RegField()))) {
+    out_offset = insn.disp;
+    return true;
+  }
+  if (insn.op == 0xc7u && ((insn.modrm >> 3) & 7u) == 0u && insn.imm == 0) {
+    out_offset = insn.disp;
+    return true;
+  }
+  return false;
+}
+
+// Verifies a subobject constructor zeroes qword `[this + field_offset]`.
+bool VerifyCtorZeroesField(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
+                           std::uintptr_t ctor_rva, std::int64_t field_offset) noexcept {
+  if (!pe.InCode(ctor_rva, 8)) return false;
+  std::array<unsigned char, 0x40> code{};
+  const std::size_t len = std::min(code.size(), pe.image_size - ctor_rva);
+  if (len < 8 || !ReadRva(pe, reader, ctx, ctor_rva, code.data(), len)) return false;
+
+  unsigned this_mask = 1u << 1;  // rcx
+  unsigned zero_mask = 0u;
+  std::size_t pos = 0;
+  while (pos < len) {
+    X64Insn insn{};
+    if (!DecodeX64(code.data() + pos, len - pos, insn)) break;
+    if (!insn.is_0f && (insn.op == 0xc3u || insn.op == 0xccu)) break;
+    std::int64_t off = 0;
+    if (IsZeroStoreToThisOffset(insn, this_mask, zero_mask, off) && off == field_offset) {
       return true;
     }
+    StepCtorRegMasks(insn, this_mask, zero_mask);
+    pos += insn.len;
   }
   return false;
 }
 
 // Verifies that the CAkBus ctor match is preceded by `call CAkBusBase::ctor`
-// which chains into `CAkParameterNodeBase::ctor` zeroing +0x68 (sis) and +0xa8 (authored).
+// forwarding `this` unchanged into `CAkParameterNodeBase::ctor`, and proves
+// all four fields read by natural_probe are zero-initialized on `this`:
+//   +0x28 (states, via sub-ctor at [this+0x18] zeroing +0x10, or direct)
+//   +0x38 (rtpc, via sub-ctor at [this+0x30] zeroing +0x08, or direct)
+//   +0x68 (sis, direct zero store on `this`)
+//   +0xa8 (authored, direct zero store on `this`)
 bool VerifyBusBasePropertyLayout(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
                                  std::uintptr_t bus_ctor_match_rva) noexcept {
   if (bus_ctor_match_rva < 5) return false;
@@ -602,41 +1123,103 @@ bool VerifyBusBasePropertyLayout(const PeLayout& pe, TargetMemoryReader reader, 
   std::uintptr_t bus_base_rva = 0;
   if (!SafeRipTargetRva(bus_ctor_match_rva, ReadI32(call_bytes.data() + 1u), pe.image_size,
                         bus_base_rva) ||
-      !pe.InCode(bus_base_rva, 0x20)) {
+      !pe.InCode(bus_base_rva, 0x10)) {
     return false;
   }
-  std::array<unsigned char, 0x20> base_code{};
-  if (!ReadRva(pe, reader, ctx, bus_base_rva, base_code.data(), base_code.size())) return false;
+  std::array<unsigned char, 0x30> base_code{};
+  const std::size_t base_len = std::min(base_code.size(), pe.image_size - bus_base_rva);
+  if (base_len < 0x10 || !ReadRva(pe, reader, ctx, bus_base_rva, base_code.data(), base_len)) {
+    return false;
+  }
 
-  // Locate the first `e8 <rel32>` inside CAkBusBase::ctor -> CAkParameterNodeBase::ctor.
+  // Decode CAkBusBase::ctor to its first `call rel32`, requiring `rcx` to still hold `this`.
   std::uintptr_t param_base_rva = 0;
-  for (std::size_t i = 0; i + 5u <= base_code.size(); ++i) {
-    if (base_code[i] != 0xe8u) continue;
-    std::uintptr_t callee = 0;
-    if (SafeRipTargetRva(bus_base_rva + i + 5u, ReadI32(base_code.data() + i + 1u), pe.image_size,
-                         callee) &&
-        pe.InCode(callee, 0xc0)) {
+  unsigned base_this = 1u << 1;  // rcx
+  unsigned base_zero = 0u;
+  std::size_t pos = 0;
+  while (pos < base_len) {
+    X64Insn insn{};
+    if (!DecodeX64(base_code.data() + pos, base_len - pos, insn)) break;
+    const std::size_t next_pos = pos + insn.len;
+    if (!insn.is_0f && (insn.op == 0xc3u || insn.op == 0xccu)) break;
+    if (!insn.is_0f && insn.op == 0xe8u) {
+      if (!(base_this & (1u << 1))) return false;
+      std::uintptr_t callee = 0;
+      if (!SafeRipTargetRva(bus_base_rva + next_pos, static_cast<std::int32_t>(insn.imm),
+                            pe.image_size, callee) ||
+          !pe.InCode(callee, 0x20)) {
+        return false;
+      }
       param_base_rva = callee;
       break;
     }
+    StepCtorRegMasks(insn, base_this, base_zero);
+    pos = next_pos;
   }
   if (!param_base_rva) return false;
 
-  std::array<unsigned char, 0xc0> param_code{};
-  if (!ReadRva(pe, reader, ctx, param_base_rva, param_code.data(), param_code.size())) return false;
-
-  // Verify `mov qword ptr [<this>+0x68], <zero_reg>` and `mov qword ptr [<this>+0xa8], <zero_reg>`.
-  bool saw_68 = false, saw_a8 = false;
-  for (std::size_t i = 0; i + 4u <= param_code.size(); ++i) {
-    if ((param_code[i] & 0xf8u) != 0x48u || param_code[i + 1] != 0x89u) continue;
-    const unsigned char modrm = param_code[i + 2];
-    if ((modrm & 0xc0u) == 0x40u && param_code[i + 3] == 0x68u) saw_68 = true;
-    if (i + 7u <= param_code.size() && (modrm & 0xc0u) == 0x80u &&
-        ReadU32(param_code.data() + i + 3u) == 0xa8u) {
-      saw_a8 = true;
-    }
+  std::array<unsigned char, 0x100> param_code{};
+  const std::size_t param_len = std::min(param_code.size(), pe.image_size - param_base_rva);
+  if (param_len < 0x20 || !ReadRva(pe, reader, ctx, param_base_rva, param_code.data(), param_len)) {
+    return false;
   }
-  return saw_68 && saw_a8;
+
+  unsigned this_mask = 1u << 1;  // rcx
+  unsigned zero_mask = 0u;
+  bool rcx_is_subobj = false;
+  std::int64_t rcx_subobj_offset = 0;
+  bool saw_states_28 = false;
+  bool saw_rtpc_38 = false;
+  bool saw_sis_68 = false;
+  bool saw_authored_a8 = false;
+
+  pos = 0;
+  while (pos < param_len) {
+    X64Insn insn{};
+    if (!DecodeX64(param_code.data() + pos, param_len - pos, insn)) break;
+    const std::size_t next_pos = pos + insn.len;
+    if (!insn.is_0f && (insn.op == 0xc3u || insn.op == 0xccu)) break;
+
+    std::int64_t off = 0;
+    if (IsZeroStoreToThisOffset(insn, this_mask, zero_mask, off)) {
+      if (off == 0x28) saw_states_28 = true;
+      else if (off == 0x38) saw_rtpc_38 = true;
+      else if (off == 0x68) saw_sis_68 = true;
+      else if (off == 0xa8) saw_authored_a8 = true;
+    }
+
+    bool set_subobj = false;
+    if (!insn.is_0f && insn.op == 0x8du && insn.RexW() && insn.RegField() == 1u) {
+      unsigned base = 0;
+      if (insn.IsSimpleBaseMem(base) && (this_mask & (1u << base))) {
+        rcx_is_subobj = true;
+        rcx_subobj_offset = insn.disp;
+        set_subobj = true;
+      }
+    }
+
+    if (!insn.is_0f && insn.op == 0xe8u && rcx_is_subobj) {
+      std::uintptr_t sub_ctor = 0;
+      if (SafeRipTargetRva(param_base_rva + next_pos, static_cast<std::int32_t>(insn.imm),
+                           pe.image_size, sub_ctor)) {
+        if (rcx_subobj_offset == 0x18 && VerifyCtorZeroesField(pe, reader, ctx, sub_ctor, 0x10)) {
+          saw_states_28 = true;
+        } else if (rcx_subobj_offset == 0x30 &&
+                   VerifyCtorZeroesField(pe, reader, ctx, sub_ctor, 0x08)) {
+          saw_rtpc_38 = true;
+        }
+      }
+    }
+
+    StepCtorRegMasks(insn, this_mask, zero_mask);
+    if (!set_subobj && (GprWriteMask(insn) & (1u << 1))) {
+      rcx_is_subobj = false;
+      rcx_subobj_offset = 0;
+    }
+    pos = next_pos;
+  }
+
+  return saw_states_28 && saw_rtpc_38 && saw_sis_68 && saw_authored_a8;
 }
 
 bool ValidateVtablePointers(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
@@ -703,20 +1286,6 @@ void ScanSectionChunks(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
     offset += step;
   }
 }
-
-struct UniqueRva {
-  std::uintptr_t value = 0;
-  std::uint32_t count = 0;
-  void Add(std::uintptr_t rva) noexcept {
-    if (count == 0) {
-      value = rva;
-      count = 1;
-    } else if (value != rva) {
-      ++count;
-    }
-  }
-  bool Unique() const noexcept { return count == 1 && value != 0; }
-};
 
 struct UniqueSourceContext {
   std::uintptr_t primary = 0;
@@ -926,9 +1495,9 @@ bool ResolveQueuePostEvent(const PeLayout& pe, TargetMemoryReader reader, void* 
                            std::uintptr_t& out_queue_rva) {
   out_queue_rva = 0;
   // Require verified .pdata bounds so scanning can never bleed past PostEvent.
-  std::uintptr_t fn_begin = 0, fn_end = 0;
-  if (!FindRuntimeFunctionBounds(pe, reader, ctx, post_event_rva, fn_begin, fn_end) ||
-      fn_begin != post_event_rva || fn_end <= post_event_rva) {
+  std::uintptr_t fn_end = 0;
+  if (!FindFunctionExtentWithChains(pe, reader, ctx, post_event_rva, fn_end) ||
+      fn_end <= post_event_rva) {
     return false;
   }
   const std::size_t len = std::min<std::size_t>(fn_end - post_event_rva, 0x200u);
@@ -936,28 +1505,48 @@ bool ResolveQueuePostEvent(const PeLayout& pe, TargetMemoryReader reader, void* 
   std::vector<unsigned char> code(len);
   if (!ReadRva(pe, reader, ctx, post_event_rva, code.data(), code.size())) return false;
 
-  // Match the 7-argument stack-slot store (`mov [rsp+0x20], rax`) immediately
-  // preceding `call rel32`, and verify the callee is a .pdata function entry
-  // matching the full masked QueuePostEvent ABI signature.
-  constexpr std::array<unsigned char, 6> kCallSitePrefix{{0x48, 0x89, 0x44, 0x24, 0x20, 0xe8}};
+  // Decode PostEvent instruction-by-instruction and require all three outgoing
+  // Win64 stack arguments for QueuePostEvent ([rsp+0x20] qword cookie,
+  // [rsp+0x28] qword external_sources, [rsp+0x30] dword playing_id, and NO
+  // [rsp+0x38] 8th-argument store) immediately preceding `call rel32`.
   const std::uintptr_t expected_index_addr = pe.image_base + expected_index_rva;
   UniqueRva candidate{};
-  for (std::size_t i = 0; i + 10u <= code.size(); ++i) {
-    if (std::memcmp(code.data() + i, kCallSitePrefix.data(), kCallSitePrefix.size()) != 0) continue;
-    std::uintptr_t callee = 0;
-    if (!SafeRipTargetRva(post_event_rva + i + 10u, ReadI32(code.data() + i + 6u), pe.image_size,
-                          callee) ||
-        !pe.InCode(callee, kQueuePostEventPattern.size())) {
-      continue;
+  bool stored_arg5 = false;
+  bool stored_arg6 = false;
+  bool stored_arg7 = false;
+  bool stored_arg8 = false;
+  std::size_t pos = 0;
+  while (pos < code.size()) {
+    X64Insn insn{};
+    if (!DecodeX64(code.data() + pos, code.size() - pos, insn)) break;
+    const std::size_t next_pos = pos + insn.len;
+    if (!insn.is_0f && (insn.op == 0xc3u || insn.op == 0xccu)) break;
+
+    if (!insn.is_0f && (insn.op == 0x89u || insn.op == 0xc7u) && insn.IsRspMem()) {
+      if (insn.RexW() && insn.disp == 0x20) stored_arg5 = true;
+      else if (insn.RexW() && insn.disp == 0x28) stored_arg6 = true;
+      else if (!insn.RexW() && !insn.p66 && insn.disp == 0x30) stored_arg7 = true;
+      else if (insn.disp == 0x38) stored_arg8 = true;
+    } else if (!insn.is_0f && insn.op == 0xe8u) {
+      if (stored_arg5 && stored_arg6 && stored_arg7 && !stored_arg8) {
+        std::uintptr_t callee = 0;
+        std::uintptr_t callee_end = 0;
+        if (SafeRipTargetRva(post_event_rva + next_pos, static_cast<std::int32_t>(insn.imm),
+                             pe.image_size, callee) &&
+            pe.InCode(callee, kQueuePostEventPattern.size()) &&
+            FindFunctionExtentWithChains(pe, reader, ctx, callee, callee_end) &&
+            callee_end > callee &&
+            VerifyQueuePostEvent(pe.image_base + callee, expected_index_addr, reader, ctx,
+                                 callee_end - callee)) {
+          candidate.Add(callee);
+        }
+      }
+      stored_arg5 = stored_arg6 = stored_arg7 = stored_arg8 = false;
+    } else if (!insn.is_0f && (insn.op == 0xe9u || insn.op == 0xebu)) {
+      stored_arg5 = stored_arg6 = stored_arg7 = stored_arg8 = false;
     }
-    std::uintptr_t callee_begin = 0, callee_end = 0;
-    if (!FindRuntimeFunctionBounds(pe, reader, ctx, callee, callee_begin, callee_end) ||
-        callee_begin != callee) {
-      continue;
-    }
-    if (VerifyQueuePostEvent(pe.image_base + callee, expected_index_addr, reader, ctx)) {
-      candidate.Add(callee);
-    }
+
+    pos = next_pos;
   }
   if (!candidate.Unique()) return false;
   out_queue_rva = candidate.value;
@@ -1138,11 +1727,33 @@ bool VerifyMotionSourceExecute(std::uintptr_t addr, TargetMemoryReader reader,
 }
 
 bool VerifyQueuePostEvent(std::uintptr_t addr, std::uintptr_t expected_index_addr,
-                          TargetMemoryReader reader, void* reader_context) noexcept {
+                          TargetMemoryReader reader, void* reader_context,
+                          std::size_t max_scan_bytes) noexcept {
   if (!addr || !reader) return false;
-  std::array<unsigned char, kQueuePostEventPattern.size()> actual{};
-  if (!reader(reader_context, addr, actual.data(), actual.size())) return false;
-  if (!MatchPattern(actual.data(), kQueuePostEventPattern.data(), actual.size())) return false;
+  const std::size_t target_len =
+      std::min<std::size_t>(std::max<std::size_t>(max_scan_bytes, kQueuePostEventPattern.size()),
+                            0x240u);
+  std::array<unsigned char, 0x240> actual{};
+  std::size_t len = 0;
+  if (reader(reader_context, addr, actual.data(), target_len)) {
+    len = target_len;
+  } else {
+    if (!reader(reader_context, addr, actual.data(), kQueuePostEventPattern.size())) return false;
+    len = kQueuePostEventPattern.size();
+    while (len < target_len) {
+      const std::size_t step = std::min<std::size_t>(16u, target_len - len);
+      std::uintptr_t next_addr = 0;
+      if (!SafeAddOffset(addr, len, next_addr) ||
+          !reader(reader_context, next_addr, actual.data() + len, step)) {
+        break;
+      }
+      len += step;
+    }
+  }
+
+  if (!MatchPattern(actual.data(), kQueuePostEventPattern.data(), kQueuePostEventPattern.size())) {
+    return false;
+  }
   if (expected_index_addr) {
     std::uintptr_t load_end = 0, target = 0;
     if (!SafeAddOffset(addr, 0x1cu + 4u, load_end) ||
@@ -1151,7 +1762,76 @@ bool VerifyQueuePostEvent(std::uintptr_t addr, std::uintptr_t expected_index_add
       return false;
     }
   }
-  return true;
+
+  // Decode the prologue to compute the exact Win64 stack frame shift (pushes +
+  // `sub rsp, imm`), then walk the body instruction-by-instruction to prove
+  // QueuePostEvent consumes exactly the three stack arguments our 7-parameter
+  // ObservePost detour forwards:
+  //   arg5 (void* cookie, qword)           = [rsp + frame_delta + 0x28]
+  //   arg6 (void* external_sources, qword) = [rsp + frame_delta + 0x30]
+  //   arg7 (uint32_t playing_id, dword)    = [rsp + frame_delta + 0x38]
+  // and reads no 8th+ stack argument ([rsp + frame_delta + 0x40] or higher).
+  std::int64_t frame_delta = 0;
+  std::int64_t sub_imm = 0;
+  bool prologue_done = false;
+  bool in_epilogue = false;
+  bool saw_arg5 = false;
+  bool saw_arg6 = false;
+  bool saw_arg7 = false;
+  bool saw_extra_arg = false;
+
+  std::size_t pos = 0;
+  while (pos < len) {
+    X64Insn insn{};
+    if (!DecodeX64(actual.data() + pos, len - pos, insn)) break;
+    const std::size_t next_pos = pos + insn.len;
+    if (!insn.is_0f && insn.op == 0xccu) break;  // int3 end-of-function padding
+
+    if (!prologue_done) {
+      if (!insn.is_0f && insn.op >= 0x50u && insn.op <= 0x57u) {
+        frame_delta += 8;
+      } else if (!insn.is_0f && (insn.op == 0x83u || insn.op == 0x81u) && insn.RexW() &&
+                 insn.Mod() == 3u && ((insn.modrm >> 3) & 7u) == 5u && insn.RmField() == 4u &&
+                 insn.imm > 0) {
+        sub_imm = insn.imm;
+        frame_delta += sub_imm;
+        prologue_done = true;
+      }
+      pos = next_pos;
+      continue;
+    }
+
+    if (!insn.is_0f && (insn.op == 0x83u || insn.op == 0x81u) && insn.RexW() &&
+        insn.Mod() == 3u && ((insn.modrm >> 3) & 7u) == 0u && insn.RmField() == 4u &&
+        insn.imm == sub_imm) {
+      in_epilogue = true;
+      pos = next_pos;
+      continue;
+    }
+    if (!insn.is_0f && insn.op == 0xc3u) {
+      in_epilogue = false;
+      pos = next_pos;
+      continue;
+    }
+
+    if (!in_epilogue && insn.IsRspMem()) {
+      const std::int64_t arg5_off = frame_delta + 0x28;
+      const std::int64_t arg6_off = frame_delta + 0x30;
+      const std::int64_t arg7_off = frame_delta + 0x38;
+      const std::int64_t extra_off = frame_delta + 0x40;
+      if (insn.disp >= extra_off) {
+        saw_extra_arg = true;
+      } else if (!insn.is_0f && insn.op == 0x8bu) {
+        if (insn.RexW() && insn.disp == arg5_off) saw_arg5 = true;
+        else if (insn.RexW() && insn.disp == arg6_off) saw_arg6 = true;
+        else if (!insn.RexW() && !insn.p66 && insn.disp == arg7_off) saw_arg7 = true;
+      }
+    }
+
+    pos = next_pos;
+  }
+
+  return prologue_done && frame_delta >= 0x20 && saw_arg5 && saw_arg6 && saw_arg7 && !saw_extra_arg;
 }
 
 bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, void* reader_context,
@@ -1180,6 +1860,7 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
   out.wwise_events = {};
   out.wwise_events.post_event = 0;
   out.wwise_events.queue_post_event = 0;
+  out.wwise_events.wwise_index_global = 0;
   out.wwise_events.execute_action_on_event = 0;
   out.wwise_events.set_rtpc = 0;
   out.wwise_events.set_switch = 0;
@@ -1270,6 +1951,7 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
       out.failure_stage = "wwise_index_global";
       return false;
     }
+    out.wwise_events.wwise_index_global = out.wwise_index_global_rva;
     ResolveQueuePostEvent(pe, reader, reader_context, out.wwise_events.post_event,
                           out.wwise_index_global_rva, out.wwise_events.queue_post_event);
 
