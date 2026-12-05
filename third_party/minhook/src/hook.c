@@ -73,9 +73,11 @@ typedef struct _HOOK_ENTRY
 // Suspended threads for Freeze()/Unfreeze().
 typedef struct _FROZEN_THREADS
 {
-    LPDWORD pItems;         // Data heap
+    LPDWORD pItems;         // Data heap (thread IDs)
+    HANDLE *pHandles;       // Open suspended thread handles (parallel to pItems)
     UINT    capacity;       // Size of allocated data heap, items
     UINT    size;           // Actual number of data items
+    BOOL    suspendFailed;  // TRUE if any live thread could not be suspended
 } FROZEN_THREADS, *PFROZEN_THREADS;
 
 //-------------------------------------------------------------------------
@@ -192,7 +194,26 @@ static DWORD_PTR FindNewIP(PHOOK_ENTRY pHook, DWORD_PTR ip)
 }
 
 //-------------------------------------------------------------------------
-static BOOL ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
+static BOOL VerifyThreadContexts(const FROZEN_THREADS *pThreads)
+{
+    UINT i;
+    if (pThreads->suspendFailed)
+        return FALSE;
+    for (i = 0; i < pThreads->size; ++i)
+    {
+        HANDLE hThread = pThreads->pHandles ? pThreads->pHandles[i] : NULL;
+        if (hThread != NULL)
+        {
+            CONTEXT c;
+            c.ContextFlags = CONTEXT_CONTROL;
+            if (!GetThreadContext(hThread, &c))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static BOOL ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable, BOOL *pMatchedRange)
 {
     // If the thread suspended in the overwritten area,
     // move IP to the proper address.
@@ -212,6 +233,8 @@ static BOOL ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
     ip = enable ? FindNewIP(pHook, *pIP) : FindOldIP(pHook, *pIP);
     if (ip != 0)
     {
+        if (pMatchedRange != NULL)
+            *pMatchedRange = TRUE;
         *pIP = ip;
         if (!SetThreadContext(hThread, &c))
             return FALSE;
@@ -220,28 +243,46 @@ static BOOL ProcessThreadIP(HANDLE hThread, PHOOK_ENTRY pHook, BOOL enable)
     return TRUE;
 }
 
-static BOOL ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, BOOL enable)
+static BOOL ProcessThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, BOOL enable,
+                             UINT *pProcessedCount, BOOL *pMatchedRange)
 {
     UINT i;
-    BOOL relocated = TRUE;
+    if (pProcessedCount != NULL)
+        *pProcessedCount = 0;
+    if (pMatchedRange != NULL)
+        *pMatchedRange = FALSE;
     for (i = 0; i < pThreads->size; ++i)
     {
-        DWORD threadId = pThreads->pItems[i];
-        if (threadId == 0)
-            continue;
-        HANDLE hThread = OpenThread(THREAD_ACCESS, FALSE, threadId);
+        HANDLE hThread = pThreads->pHandles ? pThreads->pHandles[i] : NULL;
         if (hThread != NULL)
         {
-            if (!ProcessThreadIP(hThread, pHook, enable))
-                relocated = FALSE;
-            CloseHandle(hThread);
-        }
-        else
-        {
-            relocated = FALSE;
+            if (!ProcessThreadIP(hThread, pHook, enable, pMatchedRange))
+            {
+                if (pProcessedCount != NULL)
+                    *pProcessedCount = i;
+                return FALSE;
+            }
         }
     }
-    return relocated;
+    if (pProcessedCount != NULL)
+        *pProcessedCount = pThreads->size;
+    return TRUE;
+}
+
+static BOOL RollbackThreadIPs(const FROZEN_THREADS *pThreads, PHOOK_ENTRY pHook, UINT count)
+{
+    UINT i;
+    BOOL ok = TRUE;
+    for (i = 0; i < count && i < pThreads->size; ++i)
+    {
+        HANDLE hThread = pThreads->pHandles ? pThreads->pHandles[i] : NULL;
+        if (hThread != NULL)
+        {
+            if (!ProcessThreadIP(hThread, pHook, FALSE, NULL))
+                ok = FALSE;
+        }
+    }
+    return ok;
 }
 
 //-------------------------------------------------------------------------
@@ -314,15 +355,26 @@ static MH_STATUS Freeze(PFROZEN_THREADS pThreads)
 {
     MH_STATUS status = MH_OK;
 
-    pThreads->pItems   = NULL;
-    pThreads->capacity = 0;
-    pThreads->size     = 0;
+    pThreads->pItems        = NULL;
+    pThreads->pHandles      = NULL;
+    pThreads->capacity      = 0;
+    pThreads->size          = 0;
+    pThreads->suspendFailed = FALSE;
     if (!EnumerateThreads(pThreads))
     {
         status = MH_ERROR_MEMORY_ALLOC;
     }
     else if (pThreads->pItems != NULL)
     {
+        pThreads->pHandles = (HANDLE *)HeapAlloc(g_hHeap, HEAP_ZERO_MEMORY, pThreads->size * sizeof(HANDLE));
+        if (pThreads->pHandles == NULL)
+        {
+            HeapFree(g_hHeap, 0, pThreads->pItems);
+            pThreads->pItems = NULL;
+            pThreads->size = 0;
+            return MH_ERROR_MEMORY_ALLOC;
+        }
+
         UINT i;
         for (i = 0; i < pThreads->size; ++i)
         {
@@ -332,8 +384,21 @@ static MH_STATUS Freeze(PFROZEN_THREADS pThreads)
             {
                 DWORD result = SuspendThread(hThread);
                 if (result != 0xFFFFFFFF)
+                {
                     suspended = TRUE;
-                CloseHandle(hThread);
+                    pThreads->pHandles[i] = hThread;
+                }
+                else
+                {
+                    DWORD exitCode = 0;
+                    if (GetExitCodeThread(hThread, &exitCode) && exitCode == STILL_ACTIVE)
+                        pThreads->suspendFailed = TRUE;
+                    CloseHandle(hThread);
+                }
+            }
+            else if (GetLastError() == ERROR_ACCESS_DENIED)
+            {
+                pThreads->suspendFailed = TRUE;
             }
 
             if (!suspended)
@@ -350,24 +415,26 @@ static MH_STATUS Freeze(PFROZEN_THREADS pThreads)
 //-------------------------------------------------------------------------
 static VOID Unfreeze(PFROZEN_THREADS pThreads)
 {
-    if (pThreads->pItems != NULL)
+    if (pThreads->pHandles != NULL)
     {
         UINT i;
         for (i = 0; i < pThreads->size; ++i)
         {
-            DWORD threadId = pThreads->pItems[i];
-            if (threadId != 0)
+            HANDLE hThread = pThreads->pHandles[i];
+            if (hThread != NULL)
             {
-                HANDLE hThread = OpenThread(THREAD_ACCESS, FALSE, threadId);
-                if (hThread != NULL)
-                {
-                    ResumeThread(hThread);
-                    CloseHandle(hThread);
-                }
+                ResumeThread(hThread);
+                CloseHandle(hThread);
             }
         }
 
+        HeapFree(g_hHeap, 0, pThreads->pHandles);
+        pThreads->pHandles = NULL;
+    }
+    if (pThreads->pItems != NULL)
+    {
         HeapFree(g_hHeap, 0, pThreads->pItems);
+        pThreads->pItems = NULL;
     }
 }
 
@@ -407,6 +474,11 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
     LPBYTE pPatchTarget = (LPBYTE)pHook->pTarget;
 
     if (enable && pHook->removePending)
+        return MH_ERROR_MEMORY_PROTECT;
+
+    // Fail closed before modifying target instructions when enabling if any
+    // live thread could not be suspended or its context cannot be inspected.
+    if (enable && !VerifyThreadContexts(pThreads))
         return MH_ERROR_MEMORY_PROTECT;
 
     if (pHook->patchAbove)
@@ -455,9 +527,41 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
     BOOL relocated = TRUE;
     if (restored || !enable)
     {
-        relocated = ProcessThreadIPs(pThreads, pHook, enable);
-        if (!relocated)
-            pHook->relocationUncertain = TRUE;
+        UINT processed = 0;
+        BOOL matchedRange = FALSE;
+        relocated = ProcessThreadIPs(pThreads, pHook, enable, &processed, &matchedRange);
+        if (enable && !relocated)
+        {
+            // Roll back target bytes and any already-relocated threads so a failed
+            // enable never leaves the target function patched.
+            DWORD rollbackProtect = 0;
+            BOOL bytesReverted = FALSE;
+            if (VirtualProtect(pPatchTarget, patchSize, PAGE_EXECUTE_READWRITE, &rollbackProtect))
+            {
+                memcpy(pPatchTarget, pHook->backup, patchSize);
+                g_pendingProtection.address = pPatchTarget;
+                g_pendingProtection.size = patchSize;
+                g_pendingProtection.protection = HookProtectionAfterWrite(pPatchTarget, patchSize, rollbackProtect);
+                RestorePatchProtection();
+                FlushInstructionCache(GetCurrentProcess(), pPatchTarget, patchSize);
+                bytesReverted = TRUE;
+            }
+            if (!RollbackThreadIPs(pThreads, pHook, processed) || !bytesReverted)
+                pHook->relocationUncertain = TRUE;
+            if (!bytesReverted)
+            {
+                pHook->isEnabled   = TRUE;
+                pHook->queueEnable = TRUE;
+            }
+            return MH_ERROR_MEMORY_PROTECT;
+        }
+        if (!enable && (!relocated || pThreads->suspendFailed))
+        {
+            // A thread may still be inside trampoline storage; retain it permanently.
+            if (matchedRange || !relocated || pThreads->suspendFailed)
+                pHook->relocationUncertain = TRUE;
+            relocated = FALSE;
+        }
         pHook->isEnabled   = enable;
         pHook->queueEnable = enable;
     }
@@ -468,10 +572,10 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
 static MH_STATUS ReleaseHookEntry(UINT pos)
 {
     PHOOK_ENTRY pHook = &g_hooks.pItems[pos];
-    pHook->removePending = TRUE;
-    pHook->queueEnable = FALSE;
     if (pHook->relocationUncertain)
         return MH_ERROR_MEMORY_PROTECT;
+    pHook->removePending = TRUE;
+    pHook->queueEnable = FALSE;
     if (!FreeBuffer(pHook->pTrampoline))
         return MH_ERROR_MEMORY_PROTECT;
     DeleteHookEntry(pos);

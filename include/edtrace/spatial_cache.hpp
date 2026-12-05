@@ -132,11 +132,7 @@ class SpatialCache {
     }
     if (!object || object == ~std::uint64_t{0}) return;
     auto& slot = emitters_[Bucket(object)];
-    EmitterState current{};
-    if (ReadSlot(slot.seq, slot.data, current) && current.valid && current.object == object) {
-      EmitterState cleared{};
-      WriteSlot(slot.seq, slot.data, cleared);
-    }
+    RemoveEmitterIfMatch(slot.seq, slot.data, object);
   }
 
   SpatialSample Query(std::uint64_t object) const noexcept {
@@ -192,38 +188,80 @@ class SpatialCache {
   static std::size_t Bucket(std::uint64_t object) noexcept {
     return static_cast<std::size_t>((object * 11400714819323198485ULL) >> 52) & (kBuckets - 1);
   }
+  static void SpinPause() noexcept {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+  }
   template <typename T, std::size_t Words>
   static void WriteSlot(std::atomic<std::uint64_t>& seq, AtomicWords<Words>& storage, const T& value) noexcept {
     static_assert(sizeof(T) == Words * sizeof(std::uint64_t));
     std::array<std::uint64_t, Words> raw{};
     std::memcpy(raw.data(), &value, sizeof(T));
     std::uint64_t current = seq.load(std::memory_order_relaxed);
-    for (unsigned attempt = 0; attempt < 32; ++attempt) {
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
       if (current & 1u) {
+        SpinPause();
         current = seq.load(std::memory_order_relaxed);
         continue;
       }
-      if (seq.compare_exchange_weak(current, current + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+      if (seq.compare_exchange_weak(current, current + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        // Ensure the odd sequence publish cannot be reordered after payload stores on weak memory models.
+        std::atomic_thread_fence(std::memory_order_release);
         for (std::size_t i = 0; i < Words; ++i) storage.words[i].store(raw[i], std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         seq.store(current + 2, std::memory_order_release);
         return;
       }
+      SpinPause();
+    }
+  }
+  static void RemoveEmitterIfMatch(std::atomic<std::uint64_t>& seq,
+                                   AtomicWords<sizeof(EmitterState) / sizeof(std::uint64_t)>& storage,
+                                   std::uint64_t object) noexcept {
+    constexpr std::size_t Words = sizeof(EmitterState) / sizeof(std::uint64_t);
+    std::uint64_t current = seq.load(std::memory_order_relaxed);
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+      if (current & 1u) {
+        SpinPause();
+        current = seq.load(std::memory_order_relaxed);
+        continue;
+      }
+      if (seq.compare_exchange_weak(current, current + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        std::array<std::uint64_t, Words> raw{};
+        for (std::size_t i = 0; i < Words; ++i) raw[i] = storage.words[i].load(std::memory_order_relaxed);
+        EmitterState existing{};
+        std::memcpy(&existing, raw.data(), sizeof(EmitterState));
+        if (existing.valid && existing.object == object) {
+          std::atomic_thread_fence(std::memory_order_release);
+          for (std::size_t i = 0; i < Words; ++i) storage.words[i].store(0, std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        seq.store(current + 2, std::memory_order_release);
+        return;
+      }
+      SpinPause();
     }
   }
   template <typename T, std::size_t Words>
   static bool ReadSlot(const std::atomic<std::uint64_t>& seq, const AtomicWords<Words>& storage, T& out) noexcept {
     static_assert(sizeof(T) == Words * sizeof(std::uint64_t));
     std::array<std::uint64_t, Words> raw{};
-    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
       const std::uint64_t before = seq.load(std::memory_order_acquire);
-      if (before & 1u) continue;
+      if (before & 1u) {
+        SpinPause();
+        continue;
+      }
       for (std::size_t i = 0; i < Words; ++i) raw[i] = storage.words[i].load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
       if (seq.load(std::memory_order_relaxed) == before) {
         std::memcpy(&out, raw.data(), sizeof(T));
         return true;
       }
+      SpinPause();
     }
     return false;
   }

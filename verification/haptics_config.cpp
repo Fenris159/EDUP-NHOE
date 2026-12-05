@@ -192,18 +192,21 @@ void TestFullParsingEdgeCasesAndBoms() {
         Near(cfg.onfoot_scales.rhino_mining_rig, 1.60f), "SRV aspects including Scarab/thrusters/scoop/Rhino");
   Check(std::strcmp(cfg.controller_output.data(), "xinput") == 0, "Output lowercased to xinput");
 
-  // UTF-16LE BOM parsing check
+  // UTF-16LE BOM parsing check including large (>64 KiB decoded) file tail preservation
   std::string utf16;
   utf16.push_back(static_cast<char>(0xFF));
   utf16.push_back(static_cast<char>(0xFE));
-  const char* u16_src = "[Native]\r\nStrength=50\r\n[SCO]\r\nTurbulence=125\r\n";
-  for (std::size_t i = 0; u16_src[i]; ++i) {
-    utf16.push_back(u16_src[i]);
-    utf16.push_back('\0');
-  }
+  auto append_u16 = [&](const std::string& s) {
+    for (char ch : s) { utf16.push_back(ch); utf16.push_back('\0'); }
+  };
+  append_u16("[Native]\r\nStrength=50\r\n");
+  for (int i = 0; i < 1200; ++i) append_u16("; padding comment line exceeding 64 KiB UTF-16LE decoded offset\r\n");
+  append_u16("[SCO]\r\nTurbulence=125\r\n[SRV]\r\nRhinoMiningRig=175\r\n[Controller]\r\nOutput=xinput\r\n");
   const auto u16_cfg = edtrace::ParseHapticsConfigIni(utf16.data(), utf16.size());
   Check(Near(u16_cfg.native.strength, 0.50f), "UTF-16LE Native Strength=50");
-  Check(Near(u16_cfg.sco_scales.turbulence, 1.25f), "UTF-16LE SCO Turbulence=125");
+  Check(Near(u16_cfg.sco_scales.turbulence, 1.25f), "UTF-16LE tail past 64 KiB parses SCO Turbulence=125");
+  Check(Near(u16_cfg.onfoot_scales.rhino_mining_rig, 1.75f), "UTF-16LE tail past 64 KiB parses RhinoMiningRig=175");
+  Check(std::strcmp(u16_cfg.controller_output.data(), "xinput") == 0, "UTF-16LE tail past 64 KiB parses Output=xinput");
 }
 
 void TestShippedTemplateFile(const char* path) {

@@ -290,35 +290,74 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
   }
 }
 
-void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
+struct ParseState {
+  std::array<char, 64> section_buf{};
+  std::size_t section_len = 0;
   bool space_enabled_set = false, space_strength_set = false;
   bool srv_enabled_set = false, srv_strength_set = false;
-  std::string_view current_section{};
+};
+
+void ProcessLine(std::string_view raw_line, ParseState& state, HapticsConfig& config) noexcept {
+  const std::string_view line = Trim(raw_line);
+  if (line.empty() || line[0] == ';' || line[0] == '#') return;
+  if (line[0] == '[') {
+    const std::size_t close = line.find(']');
+    if (close != std::string_view::npos) {
+      const std::string_view sec = Trim(line.substr(1, close - 1));
+      const std::size_t n = std::min(sec.size(), state.section_buf.size());
+      for (std::size_t i = 0; i < n; ++i) state.section_buf[i] = sec[i];
+      state.section_len = n;
+    }
+    return;
+  }
+  const std::size_t eq = line.find('=');
+  if (eq == std::string_view::npos) return;
+  const std::string_view key = Trim(line.substr(0, eq));
+  const std::string_view value = StripInlineComment(line.substr(eq + 1));
+  const std::string_view current_section(state.section_buf.data(), state.section_len);
+  if (!current_section.empty() && !key.empty()) {
+    ApplyKeyValue(current_section, key, value, config,
+                  state.space_enabled_set, state.space_strength_set,
+                  state.srv_enabled_set, state.srv_strength_set);
+  }
+}
+
+void FinalizeParse(const ParseState& state, HapticsConfig& config) noexcept {
+  if (!state.space_enabled_set) config.space_enabled = config.onfoot_enabled;
+  if (!state.space_strength_set) config.space_strength = config.onfoot_strength;
+  if (!state.srv_enabled_set) config.srv_enabled = config.onfoot_enabled;
+  if (!state.srv_strength_set) config.srv_strength = config.onfoot_strength;
+}
+
+void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
+  ParseState state{};
   std::size_t pos = 0;
   while (pos < text.size()) {
     std::size_t end = text.find('\n', pos);
     if (end == std::string_view::npos) end = text.size();
-    std::string_view line = Trim(text.substr(pos, end - pos));
+    ProcessLine(text.substr(pos, end - pos), state, config);
     pos = end < text.size() ? end + 1 : text.size();
-    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
-    if (line[0] == '[') {
-      const std::size_t close = line.find(']');
-      if (close != std::string_view::npos) current_section = Trim(line.substr(1, close - 1));
-      continue;
-    }
-    const std::size_t eq = line.find('=');
-    if (eq == std::string_view::npos) continue;
-    const std::string_view key = Trim(line.substr(0, eq));
-    const std::string_view value = StripInlineComment(line.substr(eq + 1));
-    if (!current_section.empty() && !key.empty()) {
-      ApplyKeyValue(current_section, key, value, config,
-                    space_enabled_set, space_strength_set, srv_enabled_set, srv_strength_set);
+  }
+  FinalizeParse(state, config);
+}
+
+void ParseUtf16LeLines(const char* data, std::size_t length, HapticsConfig& config) noexcept {
+  ParseState state{};
+  std::array<char, 1024> line_buf{};
+  std::size_t line_len = 0;
+  for (std::size_t i = 2; i + 1 < length; i += 2) {
+    const unsigned char lo = static_cast<unsigned char>(data[i]);
+    const unsigned char hi = static_cast<unsigned char>(data[i + 1]);
+    const char ch = (hi == 0 && lo < 128) ? static_cast<char>(lo) : ' ';
+    if (ch == '\n') {
+      ProcessLine(std::string_view(line_buf.data(), line_len), state, config);
+      line_len = 0;
+    } else if (line_len < line_buf.size()) {
+      line_buf[line_len++] = ch;
     }
   }
-  if (!space_enabled_set) config.space_enabled = config.onfoot_enabled;
-  if (!space_strength_set) config.space_strength = config.onfoot_strength;
-  if (!srv_enabled_set) config.srv_enabled = config.onfoot_enabled;
-  if (!srv_strength_set) config.srv_strength = config.onfoot_strength;
+  if (line_len) ProcessLine(std::string_view(line_buf.data(), line_len), state, config);
+  FinalizeParse(state, config);
 }
 
 float ClampScale(float value) noexcept {
@@ -337,17 +376,10 @@ HapticsConfig ParseHapticsConfigIni(const char* data, std::size_t length) noexce
     data += 3;
     length -= 3;
   }
-  // Handle UTF-16LE BOM (common if edited with older Windows Notepad)
+  // Handle UTF-16LE BOM (stream line-by-line so large files up to 256 KiB never truncate)
   if (length >= 2 && static_cast<unsigned char>(data[0]) == 0xFF &&
       static_cast<unsigned char>(data[1]) == 0xFE) {
-    std::array<char, 65536> ascii{};
-    std::size_t out = 0;
-    for (std::size_t i = 2; i + 1 < length && out < ascii.size(); i += 2) {
-      const unsigned char lo = static_cast<unsigned char>(data[i]);
-      const unsigned char hi = static_cast<unsigned char>(data[i + 1]);
-      ascii[out++] = (hi == 0 && lo < 128) ? static_cast<char>(lo) : ' ';
-    }
-    ParseLines(std::string_view(ascii.data(), out), config);
+    ParseUtf16LeLines(data, length, config);
     return config;
   }
 

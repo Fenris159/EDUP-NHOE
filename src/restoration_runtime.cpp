@@ -122,8 +122,9 @@ struct ConfigFileStamp {
   DWORD size_low = 0, size_high = 0;
   FILETIME write_time{};
 };
-bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
-                           HapticsConfig& config, bool force) noexcept {
+enum class ConfigLoadStatus { Unchanged, Loaded, Missing, TransientFailure };
+ConfigLoadStatus LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
+                                       HapticsConfig& config, bool force) noexcept {
   try {
     constexpr std::size_t kMaxConfigBytes = 262144;
     WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -133,24 +134,22 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
       const bool changed = force || stamp.exists;
       stamp = {};
       if (changed) config = HapticsConfig{};
-      return changed;
+      return changed ? ConfigLoadStatus::Missing : ConfigLoadStatus::Unchanged;
     }
     // Reject oversized files explicitly rather than parsing a truncated prefix.
     if (info.nFileSizeHigh != 0 || info.nFileSizeLow > kMaxConfigBytes) {
-      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
-      return false;
+      return ConfigLoadStatus::TransientFailure;
     }
     const bool same = !force && stamp.exists &&
                       stamp.size_low == info.nFileSizeLow && stamp.size_high == info.nFileSizeHigh &&
                       stamp.write_time.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
                       stamp.write_time.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime;
-    if (same) return false;
+    if (same) return ConfigLoadStatus::Unchanged;
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
-      return false;
+      return ConfigLoadStatus::TransientFailure;
     }
     BY_HANDLE_FILE_INFORMATION handle_info{};
     if (!GetFileInformationByHandle(file, &handle_info) ||
@@ -159,8 +158,7 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
         handle_info.ftLastWriteTime.dwLowDateTime != info.ftLastWriteTime.dwLowDateTime ||
         handle_info.ftLastWriteTime.dwHighDateTime != info.ftLastWriteTime.dwHighDateTime) {
       CloseHandle(file);
-      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
-      return false;
+      return ConfigLoadStatus::TransientFailure;
     }
     const std::size_t expected_bytes = static_cast<std::size_t>(info.nFileSizeLow);
     std::string contents;
@@ -192,15 +190,13 @@ bool LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
         after_info.ftLastWriteTime.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime;
     if (!consistent) {
       // File changed mid-save or truncated; retain last valid config and retry next tick.
-      if (force) { stamp = {}; config = HapticsConfig{}; return true; }
-      return false;
+      return ConfigLoadStatus::TransientFailure;
     }
     stamp = {true, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime};
     config = ParseHapticsConfigIni(contents.data(), contents.size());
-    return true;
+    return ConfigLoadStatus::Loaded;
   } catch (...) {
-    if (force) { stamp = {}; config = HapticsConfig{}; return true; }
-    return false;
+    return ConfigLoadStatus::TransientFailure;
   }
 }
 void ApplyNativeConfig(const HapticsConfig& config) noexcept {
@@ -346,7 +342,13 @@ DWORD WINAPI Run(void*) noexcept {
     const auto nhoe_config = directory + L"\\nhoe.ini";
     ConfigFileStamp config_stamp{};
     HapticsConfig config{};
-    LoadHapticsConfigFile(nhoe_config, config_stamp, config, true);
+    // Retry brief startup share/mid-save conflicts so a concurrent edit or scanner
+    // lock at launch never latches sections to missing-file defaults.
+    for (unsigned attempt = 0; attempt < 5; ++attempt) {
+      const auto status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, true);
+      if (status != ConfigLoadStatus::TransientFailure) break;
+      Sleep(20);
+    }
     ApplyNativeConfig(config);
     std::array<wchar_t,16> output_mode{};
     for (std::size_t i = 0; i + 1 < output_mode.size() && config.controller_output[i]; ++i) {
@@ -504,7 +506,8 @@ DWORD WINAPI Run(void*) noexcept {
       ServiceAuthoredShipMotion();
       if (++control_ticks >= 25) {
         control_ticks = 0;
-        if (LoadHapticsConfigFile(nhoe_config, config_stamp, config, false)) {
+        const auto reload_status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, false);
+        if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
           if (supplemental_requested) {
             ApplyHapticsConfig(config);

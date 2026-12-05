@@ -71,6 +71,7 @@ def main():
             "srv_cargo_scoop_ignores_docked": ("case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship)", "case odyssey::kEvSrvCargoScoopDeployed:\n      if (!input.playing || !active_ || explicitly_non_player)"),
             "turbolift_stop_ignores_distance": ("if (!StopLoop(input.object, LoopKind::Turbolift, now, 280)) {\n      if (effective_dist < 0.0f || effective_dist > 8.0f) { ++stats_.rejected; return true; }", "if (!StopLoop(input.object, LoopKind::Turbolift, now, 280)) {\n      if (false) { ++stats_.rejected; return true; }"),
             "docking_leaves_shield_beam_active": ("if (PlayerDockedInShip()) ClearDockedLoops(input.milliseconds);", "/* copied fault: keep loops active on docking */"),
+            "rhino_distant_stop_cancels_local_rig": ("const bool stopped_owner = StopLoop(input.object, LoopKind::MiningRigMechanism, now, 80);\n      if (!stopped_owner && gain > 0.005f) StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);", "const bool stopped_owner = StopLoop(input.object, LoopKind::MiningRigMechanism, now, 80);\n      StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

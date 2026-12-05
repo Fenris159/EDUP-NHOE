@@ -37,7 +37,7 @@ def expected_members(platform):
     return common | vr | {"Copy-to-game/ed-vr-haptics/" + name for name in platform_files[platform]}
 
 
-def verify(directory, expected_commit=None):
+def verify(directory, expected_commit=None, require_clean_source=False):
     assets = []
     manifest_commits = set()
     for platform in RELEASE_PLATFORMS:
@@ -60,6 +60,8 @@ def verify(directory, expected_commit=None):
                 raise ValueError(f"Missing or invalid source_commit: {path.name}")
             if expected_commit is not None and source_commit != expected_commit:
                 raise ValueError(f"Source commit mismatch ({source_commit} != {expected_commit}): {path.name}")
+            if require_clean_source and manifest.get("source_dirty", True):
+                raise ValueError(f"Archive built from dirty working tree: {path.name}")
             manifest_commits.add(source_commit)
             members = manifest["supplied_files_sha256"]
             if set(names) != set(members) | {"manifest.json"}:
@@ -84,7 +86,7 @@ def publish(directory, notes):
     if command("git", "status", "--porcelain"):
         raise ValueError("Commit the reviewed source before publishing")
     commit = command("git", "rev-parse", "HEAD")
-    assets = verify(directory, expected_commit=commit)
+    assets = verify(directory, expected_commit=commit, require_clean_source=True)
     tag = "v" + VERSION
     if command("git", "rev-parse", tag + "^{commit}") != commit:
         raise ValueError("Release tag must identify the reviewed source commit")

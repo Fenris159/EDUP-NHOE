@@ -954,7 +954,6 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       return 0.0f;
     };
     if (input.id == odyssey::kEvMiningRigSpawned) {
-      StopLoopByKind(LoopKind::MiningRigDeployCharge, now);
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) {
         ++stats_.rejected; return true;
       }
@@ -964,6 +963,7 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
         gain = 1.0f;
       }
       if (gain <= 0.005f) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::MiningRigDeployCharge, now);
       if (Cue(now, 48, 500)) {
         // 3-stage signature "eject & plop down quickly" feel:
         // 1) Crisp pneumatic clamp release / eject snap (0..55 ms)
@@ -987,11 +987,17 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       return true;
     }
     if (input.id == odyssey::kEvMiningRigUnpackStop) {
-      StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
+      if (explicitly_non_player || !input.playing) { ++stats_.rejected; return true; }
       const float gain = rig_gain();
-      if (input.playing && active_ && !explicitly_non_player && !docked_in_ship && gain > 0.005f && Cue(now, 49, 150)) {
+      const bool stopped_owner = StopLoop(input.object, LoopKind::MiningRigMechanism, now, 80);
+      if (!stopped_owner && gain > 0.005f) StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
+      if (active_ && !docked_in_ship && gain > 0.005f && Cue(now, 49, 150)) {
         PulseFor(input.object, now, 150, ScaleGain({.42f, .26f, .18f, .18f}, gain), 0, 30, Aspect::RhinoMiningRig);
         ++stats_.accepted;
+      } else if (stopped_owner) {
+        ++stats_.accepted;
+      } else {
+        ++stats_.rejected;
       }
       return true;
     }
@@ -1009,11 +1015,17 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       return true;
     }
     // kEvMiningRigPackStop
-    StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
+    if (explicitly_non_player || !input.playing) { ++stats_.rejected; return true; }
     const float gain = rig_gain();
-    if (input.playing && active_ && !explicitly_non_player && !docked_in_ship && gain > 0.005f && Cue(now, 51, 150)) {
+    const bool stopped_owner = StopLoop(input.object, LoopKind::MiningRigMechanism, now, 80);
+    if (!stopped_owner && gain > 0.005f) StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
+    if (active_ && !docked_in_ship && gain > 0.005f && Cue(now, 51, 150)) {
       PulseFor(input.object, now, 170, ScaleGain({.48f, .36f, .28f, .28f}, gain), 8, 35, Aspect::RhinoMiningRig);
       ++stats_.accepted;
+    } else if (stopped_owner) {
+      ++stats_.accepted;
+    } else {
+      ++stats_.rejected;
     }
     return true;
   }
@@ -1074,7 +1086,12 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     ++stats_.accepted; return true;
   }
   if (input.id == odyssey::kEvCausticStop) {
-    StopLoopByKind(LoopKind::CausticBurn, now, 100);
+    if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+    if (!StopLoop(input.object, LoopKind::CausticBurn, now, 100)) {
+      const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
+      if (!cockpit_local) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::CausticBurn, now, 100);
+    }
     ++stats_.accepted; return true;
   }
 
@@ -1261,8 +1278,11 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     case odyssey::kEvLimpetAttachFuelStop:
     case odyssey::kEvLimpetAttachResearchStop:
     case odyssey::kEvLimpetAttachReconStop:
-      if (!StopLoop(input.object, LoopKind::LimpetAttach, now, 80))
-        StopLoopByKind(LoopKind::LimpetAttach, now, 80);
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      if (!StopLoop(input.object, LoopKind::LimpetAttach, now, 80)) {
+        const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
+        if (cockpit_local) StopLoopByKind(LoopKind::LimpetAttach, now, 80);
+      }
       ++stats_.accepted;
       return true;
 
@@ -1278,8 +1298,11 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       return true;
     }
     case odyssey::kEvLimpetAttachHatchStop:
-      if (!StopLoop(input.object, LoopKind::LimpetHatchBreaker, now, 80))
-        StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      if (!StopLoop(input.object, LoopKind::LimpetHatchBreaker, now, 80)) {
+        const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
+        if (cockpit_local) StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
+      }
       ++stats_.accepted;
       return true;
 
@@ -1306,11 +1329,15 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       ++stats_.accepted;
       return true;
     }
-    case odyssey::kEvLimpetMotherlodeScanStop:
-      if (!StopLoop(input.object, LoopKind::MotherlodeScan, now, 80))
-        StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+    case odyssey::kEvLimpetMotherlodeScanStop: {
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      if (!StopLoop(input.object, LoopKind::MotherlodeScan, now, 80)) {
+        const bool in_range = input.distance >= 0.0f && input.distance <= 4500.0f;
+        if (in_range) StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
+      }
       ++stats_.accepted;
       return true;
+    }
 
     // Incoming Player Ship Shield Impacts (self-scoped _s / _bs / _es verified in
     // FUN_1440ce980 + FUN_1440aa120 + FUN_144234e80; transient registered emitters

@@ -32,6 +32,18 @@ def source_commit():
     return commit
 
 
+def source_dirty():
+    return bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip())
+
+
+def latest_code_commit_timestamp():
+    out = subprocess.check_output(
+        ["git", "log", "-1", "--format=%ct", "--", "src", "include", "vr", "mac", "third_party", "CMakeLists.txt"],
+        cwd=ROOT, text=True,
+    ).strip()
+    return int(out) if out else 0
+
+
 def universal_macho(data):
     if len(data)<48 or data[:4]!=b"\xca\xfe\xba\xbe" or struct.unpack_from(">I",data,4)[0]!=2:
         raise ValueError("Expected universal arm64/x86_64 Mac companion")
@@ -128,7 +140,7 @@ def collect(platform, windows, linux, gamepad, native_mac):
             if data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != 0x8664:
                 raise ValueError(f"Expected x64 Windows proxy: {name}")
     manifest = {"schema": 2, "profile": "edup-nhoe", "version": VERSION, "platform": platform,
-                "source_commit": source_commit(),
+                "source_commit": source_commit(), "source_dirty": source_dirty(),
                 "game_sha256": GAME_SHA256, "physical_vr_output_verified": False,
                 "gait_boundary_live_verified": False, "automatic_system_configuration": False,
                 "mac_physical_output_verified": False, "mac_native_companion_included": mac, "vr_included": not mac,
@@ -167,6 +179,25 @@ def assemble_all(windows, linux, gamepad, native_mac, destination):
     return [write_package(platform, files, destination) for platform, files in contents.items()]
 
 
+def check_release_inputs(windows, linux, gamepad, native_mac, allow_dirty=False):
+    if not allow_dirty and source_dirty():
+        raise ValueError("Refusing to package a dirty working tree (commit changes first or pass --allow-dirty)")
+    cutoff = latest_code_commit_timestamp()
+    built_binaries = (
+        windows / "experimental-proxy/dinput8.dll",
+        windows / "experimental-chain-proxy/dinput8.dll",
+        windows / "openxr/ed-vr-openxr.dll",
+        windows / "ed-vr-haptics.exe",
+        linux / "ed-vr-haptics",
+        linux / "libed-vr-openxr.so",
+        gamepad / "crossover-dinput8/dinput8.dll",
+        native_mac / "ed-macos-haptics.app/Contents/MacOS/ed-macos-haptics",
+    )
+    for binary in built_binaries:
+        if binary.is_file() and cutoff and binary.stat().st_mtime < cutoff:
+            raise ValueError(f"Stale build artifact predates latest source commit: {binary}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows-build", type=Path, required=True)
@@ -174,8 +205,15 @@ def main():
     parser.add_argument("--gamepad-build", type=Path, required=True, help="Root Windows build containing the CrossOver proxy")
     parser.add_argument("--mac-build", type=Path, required=True, help="Native macOS build containing the signed universal app")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    parser.add_argument("--allow-dirty", action="store_true", help="Permit packaging from a dirty tree for local previews")
     args = parser.parse_args()
-    packages = assemble_all(args.windows_build.resolve(), args.linux_build.resolve(), args.gamepad_build.resolve(), args.mac_build.resolve(), args.output.resolve())
+    windows, linux, gamepad, native_mac = (
+        args.windows_build.resolve(), args.linux_build.resolve(),
+        args.gamepad_build.resolve(), args.mac_build.resolve(),
+    )
+    if not args.allow_dirty:
+        check_release_inputs(windows, linux, gamepad, native_mac, allow_dirty=False)
+    packages = assemble_all(windows, linux, gamepad, native_mac, args.output.resolve())
     print(json.dumps(packages, indent=2))
 
 

@@ -178,6 +178,22 @@ class PackageContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Source commit mismatch"):
             verify(self.output, expected_commit="0" * 40)
 
+    def test_release_check_rejects_dirty_source_when_clean_required(self):
+        results = self.assemble()
+        for result in results:
+            path = Path(result["path"])
+            with zipfile.ZipFile(path) as archive:
+                files = {name: archive.read(name) for name in archive.namelist()}
+            manifest = json.loads(files["manifest.json"])
+            manifest["source_dirty"] = True
+            files["manifest.json"] = json.dumps(manifest).encode()
+            with zipfile.ZipFile(path, "w") as archive:
+                for name, data in files.items():
+                    archive.writestr(name, data)
+            path.with_suffix(".zip.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n")
+        with self.assertRaisesRegex(ValueError, "dirty working tree"):
+            verify(self.output, require_clean_source=True)
+
 
 if __name__ == "__main__":
     unittest.main()

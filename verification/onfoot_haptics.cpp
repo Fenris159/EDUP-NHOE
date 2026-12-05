@@ -825,11 +825,15 @@ int main() {
     // 4. MEV Rhino Mining Rig Deploy Bar, Eject+Ground Plop, Unpack & Pack/Retract
     Registered(srv,1030);  // Rhino HUD emitter
     Registered(srv,1031);  // MiningRig entity emitter
+    Registered(srv,1032);  // Unrelated distant Rhino / multiplayer rig emitter
     Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,4000);
     const auto bar_early = srv.Sample(4050);
+    // Distant multiplayer rig Spawned (>30 m) or failed post must NOT cancel local deploy-bar hum
+    Post(srv,1032,odyssey::kEvMiningRigSpawned,4500,1,45.0f,0.0f);
+    Post(srv,1032,odyssey::kEvMiningRigSpawned,4505,0,4.0f,0.0f);
     const auto bar_late = srv.Sample(5200);
     Check(bar_late.low > bar_early.low + 0.08f && bar_late.left > bar_early.left + 0.10f,
-          "MEV Rhino deploy bar ramps clamp pressurization while held");
+          "MEV Rhino deploy bar ramps clamp pressurization while held and ignores distant/failed rig spawns");
     Post(srv,1030,odyssey::kEvMiningRigDeployBarStop,5300);
     Frame(srv.Sample(5370),{},"MEV Rhino deploy bar stop fades out cleanly");
 
@@ -848,9 +852,13 @@ int main() {
 
     // Unpack loop -> anchor-seated thump; Pack onset + loop -> stowed lock clunk
     Post(srv,1031,odyssey::kEvMiningRigUnpackStart,6000,1,6.0f,0.0f);
-    const auto unpack_hum = srv.Sample(6100);
+    // Distant (>30 m) or failed (playing=0) Unpack_e / Pack_e from another Rhino must NOT cancel local rig hum
+    Post(srv,1032,odyssey::kEvMiningRigUnpackStop,6050,1,45.0f,0.0f);
+    Post(srv,1032,odyssey::kEvMiningRigPackStop,6055,1,45.0f,0.0f);
+    Post(srv,1031,odyssey::kEvMiningRigUnpackStop,6060,0,6.0f,0.0f);
+    const auto unpack_hum = srv.Sample(6200);
     Check(unpack_hum.low > 0.12f && unpack_hum.high > 0.16f && unpack_hum.left > 0.08f,
-          "MEV Rhino rig Unpack_b drives hydraulic leg-extension hum");
+          "MEV Rhino rig Unpack_b drives hydraulic leg-extension hum and resists distant/failed stops");
     Post(srv,1031,odyssey::kEvMiningRigUnpackStop,6400,1,6.0f,0.0f);
     const auto anchor_thump = srv.Sample(6415);
     Check(anchor_thump.low > 0.40f && anchor_thump.high > 0.24f,

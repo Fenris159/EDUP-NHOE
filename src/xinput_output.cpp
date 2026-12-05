@@ -159,14 +159,22 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
       SetLastError(incoming); return ERROR_SUCCESS;
     }
   }
-  SetLastError(incoming);
-  const DWORD result = original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
   if (selected_request_known && index == 0) {
+    // Serialize slot-0 native writes and fallback_active updates with ServiceShutdown()
+    // under original_slot_lock so an in-flight nonzero write can never outrace shutdown's zero.
+    AcquireSRWLockExclusive(&original_slot_lock);
+    SetLastError(incoming);
+    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
+    const DWORD outgoing = GetLastError();
     const bool nonzero = selected_request.wLeftMotorSpeed || selected_request.wRightMotorSpeed;
     if (result == ERROR_SUCCESS) fallback_active.store(nonzero, std::memory_order_release);
     else if (!nonzero && result == ERROR_DEVICE_NOT_CONNECTED) fallback_active.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&original_slot_lock);
+    SetLastError(outgoing);
+    return result;
   }
-  return result;
+  SetLastError(incoming);
+  return original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
 }
 
 DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
@@ -326,9 +334,11 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   ready.store(enabled, std::memory_order_release);
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
   if ((!enabled || !focused) && fallback_active.load(std::memory_order_acquire)) {
+    AcquireSRWLockExclusive(&original_slot_lock);
     XINPUT_VIBRATION zero{};
     const auto dispatched = DispatchOwnedMotor(original.load(std::memory_order_acquire), true, true, Writer::OnFoot, 0, &zero, true, zero);
     if (FallbackStopSettled(dispatched.result)) fallback_active.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&original_slot_lock);
   }
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }
