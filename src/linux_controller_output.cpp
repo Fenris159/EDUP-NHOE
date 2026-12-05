@@ -1,0 +1,111 @@
+#include "edtrace/linux_controller_output.hpp"
+#include "edtrace/controller_choice.hpp"
+#include "edtrace/mac_haptics.hpp"
+#include "edtrace/sdl_controller.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <poll.h>
+#include <unistd.h>
+#include <charconv>
+#include <chrono>
+#include <thread>
+
+namespace edtrace {
+namespace {
+using Clock = std::chrono::steady_clock;
+
+std::uint64_t Milliseconds() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
+bool ParseToken(std::string_view text, macbridge::Token& token) {
+  if (text.size() != token.size() * 2) return false;
+  for (std::size_t i = 0; i < token.size(); ++i) {
+    const char* start = text.data() + 2 * i;
+    const auto converted = std::from_chars(start, start + 2, token[i], 16);
+    if (converted.ec != std::errc{} || converted.ptr != start + 2) return false;
+  }
+  return token != macbridge::Token{};
+}
+}
+
+int RunLinuxControllerOutput(const char* id, const char* port_text, const char* token_text) {
+  unsigned port = 0;
+  const auto* end = port_text + std::strlen(port_text);
+  const auto converted = std::from_chars(port_text, end, port);
+  macbridge::Token token{};
+  const std::string_view selection(id);
+  if (selection.substr(0, kLinuxControllerPrefix.size()) != kLinuxControllerPrefix || !IsControllerId(selection) ||
+      converted.ec != std::errc{} || converted.ptr != end || !port || port > 65535 || !ParseToken(token_text, token)) return 2;
+  const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (socket_fd < 0) return 1;
+  struct Socket {
+    int fd;
+    ~Socket() { close(fd); }
+  } channel{socket_fd};
+  sockaddr_in server{};
+  server.sin_family = AF_INET;
+  server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  server.sin_port = htons(static_cast<std::uint16_t>(port));
+  if (connect(channel.fd, reinterpret_cast<const sockaddr*>(&server), sizeof(server))) return 1;
+
+  const bool backend = StartSdlControllerBackend();
+  struct Quit {
+    bool started;
+    ~Quit() { if (started) StopSdlControllerBackend(); }
+  } quit{backend};
+  SdlOutput output;
+  macbridge::Receiver receiver;
+  std::uint64_t last_frame = Milliseconds(), sequence = 0, next_scan = 0;
+  unsigned motors = 0;
+  bool output_failed = false;
+  // A slow game worker should stop the motors, but keep device discovery and
+  // polling alive. The Windows owner restarts a companion that stops polling.
+  while (Milliseconds() - last_frame < 10000) {
+    const auto now = Milliseconds();
+    if (now >= next_scan) {
+      motors = output.Select(selection);
+      next_scan = now + 250;
+    }
+    macbridge::Message request{};
+    request.token = token;
+    request.sequence = ++sequence;
+    request.active = motors != 0;
+    request.controllers = motors ? 1 : 0;
+    request.motors = motors;
+    request.error = !backend && !motors ? 2u : output_failed && motors ? 1u : 0u;
+    request.device_epoch = output.DeviceEpoch();
+    request.generation = output.DirectHid() ? kLinuxDirectHid : 0;
+    const auto encoded = macbridge::Encode(request);
+    receiver.Begin(sequence, now);
+    if (send(channel.fd, encoded.data(), encoded.size(), 0) < 0 && errno == ECONNREFUSED) break;
+    bool accepted = false;
+    const auto deadline = now + macbridge::kPollDeadlineMs;
+    for (;;) {
+      const auto wait_started = Milliseconds();
+      if (wait_started >= deadline) break;
+      pollfd pending{channel.fd, POLLIN, 0};
+      const auto ready = poll(&pending, 1, static_cast<int>(deadline - wait_started));
+      if (ready < 0 && errno == EINTR) continue;
+      if (ready <= 0) break;
+      macbridge::Packet packet{};
+      const auto received = recv(channel.fd, packet.data(), packet.size(), MSG_DONTWAIT);
+      if (received < 0 && errno == ECONNREFUSED) return 0;
+      if (received < 0 && errno != EAGAIN && errno != EINTR) return 1;
+      macbridge::Message message{};
+      if (received > 0 && macbridge::Decode(packet.data(), static_cast<std::size_t>(received), message) &&
+          receiver.Accept(message, token, Milliseconds())) {
+        accepted = true;
+        last_frame = Milliseconds();
+        if (message.kind == macbridge::Kind::Stop) return 0;
+        if (motors) output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
+        break;
+      }
+    }
+    if (!accepted && Milliseconds() - last_frame >= 120) output.Apply({}, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+  }
+  return 0;
+}
+}

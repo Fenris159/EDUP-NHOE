@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -u
-vr_here="$(cd -- "$(dirname -- "$0")" && pwd)"
+if [[ $# -eq 0 ]]; then echo "Steam launch command is missing." >&2; exit 2; fi
+vr_here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 vr_child=""
 vr_command=""
 vr_cleanup() {
@@ -21,12 +22,12 @@ vr_stop() {
 }
 trap vr_cleanup EXIT
 trap vr_stop INT TERM
-if [[ -x "$vr_here/ed-vr-haptics" ]]; then
-  "$vr_here/ed-vr-haptics" --auto --parent-pid "$$" &
+if [[ -n "$vr_here" && -x "$vr_here/ed-vr-haptics" ]]; then
+  "$vr_here/ed-vr-haptics" --auto --parent-pid "$$" >&2 &
   vr_child=$!
 fi
-if [[ $# -eq 0 ]]; then echo "Steam launch command is missing." >&2; exit 2; fi
-"$@" &
+# Keep the launcher's stdin when running it as a Bash asynchronous job.
+"$@" <&0 &
 vr_command=$!
 wait "$vr_command"
 vr_result=$?

@@ -12,11 +12,11 @@ void* GameInputCompatSelectedDevice() noexcept { return nullptr; }
 GameInputCompatStats GameInputCompatGetStats() noexcept {
   GameInputCompatStats value; value.error = ERROR_NOT_SUPPORTED; return value;
 }
-DWORD GameInputCompatHidStart(DWORD, DWORD) noexcept { return ERROR_NOT_SUPPORTED; }
+DWORD GameInputCompatHidStart(DWORD, bool) noexcept { return ERROR_NOT_SUPPORTED; }
 void GameInputCompatHidPoll() noexcept {}
 bool GameInputCompatHidReady() noexcept { return false; }
-bool GameInputCompatHidExclusivePhysicalElite() noexcept { return false; }
-bool GameInputCompatHidProbeExclusiveElite() noexcept { return false; }
+bool GameInputCompatHidExclusivePhysicalXbox() noexcept { return false; }
+bool GameInputCompatHidProbeExclusiveXbox() noexcept { return false; }
 bool GameInputCompatHidSubmit(float, float, float, float) noexcept { return false; }
 void GameInputCompatHidStop() noexcept {}
 GameInputCompatHidStats GameInputCompatHidGetStats() noexcept {

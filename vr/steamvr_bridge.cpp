@@ -1,3 +1,4 @@
+#include "edtrace/linux_controller_output.hpp"
 #include "udp_client.hpp"
 #include <openvr.h>
 #include <array>
@@ -135,6 +136,10 @@ private:
 };
 }
 int main(int argc,char** argv) {
+#ifndef _WIN32
+  if (argc > 1 && std::strcmp(argv[1], "--controller-output") == 0)
+    return argc == 5 ? edtrace::RunLinuxControllerOutput(argv[2], argv[3], argv[4]) : 2;
+#endif
   try {
     bool dry=false,automatic=false; unsigned seconds=0,parent_pid=0,game_pid=0; float strength=.6f;
     std::string stop_event;

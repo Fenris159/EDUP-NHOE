@@ -21,7 +21,6 @@ using BasicFn = HRESULT (WINAPI*)(void*, void*);
 static_assert(sizeof(APP_LOCAL_DEVICE_ID) == 32 && sizeof(Params) == 16);
 static_assert(std::atomic<CapsFn>::is_always_lock_free && std::atomic<RumbleFn>::is_always_lock_free &&
               std::atomic<BasicFn>::is_always_lock_free);
-constexpr DWORD kVendor = kEliteSeries2Vendor, kProduct = kEliteSeries2Product;
 constexpr DWORD kSteamVendor = kSteamVirtualVendor, kSteamProduct = kSteamVirtualProduct;
 constexpr std::size_t kCapacity = 16, kBasicRva = 0x64d20;
 constexpr std::array<unsigned char, 32> kBasicSignature{{
@@ -149,11 +148,11 @@ CompatSelection EvaluateSelection(const std::array<Device*, kCapacity>& snapshot
     view.product = device->GetProductId();
     view.native_motors = NativeMotors(device);
   }
-  const bool cached_exclusive = GameInputCompatHidExclusivePhysicalElite();
-  auto selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
+  const bool cached_exclusive = GameInputCompatHidExclusivePhysicalXbox();
+  auto selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
   if (allow_sync_probe && selection.index == static_cast<std::size_t>(-1) && selection.matches > 1 && !cached_exclusive) {
-    if (GameInputCompatHidProbeExclusiveElite()) {
-      selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, true);
+    if (GameInputCompatHidProbeExclusiveXbox()) {
+      selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, true);
     }
   }
   return selection;
@@ -472,7 +471,10 @@ void GameInputCompatPoll() noexcept {
   if (selected && (candidate != selected || !Identity(selected, nullptr, true) ||
       ((phase == Phase::Hid || phase == Phase::AwaitHidFence) && !GameInputCompatHidReady()))) {
     if (phase != Phase::Native) StopHid();
-    if (phase == Phase::Native) ReleaseSelected();
+    if (phase == Phase::Native) {
+      if (GameInputCompatHidGetStats().started) GameInputCompatHidStop();
+      ReleaseSelected();
+    }
   }
   if (candidate == selected) selection_generation = generation.load(std::memory_order_acquire);
   if (phase == Phase::Native && candidate) {
@@ -487,7 +489,10 @@ void GameInputCompatPoll() noexcept {
         selected_slot = selected->GetXInputDeviceIndex(&slot_index) ? slot_index : 0;
         selected_alias = selected_vendor == kSteamVendor && selected_product == kSteamProduct;
         selection_generation = generation.load(std::memory_order_acquire);
-        if (!GameInputCompatHidGetStats().started) GameInputCompatHidStart(kVendor, kProduct);
+        // Preserve the tested secondary-slot Elite route without sending to a
+        // different Xbox family behind a secondary virtual pad.
+        const DWORD physical_product = selected_alias ? (selected_slot ? kEliteSeries2Product : 0) : selected_product;
+        if (!GameInputCompatHidGetStats().started) GameInputCompatHidStart(physical_product, selected_alias);
         GameInputCompatHidPoll();
         if (GameInputCompatHidReady()) {
           ClearHeld(); phase = Phase::AwaitHidFence; initial_fence_tick = GetTickCount64(); NativeFence();

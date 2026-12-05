@@ -56,6 +56,10 @@ def main():
                 statuses = list(output.with_name(output.name + ".tmp").glob("EDRumbleRestoration/*/restoration-status.json"))
                 if len(statuses) != 1 or json.loads(statuses[0].read_text()).get("build") != status_build:
                     raise RuntimeError(f"{name} runtime status did not identify build {status_build}")
+                routing = statuses[0].with_name("controller-routing.log").read_text().splitlines()
+                if (len(routing) != 2 or routing[0] != f"EDUP-NHOE controller routing build={status_build}" or
+                        " route=inactive reason=runtime-error " not in routing[1] or " runtime_error=1306 " not in routing[1]):
+                    raise RuntimeError(f"{name} did not log the rejected runtime startup")
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
@@ -71,6 +75,7 @@ def main():
         trace.mkdir()
         run("native_impact_recording", build / "onfoot_event_trace_verification.exe", [windows(trace)], result=True)
         run("gameinput_adapter", build / "gameinput_adapter_verification.exe", result=True)
+        run("gameinput_saved_controller", build / "gameinput_adapter_verification.exe", ["saved"], result=True)
         run("mac_output_relay", build / "mac_output_verification.exe", result=True)
         if prefix:
             native = owned / "Mac user's $() `literal` 漢字"

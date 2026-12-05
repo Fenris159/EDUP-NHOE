@@ -30,9 +30,11 @@ class Device final : public gi::IGameInputDevice {
   unsigned adds = 0, releases = 0;
   bool connected = true, index_valid = true;
   std::uint32_t index = 0;
+  std::uint16_t vendor = 0x28de, product = 0x11ff;
   gi::GameInputRumbleMotors motors = static_cast<gi::GameInputRumbleMotors>(3);
   std::array<gi::GameInputRumbleParams, 64> writes{};
   unsigned write_count = 0;
+  const char* path = "";
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** result) override {
     ++unexpected_calls; *result = nullptr; return E_NOINTERFACE;
   }
@@ -60,8 +62,8 @@ class Device final : public gi::IGameInputDevice {
 #define UNUSED_VALUE(type, method) type STDMETHODCALLTYPE method() override { ++unexpected_calls; return {}; }
 #define UNUSED_INFO(type, method) bool STDMETHODCALLTYPE method(type*) override { ++unexpected_calls; return false; }
 #define UNUSED_ARRAY(type, method) std::uint32_t STDMETHODCALLTYPE method(std::uint32_t, type*) override { ++unexpected_calls; return 0; }
-  UNUSED_VALUE(std::uint16_t, GetVendorId)
-  UNUSED_VALUE(std::uint16_t, GetProductId)
+  std::uint16_t STDMETHODCALLTYPE GetVendorId() override { return vendor; }
+  std::uint16_t STDMETHODCALLTYPE GetProductId() override { return product; }
   UNUSED_VALUE(std::uint16_t, GetRevisionNumber)
   void STDMETHODCALLTYPE GetUsage(gi::GameInputUsage*) override { ++unexpected_calls; }
   void STDMETHODCALLTYPE GetHardwareVersion(gi::GameInputVersion*) override { ++unexpected_calls; }
@@ -75,7 +77,11 @@ class Device final : public gi::IGameInputDevice {
   std::uint32_t STDMETHODCALLTYPE GetSupportedLightingGroupSize(gi::GameInputLightingGroups) override { ++unexpected_calls; return 0; }
   void STDMETHODCALLTYPE GetContainerId(GUID*) override { ++unexpected_calls; }
   UNUSED_ARRAY(char, GetDisplayName)
-  UNUSED_ARRAY(char, GetPnpPath)
+  std::uint32_t STDMETHODCALLTYPE GetPnpPath(std::uint32_t capacity, char* buffer) override {
+    const auto size = static_cast<std::uint32_t>(std::strlen(path) + 1);
+    if (capacity >= size) std::memcpy(buffer, path, size);
+    return size;
+  }
   UNUSED_INFO(gi::GameInputKeyboardInfo, GetKeyboardInfo)
   UNUSED_INFO(gi::GameInputMouseInfo, GetMouseInfo)
   UNUSED_INFO(gi::GameInputSensorsInfo, GetSensorsInfo)
@@ -223,6 +229,10 @@ void Verify() {
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::Submitted && a.write_count == 1,
       "one connected slot-zero controller receives authored rumble");
+  const auto grip_route = edtrace::GameInputOutputGetRoutingSnapshot().devices.front();
+  Check(grip_route.connection != 0 && grip_route.vendor == 0x28de && grip_route.product == 0x11ff &&
+        grip_route.xinput_slot == 0 && grip_route.motor_mask == 3 && grip_route.selected,
+        "routing diagnostics identify the selected Steam virtual pad and its two motors");
   const auto& first = a.Last();
   Check(first.lowFrequency == 1.0f && first.highFrequency == 0.5000076295f &&
       first.leftTrigger == 0.0f && first.rightTrigger == 0.0f,
@@ -232,7 +242,18 @@ void Verify() {
   Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
       a.Last().leftTrigger == 0 && a.Last().rightTrigger == 0,
       "unsupported trigger motors never receive emulated authored channels");
+  Check(edtrace::GameInputOutputSubmit(0, zero, .5f, 1.0f) == S::Submitted &&
+      a.Last().lowFrequency == .25f && a.Last().highFrequency == .5f &&
+      a.Last().leftTrigger == 0 && a.Last().rightTrigger == 0,
+      "a trigger-only cue supplies bounded grip rumble on a two-motor controller");
+  a.motors = static_cast<gi::GameInputRumbleMotors>(7);
+  Check(edtrace::GameInputOutputSubmit(0, zero, .75f, .5f) == S::Submitted &&
+      a.Last().lowFrequency == 0 && a.Last().highFrequency == .25f &&
+      a.Last().leftTrigger == .75f && a.Last().rightTrigger == 0,
+      "an exposed trigger stays independent when the other trigger needs grip fallback");
   a.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  Check(edtrace::GameInputOutputGetRoutingSnapshot().devices.front().motor_mask == 15,
+        "routing diagnostics report both triggers when the runtime exposes all four motors");
   Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
       a.Last().lowFrequency == 1 && a.Last().highFrequency == 0.5000076295f &&
       a.Last().leftTrigger == .25f && a.Last().rightTrigger == .75f,
@@ -254,13 +275,14 @@ void Verify() {
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
       "ambiguous duplicate slots stop old output and preserve native fallback");
-  // When slot 0 has a unique 4-motor trigger-capable controller (e.g. Elite Series 2)
-  // alongside a 2-motor emulated Xbox 360, prefer the unique 4-motor controller.
   a.motors = static_cast<gi::GameInputRumbleMotors>(15);
   edtrace::GameInputOutputPoll(true, true);
-  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::Submitted &&
-      a.Last().leftTrigger == .25f && a.Last().rightTrigger == .5f && b.write_count == 0,
-      "unique four-motor controller on slot 0 is preferred over a two-motor sibling");
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
+      "four-motor capability does not break a tie between two slot-zero devices");
+  b.motors = gi::GameInputRumbleNone;
+  edtrace::GameInputOutputPoll(true, true);
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
+      "a slot-zero device without rumble still makes the GameInput target ambiguous");
   b.motors = static_cast<gi::GameInputRumbleMotors>(15);
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .5f) == S::NativeFallback && Zero(a.Last()) && b.write_count == 0,
@@ -288,6 +310,8 @@ void Verify() {
   runtime.Emit(gi::GameInputDeviceEventConnected, a);
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::Submitted, "reconnection can restore unique output");
+  Check(edtrace::GameInputOutputGetRoutingSnapshot().devices.front().connection != grip_route.connection,
+        "a reconnect has a new session-local connection number");
   edtrace::GameInputOutputPoll(true, false);
   Check(Zero(a.Last()) && edtrace::GameInputOutputSubmit(0, effect) == S::Quiet,
       "focus loss stops rumble and requests quiet output");
@@ -297,6 +321,42 @@ void Verify() {
   edtrace::GameInputOutputPoll(false, true);
   Check(Zero(a.Last()) && edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback,
       "disabling substitution stops the old backend and restores native output");
+
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, a);
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, b);
+  Device xbox, dualsense;
+  xbox.vendor = 0x045e; xbox.product = 0x0b12; xbox.index = 3;
+  xbox.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  dualsense.vendor = 0x054c; dualsense.product = 0x0ce6; dualsense.index_valid = false;
+  runtime.Emit(gi::GameInputDeviceEventConnected, xbox);
+  Check(!edtrace::GameInputOutputPoll(true, true, 8) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::NativeFallback && xbox.write_count == 0,
+        "a sole nonprimary controller does not become Elite's output target");
+  xbox.index = 0;
+  Check(!edtrace::GameInputOutputPoll(true, true, 8) &&
+        edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback && xbox.write_count == 0,
+        "a stale GameInput mapping does not override the live XInput slot mask");
+  xbox.index = 3;
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, xbox);
+  runtime.Emit(gi::GameInputDeviceEventConnected, dualsense);
+  Check(!edtrace::GameInputOutputPoll(true, true, 0) &&
+        edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback && dualsense.write_count == 0,
+        "a sole pad without a confirmed XInput mapping stays on native forwarding");
+  dualsense.index_valid = true;
+  runtime.Emit(gi::GameInputDeviceEventConnected, xbox);
+  Check(edtrace::GameInputOutputPoll(true, true, 9) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        dualsense.Last().lowFrequency == 1 && dualsense.Last().highFrequency == 0.5000076295f &&
+        dualsense.Last().leftTrigger == 0 && dualsense.Last().rightTrigger == 0 && xbox.write_count == 0,
+        "the primary pad gets its grip output and the four-motor secondary pad stays quiet");
+  xbox.index = 0; dualsense.index = 3;
+  Check(edtrace::GameInputOutputPoll(true, true, 9) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        Zero(dualsense.Last()) && xbox.Last().leftTrigger == .25f && xbox.Last().rightTrigger == .75f,
+        "a new primary stops old output and receives its advertised trigger channels");
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, xbox);
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, dualsense);
+  runtime.Emit(gi::GameInputDeviceEventConnected, a);
   edtrace::GameInputOutputPoll(true, true);
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::Submitted, "fresh effect is active before shutdown");
   runtime.shutdown_device = &late;
@@ -312,6 +372,38 @@ void Verify() {
   Check(edtrace::GameInputOutputSubmit(0, effect) == S::NativeFallback && runtime.unregistrations == 1,
       "stopped output cannot resume through a stale poll");
   Check(unexpected_calls == 0, "rumble forwarding never reads input or changes background aggregate raw input or system buttons");
+}
+
+void VerifySavedSelection() {
+  using S = edtrace::GameInputSubmission;
+  Device primary, chosen, duplicate;
+  primary.path = "primary";
+  chosen.path = "Target";
+  chosen.index_valid = false;
+  chosen.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  duplicate.path = "target";
+  edtrace::GameInputOutputConfigure("win:746172676574", L"");
+  Check(edtrace::GameInputOutputStartControlled(Factory) == ERROR_SUCCESS, "saved-controller runtime starts");
+  runtime.Emit(gi::GameInputDeviceEventConnected, primary);
+  edtrace::GameInputOutputPoll(true, true, 1);
+  const XINPUT_VIBRATION effect{65535, 0};
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet && primary.write_count == 0,
+        "the primary pad stays quiet while the saved pad is missing");
+
+  runtime.Emit(gi::GameInputDeviceEventConnected, chosen);
+  Check(edtrace::GameInputOutputPoll(true, true, 0) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        chosen.Last().lowFrequency == 1.0f && chosen.Last().highFrequency == 0.0f &&
+        chosen.Last().leftTrigger == .25f && chosen.Last().rightTrigger == .75f && primary.write_count == 0,
+        "the saved controller receives all reported motors even without an XInput slot");
+
+  runtime.Emit(gi::GameInputDeviceEventConnected, duplicate);
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet &&
+        Zero(chosen.Last()) && duplicate.write_count == 0,
+        "ambiguous saved hardware IDs stop output without substituting another device");
+
+  edtrace::GameInputOutputStop();
 }
 
 // This is a process-deadlock backstop, not a timing expectation for production
@@ -330,24 +422,25 @@ DWORD WINAPI Watchdog(void*) {
 int wmain(int argc, wchar_t** argv) {
   HANDLE watchdog = nullptr;
   try {
-    Check(argc == 2, "result-file argument");
-    result_path = argv[1];
+    Check(argc == 2 || (argc == 3 && std::wstring_view(argv[1]) == L"saved"), "result-file argument");
+    result_path = argv[argc - 1];
     finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     Check(finished != nullptr, "watchdog completion event created");
     watchdog = CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
     Check(watchdog != nullptr, "deadlock backstop created");
-    Verify();
+    if (argc == 3) VerifySavedSelection();
+    else Verify();
     SetEvent(finished);
     WaitForSingleObject(watchdog, INFINITE);
     CloseHandle(watchdog); CloseHandle(finished);
-    Check(WriteResult(argv[1], "PASS"), "result file written");
+    Check(WriteResult(result_path, "PASS"), "result file written");
     std::puts("PASS GameInput adapter: v4 identity, output-only registration, unique slot, exact motor values, stops, focus, fallback and balanced callback shutdown");
     return 0;
   } catch (const std::exception& error) {
     if (finished) SetEvent(finished);
     if (watchdog) { WaitForSingleObject(watchdog, INFINITE); CloseHandle(watchdog); }
     if (finished) CloseHandle(finished);
-    if (argc == 2) WriteResult(argv[1], std::string("FAIL: ") + error.what());
+    if (result_path) WriteResult(result_path, std::string("FAIL: ") + error.what());
     std::fprintf(stderr, "FAIL: %s\n", error.what());
     return 1;
   }

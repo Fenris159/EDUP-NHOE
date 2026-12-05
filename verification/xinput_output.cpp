@@ -325,6 +325,11 @@ int wmain(int argc, wchar_t** argv) {
           "authored zero does not erase an independent supplemental pulse");
     edtrace::XInputOutputSetOnFootFrame({},true); read(&snapshot);
     Check(snapshot.left == 0 && snapshot.right == 0, "supplemental expiry restores the authored zero");
+    edtrace::XInputOutputSetOnFootFrame({0, 0, .5f, 1.0f},true); read(&snapshot);
+    Check(snapshot.index == 0 && snapshot.left == 16383 && snapshot.right == 32767,
+          "trigger-only effects reach the primary two-motor XInput controller");
+    edtrace::XInputOutputSetOnFootFrame({},true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0, "expiry clears fallback from a trigger-only effect");
     Check(wwise(1,&pulse) == 0, "authored frame before cancellation");
     edtrace::XInputOutputSetOnFootFrame({.5f,0,0,0},true);
     edtrace::XInputOutputSetOnFootFrame({},false); read(&snapshot);

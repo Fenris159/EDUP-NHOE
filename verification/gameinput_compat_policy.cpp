@@ -1,4 +1,5 @@
 #include "edtrace/gameinput_compat_policy.hpp"
+#include "edtrace/xbox_rumble_queue.hpp"
 
 #include <array>
 #include <cstdio>
@@ -22,12 +23,46 @@ edtrace::CompatDeviceSnapshot MakeDevice(std::uint32_t vendor, std::uint32_t pro
 int main() {
   using edtrace::CompatDeviceSnapshot;
   using edtrace::IsCompetingPhysicalGamepadUevent;
-  using edtrace::SelectEliteCompatDevice;
+  using edtrace::SelectXboxCompatDevice;
   constexpr auto kNone = static_cast<std::size_t>(-1);
   constexpr std::uint32_t kEliteV = edtrace::kEliteSeries2Vendor;
   constexpr std::uint32_t kEliteP = edtrace::kEliteSeries2Product;
   constexpr std::uint32_t kSteamV = edtrace::kSteamVirtualVendor;
   constexpr std::uint32_t kSteamP = edtrace::kSteamVirtualProduct;
+
+  {
+    edtrace::XboxRumbleQueue queue;
+    constexpr edtrace::XboxRumbleReport first{3,15,10,0,0,0,20,0,0};
+    constexpr edtrace::XboxRumbleReport second{3,15,0,70,0,0,20,0,0};
+    edtrace::XboxRumbleReport report{};
+    std::uint32_t wait = 250;
+    queue.Push(first);
+    Check(queue.Take(100, report, wait) && report == first, "a new pulse can start immediately");
+    queue.Push(edtrace::kXboxRumbleStop);
+    queue.Push(second);
+    queue.Push(edtrace::kXboxRumbleStop);
+    Check(queue.Take(110, report, wait) && report == edtrace::kXboxRumbleStop, "the first pulse ends");
+    Check(queue.Take(111, report, wait) && report == second, "the next pulse survives a queued stop");
+    Check(queue.Take(120, report, wait) && report == edtrace::kXboxRumbleStop, "the next pulse also ends");
+  }
+
+  {
+    const std::array<CompatDeviceSnapshot, 2> devices{{
+        MakeDevice(0x045eu, 0x0b13u, 0), MakeDevice(0x054cu, 0x0ce6u, 1),
+    }};
+    const auto series = SelectXboxCompatDevice(devices.data(), devices.size(), false, false);
+    Check(series.index == 0 && !series.steam_alias,
+          "the supported Xbox Series primary is eligible without adopting the secondary DualSense");
+    auto swapped = devices;
+    swapped[0].xinput_index = 1;
+    swapped[1].xinput_index = 0;
+    Check(SelectXboxCompatDevice(swapped.data(), swapped.size(), false, false).index == kNone,
+          "a secondary Series pad cannot replace a different primary controller");
+    swapped[1].native_motors = 15;
+    swapped[0] = MakeDevice(kSteamV, kSteamP, 1);
+    Check(SelectXboxCompatDevice(swapped.data(), swapped.size(), false, true).index == kNone,
+          "a four-motor native primary wins over the HID compatibility path");
+  }
 
   // 1. Physical Elite Series 2 alongside emulated Xbox 360 (both slot orders)
   {
@@ -35,7 +70,7 @@ int main() {
         MakeDevice(kEliteV, kEliteP, 0),
         MakeDevice(0x045eu, 0x028eu, 1),  // Emulated Xbox 360
     }};
-    const auto sel = SelectEliteCompatDevice(d.data(), d.size(), false, false);
+    const auto sel = SelectXboxCompatDevice(d.data(), d.size(), false, false);
     Check(sel.index == 0 && sel.matches == 1 && sel.connected_gamepads == 2 && !sel.steam_alias,
           "physical Elite Series 2 on slot 0 is selected alongside emulated Xbox 360");
   }
@@ -44,7 +79,7 @@ int main() {
         MakeDevice(0x045eu, 0x028eu, 0),  // Emulated Xbox 360 grabbed slot 0
         MakeDevice(kEliteV, kEliteP, 1),  // Physical Elite Series 2 landed on slot 1
     }};
-    const auto sel = SelectEliteCompatDevice(d.data(), d.size(), false, false);
+    const auto sel = SelectXboxCompatDevice(d.data(), d.size(), false, false);
     Check(sel.index == 1 && sel.matches == 1 && sel.connected_gamepads == 2 && !sel.steam_alias,
           "physical Elite Series 2 on slot 1 is selected even when emulated Xbox 360 occupies slot 0");
   }
@@ -56,7 +91,7 @@ int main() {
         MakeDevice(0x1234u, 0x0002u, 1, 0),  // Virtual uinput button device
         MakeDevice(kSteamV, kSteamP, 2, 3),  // Steam Input wrapped Elite Series 2
     }};
-    const auto sel = SelectEliteCompatDevice(d.data(), d.size(), false, false);
+    const auto sel = SelectXboxCompatDevice(d.data(), d.size(), false, false);
     Check(sel.index == 2 && sel.matches == 1 && sel.connected_gamepads == 3 && sel.steam_alias,
           "unique Steam Input alias binds cleanly alongside virtual uinput devices (3 gamepads)");
   }
@@ -65,7 +100,7 @@ int main() {
         MakeDevice(0x045eu, 0x028eu, 0, 3),  // Emulated Xbox 360 on slot 0
         MakeDevice(kSteamV, kSteamP, 1, 3),  // Unique Steam Input alias on slot 1
     }};
-    const auto sel = SelectEliteCompatDevice(d.data(), d.size(), false, false);
+    const auto sel = SelectXboxCompatDevice(d.data(), d.size(), false, false);
     Check(sel.index == 1 && sel.matches == 1 && sel.connected_gamepads == 2 && sel.steam_alias,
           "unique Steam Input alias on slot 1 binds even when emulated Xbox 360 occupies slot 0");
   }
@@ -76,10 +111,10 @@ int main() {
         MakeDevice(kSteamV, kSteamP, 0, 3),
         MakeDevice(kSteamV, kSteamP, 1, 3),
     }};
-    const auto blocked = SelectEliteCompatDevice(d.data(), d.size(), false, false);
+    const auto blocked = SelectXboxCompatDevice(d.data(), d.size(), false, false);
     Check(blocked.index == kNone && blocked.matches == 2,
           "multiple Steam aliases are rejected when another competing physical gamepad may exist");
-    const auto allowed = SelectEliteCompatDevice(d.data(), d.size(), false, true);
+    const auto allowed = SelectXboxCompatDevice(d.data(), d.size(), false, true);
     Check(allowed.index == 0 && allowed.matches == 1 && allowed.steam_alias,
           "multiple Steam aliases select unique slot 0 when sysfs confirms exclusive physical Elite Series 2");
   }
@@ -90,15 +125,15 @@ int main() {
         MakeDevice(kEliteV, kEliteP, 0),
         MakeDevice(kEliteV, kEliteP, 1),
     }};
-    const auto sel = SelectEliteCompatDevice(two_elites.data(), two_elites.size(), false, true);
+    const auto sel = SelectXboxCompatDevice(two_elites.data(), two_elites.size(), false, true);
     Check(sel.index == kNone && sel.matches == 2, "two physical Elite Series 2 controllers remain ambiguous");
 
     const std::array<CompatDeviceSnapshot, 1> one_elite{{MakeDevice(kEliteV, kEliteP, 0)}};
-    const auto ovf = SelectEliteCompatDevice(one_elite.data(), one_elite.size(), true, true);
+    const auto ovf = SelectXboxCompatDevice(one_elite.data(), one_elite.size(), true, true);
     Check(ovf.index == kNone && ovf.matches == 0, "device-table overflow blocks speculative selection");
 
     const std::array<CompatDeviceSnapshot, 1> only_360{{MakeDevice(0x045eu, 0x028eu, 0)}};
-    const auto none = SelectEliteCompatDevice(only_360.data(), only_360.size(), false, true);
+    const auto none = SelectXboxCompatDevice(only_360.data(), only_360.size(), false, true);
     Check(none.index == kNone && none.matches == 0, "emulated Xbox 360 alone is never mistaken for Elite Series 2");
   }
 
@@ -125,6 +160,11 @@ int main() {
         "real physical USB DualSense is recognized as a competing physical gamepad");
   Check(uevent("PRODUCT=3/45e/28e/114\nNAME=\"Microsoft X-Box 360 pad\"\nPHYS=\"usb-0000:00:14.0-5/input0\"\nFF=10000 0\n"),
         "real physical USB Xbox 360 controller is recognized as a competing physical gamepad");
+
+  constexpr char spoofed_series[] = "PRODUCT=5/45e/28e/1130\nUNIQ=\"AA:BB:CC:DD:EE:FF\"\nFF=10000 0\n";
+  Check(!IsCompetingPhysicalGamepadUevent(spoofed_series, sizeof(spoofed_series) - 1, "aa:bb:cc:dd:ee:ff") &&
+         IsCompetingPhysicalGamepadUevent(spoofed_series, sizeof(spoofed_series) - 1, "aa:bb:cc:dd:ee:fe"),
+        "Steam alias exclusivity ignores only the exact physical Xbox address, even with a spoofed product ID");
 
   std::puts("PASS gameinput_compat_policy: Elite Series 2 disambiguation across slots, virtual/emulated 360 coexistence, Steam aliases, safety fences & sysfs uevent classifier");
   return 0;

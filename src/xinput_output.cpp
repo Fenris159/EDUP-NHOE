@@ -171,10 +171,16 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     // Serialize slot-0 native writes and fallback_active updates with ServiceShutdown()
     // under original_slot_lock so an in-flight nonzero write can never outrace shutdown's zero.
     AcquireSRWLockExclusive(&original_slot_lock);
+    XINPUT_VIBRATION fallback{
+      selected_request.wLeftMotorSpeed ? selected_request.wLeftMotorSpeed : Word(HapticTriggerFallback(selected_left)),
+      selected_request.wRightMotorSpeed ? selected_request.wRightMotorSpeed : Word(HapticTriggerFallback(selected_right)),
+    };
+    const bool folded = fallback.wLeftMotorSpeed != selected_request.wLeftMotorSpeed ||
+                        fallback.wRightMotorSpeed != selected_request.wRightMotorSpeed;
     SetLastError(incoming);
-    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
+    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override || folded ? &fallback : vibration);
     const DWORD outgoing = GetLastError();
-    const bool nonzero = selected_request.wLeftMotorSpeed || selected_request.wRightMotorSpeed;
+    const bool nonzero = fallback.wLeftMotorSpeed || fallback.wRightMotorSpeed;
     if (result == ERROR_SUCCESS) fallback_active.store(nonzero, std::memory_order_release);
     else if (!nonzero && result == ERROR_DEVICE_NOT_CONNECTED) fallback_active.store(false, std::memory_order_release);
     ReleaseSRWLockExclusive(&original_slot_lock);
@@ -251,16 +257,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   }
   selected_request_known = known; selected_request = mixed.main; selected_left = mixed.left; selected_right = mixed.right;
   selected_override = managed && known && mixed.override_output;
-  const auto gameinput = GameInputOutputGetStats();
-  const bool trigger_output = (gameinput.selected && (gameinput.supported_motors & 12) == 12)
-#ifdef ED_CROSSOVER_COMPAT
-    || MacOutputGetStats().active
-#endif
-#ifdef ED_VR_HAPTICS_MIRROR
-    || VrOutputGetStats().enabled || VrOutputGetStats().listening
-#endif
-    ;
-  const bool trigger_active = managed && trigger_output && (mixed.left > 0 || mixed.right > 0);
+  const bool trigger_active = managed && (mixed.left > 0 || mixed.right > 0);
   SetLastError(incoming);
   const auto dispatched = DispatchOwnedMotor(managed ? &SelectedOutput : (wwise ? &AuthoredOriginal : &UnownedOriginal), enabled, enabled,
                                         writer, index, vibration, known, managed && known ? mixed.main : snapshot, nullptr, nullptr, trigger_active);
@@ -425,15 +422,7 @@ void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   const auto saved_request = selected_request; const float saved_left = selected_left, saved_right = selected_right;
   selected_request_known = true; selected_override = true; selected_request = mixed.main;
   selected_left = mixed.left; selected_right = mixed.right;
-  const auto gi = GameInputOutputGetStats();
-  const bool triggers = ((gi.selected && (gi.supported_motors & 12) == 12)
-#ifdef ED_CROSSOVER_COMPAT
-    || MacOutputGetStats().active
-#endif
-#ifdef ED_VR_HAPTICS_MIRROR
-    || VrOutputGetStats().enabled || VrOutputGetStats().listening
-#endif
-    ) && (mixed.left > 0 || mixed.right > 0);
+  const bool triggers = mixed.left > 0 || mixed.right > 0;
   SetLastError(incoming);
   DispatchOwnedMotor(&SelectedOutput, true, true, Writer::OnFoot, 0, &mixed.main, true, mixed.main, nullptr, nullptr, triggers);
   selected_request_known = saved_known; selected_override = saved_override; selected_request = saved_request;

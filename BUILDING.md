@@ -50,7 +50,9 @@ cmake --build build/vr-linux --parallel 2
 ctest --test-dir build/vr-linux --output-on-failure
 ```
 
-For broad Proton/Steam Linux Runtime compatibility, build release binaries against an appropriate older runtime baseline. A build on a newer distribution can require a newer glibc. The published preview's native layer was checked with a glibc 2.31 loader; a locally built binary does not inherit that validation.
+Release CI builds the native Linux companion and OpenXR layer with the Debian 11
+toolchain in `cmake/steam-runtime.Dockerfile` for Steam Linux Runtime 3.0.
+A local build on a newer distribution can require a newer glibc.
 
 ## Native macOS companion
 

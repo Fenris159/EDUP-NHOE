@@ -21,4 +21,8 @@ inline HapticFrame HapticMaximum(HapticFrame first, HapticFrame second) noexcept
 inline bool HapticNonzero(HapticFrame value) noexcept {
   return HapticUnit(value.low) > 0 || HapticUnit(value.high) > 0 || HapticUnit(value.left) > 0 || HapticUnit(value.right) > 0;
 }
+// Preserve a trigger-only cue when its corresponding grip channel is silent.
+inline float HapticTriggerFallback(float trigger) noexcept {
+  return 0.5f * HapticUnit(trigger);
+}
 }  // namespace edtrace

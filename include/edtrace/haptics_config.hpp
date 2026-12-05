@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/controller_choice.hpp"
 
 #include <array>
 #include <cstddef>
@@ -169,6 +170,7 @@ struct HapticsConfig {
   ScoCategoryScales sco_scales{};
 
   std::array<char, 16> controller_output{'a', 'u', 't', 'o', '\0'};
+  std::array<char, kControllerIdCapacity> controller_device{'a', 'u', 't', 'o', '\0'};
 
   bool AnyOnFootEngineEnabled() const noexcept {
     return onfoot_enabled || space_enabled || srv_enabled || ship_combat_enabled;

@@ -288,6 +288,12 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
       for (std::size_t i = 0; i < n; ++i) config.controller_output[i] = AsciiLower(value[i]);
       config.controller_output[n] = '\0';
     }
+    if (EqualsIgnoreCase(key, "DeviceId")) {
+      config.controller_device.fill('\0');
+      // Keep an invalid explicit value distinct from Auto so it cannot rumble another pad.
+      const auto id = IsControllerId(value) ? value : std::string_view("invalid");
+      std::transform(id.begin(), id.end(), config.controller_device.begin(), ControllerLower);
+    }
   }
 }
 
@@ -344,7 +350,7 @@ void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
 
 void ParseUtf16LeLines(const char* data, std::size_t length, HapticsConfig& config) noexcept {
   ParseState state{};
-  std::array<char, 1024> line_buf{};
+  std::array<char, kControllerIdCapacity + 64> line_buf{};
   std::size_t line_len = 0;
   for (std::size_t i = 2; i + 1 < length; i += 2) {
     const unsigned char lo = static_cast<unsigned char>(data[i]);
