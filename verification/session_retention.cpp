@@ -36,6 +36,7 @@ int wmain(int argc, wchar_t** argv) {
   Write(root / live / status);
   Write(old_reused_pid / status);
   Write(old_reused_pid / L"macos-haptics-status.json");
+  Write(old_reused_pid / L"macos-haptics-status-1.json");
   Write(old_reused_pid / (L"native-gain-" + pid + L".jsonl"));
   Write(old_reused_pid / (L"onfoot-events-" + pid + L"-4.jsonl"));
   Write(old_reused_pid / (L"authored-trigger-" + pid + L"-5.jsonl"));

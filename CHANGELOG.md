@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add adjustable trigger kick to synthesized ship weapons on supported controllers. New configurations enable it under `[ShipCombat.Weapons]`. Existing configurations can opt in with `TriggerStrength=100`.
+- Keep the native Mac haptics companion running when Core Haptics reports a stopped engine during controller disconnect. Restart a previously responsive companion that goes silent.
+- Include the runtime build ID in `restoration-status.json` and add a report that matches recorded weapon events with the current haptics mappings.
+
 ## 0.13.0-preview.1
 
 - Add a desktop installer for Windows and Linux with offline packages, GitHub release downloads and an editable game folder picker.

@@ -102,6 +102,10 @@ Address active_queue_rva = kQueueRva;
 std::string active_game_sha256;
 U64 file_limit = kMaxBytes, anchor_filetime = 0;
 LARGE_INTEGER qpc_frequency{}, anchor_before{}, anchor_after{};
+// These bounds conservatively describe when admission was open. A call that
+// entered before the cutoff can finish later and still be drained to the file.
+LARGE_INTEGER capture_start_qpc{};
+std::atomic<LONGLONG> capture_end_qpc{0};
 SRWLOCK lifecycle = SRWLOCK_INIT;
 // The writer can reach a recording limit before the host calls Stop. Serialize
 // its recording-only unhook with Stop without taking the lock held during join.
@@ -124,10 +128,17 @@ bool ReadBytes(Address address, void* data, std::size_t size) noexcept {
 bool ReadTargetMemory(void*, Address address, void* data, std::size_t size) noexcept {
   return ReadBytes(address, data, size);
 }
+void CloseAdmission() noexcept {
+  if (gate.load(std::memory_order_acquire) & kClosed) return;
+  LARGE_INTEGER now{};
+  LONGLONG unset = 0;
+  if (QueryPerformanceCounter(&now)) capture_end_qpc.compare_exchange_strong(unset, now.QuadPart);
+  gate.fetch_or(kClosed, std::memory_order_acq_rel);
+}
 bool Admit() noexcept {
   auto state = gate.load(std::memory_order_acquire);
   if (!(state & kClosed) && observation_window.Expired()) {
-    gate.fetch_or(kClosed, std::memory_order_acq_rel); return false;
+    CloseAdmission(); return false;
   }
   for (unsigned attempt = 0; attempt < 16; ++attempt) {
     if (state & kClosed) return false;
@@ -409,18 +420,18 @@ bool WriteLine(const std::string& text, bool footer = false) noexcept {
   const U64 used = bytes_written.load(std::memory_order_relaxed);
   const U64 ceiling = footer ? file_limit : file_limit - kFooterReserve;
   if (used > ceiling || text.size() + 1 > ceiling - used) {
-    limit_reached.store(true, std::memory_order_release); gate.fetch_or(kClosed, std::memory_order_acq_rel); return false;
+    limit_reached.store(true, std::memory_order_release); CloseAdmission(); return false;
   }
   DWORD count = 0;
   if (!WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &count, nullptr) || count != text.size()) {
     const DWORD error = GetLastError(); logging_error.store(error ? error : ERROR_WRITE_FAULT);
-    gate.fetch_or(kClosed, std::memory_order_acq_rel); return false;
+    CloseAdmission(); return false;
   }
   bytes_written.fetch_add(count, std::memory_order_relaxed);
   const char newline = '\n';
   if (!WriteFile(file, &newline, 1, &count, nullptr) || count != 1) {
     const DWORD error = GetLastError(); logging_error.store(error ? error : ERROR_WRITE_FAULT);
-    gate.fetch_or(kClosed, std::memory_order_acq_rel); return false;
+    CloseAdmission(); return false;
   }
   bytes_written.fetch_add(1, std::memory_order_relaxed); return true;
 }
@@ -439,6 +450,7 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"time_anchor_qpc\":" << anchor_before.QuadPart + (anchor_after.QuadPart - anchor_before.QuadPart) / 2
            << ",\"time_anchor_qpc_before\":" << anchor_before.QuadPart << ",\"time_anchor_qpc_after\":" << anchor_after.QuadPart
            << ",\"time_anchor_filetime\":" << anchor_filetime << ",\"image_base\":" << image_base
+           << ",\"capture_start_qpc\":" << capture_start_qpc.QuadPart
            << ",\"image_size\":" << image_size << ",\"queue_helper_rva\":" << active_queue_rva
            << ",\"selector_requests_are_applied_state\":false,\"observed_selector_ids\":[1497268741,103566125,1979902012]"
            << ",\"native_motion_route_schema\":1,\"observed_rtpc_ids\":[1497268741,103566125,2410709172,1326349511,2581359525,1951144523,4274346379]"
@@ -449,7 +461,7 @@ DWORD WINAPI Writer(void*) noexcept {
     else header << "\"" << active_game_sha256 << "\"}";
     bool writable = WriteLine(header.str());
     for (;;) {
-      if (observation_window.Expired()) gate.fetch_or(kClosed, std::memory_order_acq_rel);
+      if (observation_window.Expired()) CloseAdmission();
       Record record{};
       while (Dequeue(record)) {
         if (writable && WriteLine(Json(record))) written.fetch_add(1, std::memory_order_relaxed);
@@ -464,6 +476,7 @@ DWORD WINAPI Writer(void*) noexcept {
     const auto stats = GetOnFootEventTraceStats();
     std::ostringstream footer; footer.imbue(std::locale::classic());
     footer << "{\"type\":\"onfoot_event_summary\",\"capture_closed\":true,\"hooked\":" << (stats.hooked ? "true" : "false")
+           << ",\"capture_end_qpc\":" << capture_end_qpc.load(std::memory_order_acquire)
            << ",\"installation_error\":" << stats.installation_error << ",\"logging_error\":" << stats.logging_error
            << ",\"time_limit_reached\":" << (stats.time_limit_reached ? "true" : "false")
            << ",\"limit_reached\":" << (stats.limit_reached ? "true" : "false") << ",\"post_calls\":" << stats.post_calls
@@ -474,7 +487,7 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"admission_drops\":" << stats.admission_drops << ",\"storage_drops\":" << stats.storage_drops << '}';
     if (!logging_error.load()) WriteLine(footer.str(), true);
     if (!FlushFileBuffers(file) && !logging_error.load()) logging_error.store(GetLastError());
-  } catch (...) { logging_error.store(ERROR_NOT_ENOUGH_MEMORY); gate.fetch_or(kClosed, std::memory_order_acq_rel); }
+  } catch (...) { logging_error.store(ERROR_NOT_ENOUGH_MEMORY); CloseAdmission(); }
   return 0;
 }
 void DisableHook() noexcept {
@@ -665,7 +678,9 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
     }
     if (!error && ship_begin) EnableEventActionHook(image, size, fixture, resolved_events);
     if (!error && requested) {
+      capture_end_qpc.store(0);
       gate.store(0, std::memory_order_release);
+      QueryPerformanceCounter(&capture_start_qpc);
       worker = CreateThread(nullptr, 0, Writer, nullptr, 0, nullptr); if (!worker) error = GetLastError();
     }
   } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
@@ -673,7 +688,7 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   if (error) {
     numeric_consumer.store(nullptr,std::memory_order_release);
     const DWORD exposed_hooks = hook_mask.load(std::memory_order_acquire);
-    gate.fetch_or(kClosed, std::memory_order_acq_rel); DisableHook();
+    CloseAdmission(); DisableHook();
     // In-flight detours may still need trampolines from hooks already enabled.
     for (std::size_t i = 0; i < created; ++i) {
       if (!(exposed_hooks & (DWORD{1} << i))) MH_RemoveHook(targets[i]);
@@ -771,12 +786,14 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
       }
     }
     if (!error) {
+      capture_end_qpc.store(0);
       enabled.store(true); stopped.store(false); gate.store(0,std::memory_order_release);
+      QueryPerformanceCounter(&capture_start_qpc);
       worker = CreateThread(nullptr,0,Writer,nullptr,0,nullptr); if (!worker) error = GetLastError();
     }
   } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
   if (error) {
-    gate.fetch_or(kClosed,std::memory_order_acq_rel);
+    CloseAdmission();
     if (!retained) DisableHook();
     DiscardUnstartedRecording(path);
     if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
@@ -786,7 +803,7 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
 }
 bool StopOnFootEventTrace() noexcept {
   AcquireSRWLockExclusive(&lifecycle);
-  gate.fetch_or(kClosed, std::memory_order_acq_rel);
+  CloseAdmission();
   const bool retained = numeric_consumer.load(std::memory_order_acquire) != nullptr;
   if (!retained) DisableHook();
   if (stop_event) SetEvent(stop_event);

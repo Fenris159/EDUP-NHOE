@@ -10,6 +10,7 @@ constexpr std::size_t kPacketSize = 80;
 constexpr std::uint64_t kPollDeadlineMs = 80, kClientLeaseMs = 160;
 constexpr std::uint64_t kSourceLeaseMs = 100, kFallbackFenceMs = 500;
 constexpr std::uint64_t kAcquireFenceMs = 500;
+constexpr std::uint64_t kServerTimeoutMs = 2000;
 constexpr double kPulseSeconds = .12;
 using Token = std::array<unsigned char,16>;
 using Packet = std::array<unsigned char,kPacketSize>;
@@ -76,6 +77,32 @@ inline bool Apply(HapticFrame frame,void* context,bool (*actuator)(void*,unsigne
 inline bool Matches(const Message& message,const Token& token,std::uint64_t sequence,std::uint64_t elapsed) noexcept {
   return (message.kind==Kind::Frame||message.kind==Kind::Stop)&&message.token==token&&message.sequence==sequence&&elapsed<kPollDeadlineMs;
 }
+// A successful authenticated poll arms recovery. A silent startup or a
+// replacement that never checks in leaves controller output on fallback.
+class HelperRelaunch {
+ public:
+  void ObservePoll(std::uint64_t now) noexcept {
+    last_poll_ = now;
+    armed_ = true;
+  }
+  bool Take(std::uint64_t now) noexcept {
+    constexpr std::uint64_t silence = kServerTimeoutMs + kFallbackFenceMs;
+    constexpr std::uint64_t cooldown = 10000;
+    constexpr unsigned max_attempts = 20;
+    if (!armed_ || attempts_ >= max_attempts || now - last_poll_ < silence ||
+        (attempts_ && now - last_attempt_ < cooldown)) return false;
+    armed_ = false;
+    last_attempt_ = now;
+    ++attempts_;
+    return true;
+  }
+
+ private:
+  std::uint64_t last_poll_ = 0, last_attempt_ = 0;
+  unsigned attempts_ = 0;
+  bool armed_ = false;
+};
+
 // All clocks are supplied by the boundary. A finite native pulse plus the poll
 // deadline fits inside the fallback fence, even when a final reply is delayed.
 class Route {

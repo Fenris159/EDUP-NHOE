@@ -43,6 +43,25 @@ void Fire(ShipWeaponHaptics& engine, std::uint32_t event, std::uint64_t now,
 }
 
 int main() {
+  {
+    constexpr std::uint32_t medium_pulse_laser = 3728187785;
+    ShipWeaponHaptics pulse;
+    pulse.SetActive(true);
+    Fire(pulse,medium_pulse_laser,10);
+    Check(!edtrace::HapticNonzero(pulse.Sample(10)), "unattached weapons cannot kick the triggers");
+    Attach(pulse);
+    Fire(pulse,medium_pulse_laser,20);
+    const auto old_config = pulse.Sample(20);
+    Check(old_config.low == .10f && old_config.high == .32f && old_config.left == 0 && old_config.right == 0,
+          "the legacy pulse laser still has only its grip vibration");
+    edtrace::ShipWeaponCategoryScales scales;
+    scales.trigger_strength = 2.0f;
+    pulse.SetScales(scales);
+    const auto kick = pulse.Sample(20);
+    Check(kick.low == .10f && kick.high == .32f && kick.left == .60f && kick.right == .60f,
+          "trigger strength adds symmetric kick while keeping the grip levels");
+    Check(!edtrace::HapticNonzero(pulse.Sample(85)), "weapon trigger kick ends with the pulse");
+  }
   ShipWeaponHaptics engine;
   engine.SetActive(true);
   Check(ShipWeaponHaptics::Observes(OnFootInputKind::Post,rail_firing) &&

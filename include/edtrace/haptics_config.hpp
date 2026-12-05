@@ -121,6 +121,7 @@ struct ShipWeaponCategoryScales {
   bool hull_size_scaling = true;
 
   // [ShipCombat.Weapons]
+  float trigger_strength = 0.0f;
   float beam_lasers = 1.0f;
   float pulse_and_burst_lasers = 1.0f;
   float multicannons = 1.0f;

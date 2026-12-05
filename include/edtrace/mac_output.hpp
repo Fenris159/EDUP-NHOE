@@ -19,8 +19,12 @@ struct MacOutputStats {
   DWORD error=ERROR_NOT_READY,launch_error=ERROR_NOT_READY,client_error=0;
   bool listening=false,launched=false,active=false,blocks_fallback=false,acquiring=false;
   unsigned controllers=0,motors=0,port=0;
-  std::uint64_t polls=0,frames=0,generation=0;
+  std::uint64_t polls=0,frames=0,trigger_frames=0,generation=0,relaunches=0;
 };
+inline std::string MacStatusFilename(std::uint64_t relaunches) {
+  return relaunches ? "macos-haptics-status-" + std::to_string(relaunches) + ".json"
+                    : "macos-haptics-status.json";
+}
 DWORD MacOutputStart(const std::wstring& directory,const std::wstring& status_directory,bool enabled) noexcept;
 // Worker thread only. Audio callbacks update a bounded latest frame, never I/O.
 void MacOutputPoll() noexcept;
@@ -31,7 +35,8 @@ bool MacOutputSubmit(HapticFrame frame) noexcept;
 MacOutputStats MacOutputGetStats() noexcept;
 void MacOutputStop() noexcept;
 #ifdef ED_MAC_OUTPUT_FIXTURE
-DWORD MacOutputStartControlled(std::uint64_t (*clock)() noexcept) noexcept;
+using MacHelperLaunchFixture = DWORD (*)(const unsigned char* token, unsigned port) noexcept;
+DWORD MacOutputStartControlled(std::uint64_t (*clock)() noexcept, MacHelperLaunchFixture launch = nullptr) noexcept;
 DWORD MacOutputLaunchControlled(const std::wstring& opener,const std::wstring& directory) noexcept;
 #endif
 } // namespace edtrace

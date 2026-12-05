@@ -41,6 +41,7 @@ void TestMissingAndLegacyDefaults() {
   Check(Near(empty.native.main_motors, 1.0f), "missing INI Native main 100%");
   Check(Near(empty.native.trigger_motors, 1.0f), "missing INI Native triggers 100%");
   Check(empty.ship_scales.hull_size_scaling, "missing INI HullSizeScaling on");
+  Check(empty.ship_scales.trigger_strength == 0.0f, "old configs keep weapon trigger kick off");
   Check(std::strcmp(empty.controller_output.data(), "auto") == 0, "missing INI Output=auto");
 
   // Legacy minimal 4-section native-only INI
@@ -108,6 +109,7 @@ void TestFullParsingEdgeCasesAndBoms() {
       "Enabled=yes\r\nStrength=70\r\n"
       "[ShipCombat.Weapons]\r\n"
       "HullSizeScaling=off\r\n"
+      "TriggerStrength=300\r\n"
       "BeamLasers=60\r\nPulseAndBurstLasers=80\r\nMulticannons=120\r\n"
       "PlasmaAndRepeaters=140\r\nFragmentAndFlak=130\r\nMissilesTorpedoesMines=110\r\nMiningTools=75\r\n"
       "[ShipCombat.DefensesAndUtilities]\r\n"
@@ -166,6 +168,7 @@ void TestFullParsingEdgeCasesAndBoms() {
 
   Check(cfg.ship_combat_enabled && Near(cfg.ship_combat_strength, 0.70f), "ShipCombat master");
   Check(!cfg.ship_scales.hull_size_scaling, "HullSizeScaling=off");
+  Check(Near(cfg.EffectiveShipWeaponScales().trigger_strength, 3.0f), "weapon trigger strength permits 300 percent");
   Check(Near(cfg.ship_scales.beam_lasers, 0.60f) && Near(cfg.ship_scales.pulse_and_burst_lasers, 0.80f), "Ship lasers");
   Check(Near(cfg.ship_scales.multicannons, 1.20f) && Near(cfg.ship_scales.plasma_and_repeaters, 1.40f), "Ship MC/Plasma");
   Check(Near(cfg.ship_scales.fragment_and_flak, 1.30f) && Near(cfg.ship_scales.missiles_torpedoes_mines, 1.10f), "Ship Frag/Missiles");
@@ -227,6 +230,7 @@ void TestShippedTemplateFile(const char* path) {
   Check(Near(cfg.native.strength, 1.0f) && Near(cfg.native.main_motors, 1.0f) && Near(cfg.native.trigger_motors, 1.0f),
         "shipped INI uses 100% native defaults");
   Check(cfg.ship_scales.hull_size_scaling, "shipped INI enables HullSizeScaling");
+  Check(Near(cfg.ship_scales.trigger_strength, 1.0f), "fresh installs enable weapon trigger kick at 100 percent");
   Check(std::strcmp(cfg.controller_output.data(), "auto") == 0, "shipped INI sets Output=auto");
 }
 

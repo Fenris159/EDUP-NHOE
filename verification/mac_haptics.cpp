@@ -49,6 +49,21 @@ int main() {
   Check(!receiver.Accept(decoded,poll.token,1201),"old route generation cannot reactivate output");
   receiver.Cancel();decoded.generation=6;
   Check(!receiver.Accept(decoded,poll.token,1202),"device replacement invalidates an outstanding reply");
+  mb::HelperRelaunch restart;
+  Check(!restart.Take(60000),"a companion that never checked in cannot restart");
+  restart.ObservePoll(60000);
+  Check(!restart.Take(62499)&&restart.Take(62500),"a previously live companion gets one restart after going quiet");
+  Check(!restart.Take(65000),"an unanswered restart cannot launch again");
+  restart.ObservePoll(65001);
+  Check(!restart.Take(72499)&&restart.Take(72500),"repeated silences respect the restart cooldown");
+  Check(!restart.Take(82500),"cooldown expiry cannot rearm an unanswered restart");
+  for(unsigned i=0;i<18;++i) {
+    const auto next=85001+i*10000;
+    restart.ObservePoll(next-2500);
+    Check(restart.Take(next),"an authenticated replacement can recover from another silence");
+  }
+  restart.ObservePoll(260000);
+  Check(!restart.Take(270000),"the session limit prevents endless restarts");
   Check(!mb::Apply({},nullptr,nullptr),"missing actuator boundary fails quietly");
   std::puts("PASS native Mac capability selection, independent channels, stop fence and stale/replayed packet guards");
 }

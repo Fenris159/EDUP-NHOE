@@ -18,10 +18,14 @@ using Simple = HRESULT (WINAPI*)();
 using Class = HRESULT (WINAPI*)(REFCLSID, REFIID, void**);
 using Format = const void* (WINAPI*)();
 using Status = DWORD (WINAPI*)(edtrace::RestorationStatus*, DWORD);
+using Stop = DWORD (WINAPI*)(DWORD);
 }
 int wmain(int argc, wchar_t** argv) {
   if (argc == 4) verification_result_path = argv[3];
   Check(argc == 4, "proxy, mode and result file required");
+  const auto temp = std::wstring(argv[3]) + L".tmp";
+  Check(CreateDirectoryW(temp.c_str(), nullptr) && SetEnvironmentVariableW(L"TMP", temp.c_str()),
+        "own the runtime diagnostic directory");
   const bool system = std::wcscmp(argv[2], L"system") == 0;
   const bool chain = std::wcscmp(argv[2], L"chain") == 0;
   HMODULE proxy = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -79,6 +83,8 @@ int wmain(int argc, wchar_t** argv) {
   do { Check(status(&value, sizeof(value)) == 0, "restoration status available"); if (value.stopped) break; Sleep(10); } while (GetTickCount64() < deadline);
   Check(value.stopped && value.start_error == ERROR_REVISION_MISMATCH && !value.profile_match && !value.output_hook && !value.headroom &&
         !value.gain_enabled && !value.routing_ready && !value.motor_calls, "unknown executable leaves all restoration and motor output disabled");
+  Check(Symbol<Stop>(proxy, "EdRumbleRestorationStop")(10000) == ERROR_REVISION_MISMATCH,
+        "diagnostic status is written before restoration shutdown returns");
   if (chain) {
     DInputSnapshot after{};
     Symbol<DInputReadFn>(GetModuleHandleW(L"ed_rumble_dinput8_previous.dll"), "DInputRead")(&after);

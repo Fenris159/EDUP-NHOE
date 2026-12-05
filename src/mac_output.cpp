@@ -17,6 +17,11 @@ bool latest_known=false,peer_known=false;
 std::uint64_t latest_at=0,last_sequence=0;
 sockaddr_in peer{};
 MacOutputStats stats;
+macbridge::HelperRelaunch relaunch;
+std::wstring launch_directory, launch_status_directory;
+#ifdef ED_MAC_OUTPUT_FIXTURE
+MacHelperLaunchFixture fixture_launch=nullptr;
+#endif
 std::atomic<bool> blocked{false};
 std::uint64_t Now() noexcept { return GetTickCount64(); }
 std::uint64_t (*clock_now)() noexcept=&Now;
@@ -40,16 +45,20 @@ std::wstring UnixName(const std::wstring& path) {
   if(size>1) { result.resize(static_cast<std::size_t>(size));MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name,-1,result.data(),size);result.pop_back(); }
   HeapFree(GetProcessHeap(),0,name);return result;
 }
-DWORD Launch(const std::wstring& directory,const std::wstring& status_directory,const std::wstring& opener=L"\\\\?\\unix/usr/bin/open") {
+DWORD Launch(const std::wstring& directory,const std::wstring& status_directory,
+             const macbridge::Token& launch_token,unsigned port,std::uint64_t attempt,
+             const std::wstring& opener=L"\\\\?\\unix/usr/bin/open") {
   const auto application=UnixName(directory+L"\\ed-macos-haptics.app");
   const auto output=UnixName(status_directory);
   if(application.empty()||output.empty()) return ERROR_FILE_NOT_FOUND;
   constexpr wchar_t hex[]=L"0123456789abcdef";
-  std::wstring text;for(const auto b:token) { text+=hex[b>>4];text+=hex[b&15]; }
+  std::wstring text;for(const auto b:launch_token) { text+=hex[b>>4];text+=hex[b&15]; }
+  const auto filename=MacStatusFilename(attempt);
+  const std::wstring status=output+L"/"+std::wstring(filename.begin(),filename.end());
   // Wine's CreateProcess supports non-PE Unix executables. Use the absolute
   // system launcher directly; there is no shell, PATH search or activation.
-  std::wstring command=Quote(opener)+L" -g -n -a "+Quote(application)+L" --args --port "+std::to_wstring(stats.port)+
-    L" --token "+text+L" --status "+Quote(output+L"/macos-haptics-status.json");
+  std::wstring command=Quote(opener)+L" -g -n -a "+Quote(application)+L" --args --port "+std::to_wstring(port)+
+    L" --token "+text+L" --status "+Quote(status);
   STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
   if(!CreateProcessW(opener.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,directory.c_str(),&startup,&process)) return GetLastError();
   // A native Unix child need not have Windows process handles. Its bounded
@@ -57,6 +66,21 @@ DWORD Launch(const std::wstring& directory,const std::wstring& status_directory,
   if(process.hThread) CloseHandle(process.hThread);
   if(process.hProcess) CloseHandle(process.hProcess);
   return ERROR_SUCCESS;
+}
+bool GenerateToken(macbridge::Token& key) noexcept {
+  return BCryptGenRandom(nullptr,key.data(),static_cast<ULONG>(key.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0 &&
+         key!=macbridge::Token{};
+}
+void LaunchHelper(const macbridge::Token& key,unsigned port,std::uint64_t attempt) noexcept {
+  DWORD error=ERROR_NOT_ENOUGH_MEMORY;
+#ifdef ED_MAC_OUTPUT_FIXTURE
+  if(fixture_launch) error=fixture_launch(key.data(),port);
+  else
+#endif
+    try { error=Launch(launch_directory,launch_status_directory,key,port,attempt); } catch(...) {}
+  AcquireSRWLockExclusive(&lock);
+  stats.launch_error=error;stats.launched=error==ERROR_SUCCESS;
+  ReleaseSRWLockExclusive(&lock);
 }
 DWORD StartChannel() noexcept {
   if(channel!=INVALID_SOCKET) return ERROR_ALREADY_INITIALIZED;
@@ -94,7 +118,7 @@ void PollLocked() noexcept {
        (peer_known&&source.sin_port!=peer.sin_port)||message.sequence<=last_sequence) continue;
     peer=source;peer_known=true;last_sequence=message.sequence;++stats.polls;
     stats.controllers=message.controllers;stats.motors=message.motors;stats.client_error=message.error;
-    const auto now=clock_now();route.Observe(message,now);SnapshotRoute();
+    const auto now=clock_now();relaunch.ObservePoll(now);route.Observe(message,now);SnapshotRoute();
     macbridge::Message reply{};reply.kind=closing?macbridge::Kind::Stop:macbridge::Kind::Frame;
     reply.token=token;reply.sequence=message.sequence;reply.generation=route.Generation();reply.active=!closing&&route.Active();
     if(reply.active&&latest_known&&now>=latest_at&&now-latest_at<macbridge::kSourceLeaseMs) reply.frame=latest;
@@ -112,14 +136,15 @@ DWORD MacOutputStart(const std::wstring& directory,const std::wstring& status_di
     // This profile also runs in owned Wine fixtures on Linux. Only a real Mac
     // host may launch Apple's system executable.
     if(enabled&&GetFileAttributesW(L"\\\\?\\unix/System/Library/CoreServices/SystemVersion.plist")!=INVALID_FILE_ATTRIBUTES) {
+      std::wstring game(directory), status(status_directory);
+      macbridge::Token key{};
+      const bool generated=GenerateToken(key);
       AcquireSRWLockExclusive(&lock);
-      if(BCryptGenRandom(nullptr,token.data(),static_cast<ULONG>(token.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0) result=ERROR_GEN_FAILURE;
-      else result=StartChannel();
+      result=generated?StartChannel():ERROR_GEN_FAILURE;
+      const unsigned port=stats.port;
+      if(!result) { token=key;launch_directory.swap(game);launch_status_directory.swap(status); }
       stats.error=result;ReleaseSRWLockExclusive(&lock);
-      if(!result) {
-        const auto launch=Launch(directory,status_directory);
-        AcquireSRWLockExclusive(&lock);stats.launch_error=launch;stats.launched=launch==ERROR_SUCCESS;ReleaseSRWLockExclusive(&lock);
-      }
+      if(!result) LaunchHelper(key,port,0);
     }
   } catch(...) { result=ERROR_NOT_ENOUGH_MEMORY; }
   if(result) {
@@ -128,7 +153,24 @@ DWORD MacOutputStart(const std::wstring& directory,const std::wstring& status_di
   SetLastError(incoming);return result;
 }
 void MacOutputPoll() noexcept {
-  const DWORD incoming=GetLastError();AcquireSRWLockExclusive(&lock);PollLocked();ReleaseSRWLockExclusive(&lock);SetLastError(incoming);
+  const DWORD incoming=GetLastError();
+  macbridge::Token key{};
+  unsigned port=0;
+  std::uint64_t attempt=0;
+  AcquireSRWLockExclusive(&lock);
+  PollLocked();
+  const auto now=clock_now();
+  if(!closing&&stats.launched&&channel!=INVALID_SOCKET&&relaunch.Take(now)) {
+    if(GenerateToken(key)) {
+      // Select expires the old lease under the output mixer's handoff lock.
+      latest={};latest_known=false;
+      token=key;peer_known=false;last_sequence=0;
+      port=stats.port;attempt=++stats.relaunches;
+    } else stats.launch_error=ERROR_GEN_FAILURE;
+  }
+  ReleaseSRWLockExclusive(&lock);
+  if(port) LaunchHelper(key,port,attempt);
+  SetLastError(incoming);
 }
 bool MacOutputSelect(bool allowed) noexcept {
   const DWORD incoming=GetLastError();AcquireSRWLockExclusive(&lock);
@@ -141,7 +183,10 @@ bool MacOutputSubmit(HapticFrame frame) noexcept {
   const DWORD incoming=GetLastError();
   if(!TryAcquireSRWLockExclusive(&lock)) { SetLastError(incoming);return blocked.load(std::memory_order_acquire); }
   const bool handled=route.BlocksFallback();
-  if(route.Active()) { latest=HapticScale(frame,1);latest_at=clock_now();latest_known=true;++stats.frames; }
+  if(route.Active()) {
+    latest=HapticScale(frame,1);latest_at=clock_now();latest_known=true;++stats.frames;
+    if(latest.left>0||latest.right>0) ++stats.trigger_frames;
+  }
   ReleaseSRWLockExclusive(&lock);SetLastError(incoming);return handled;
 }
 MacOutputStats MacOutputGetStats() noexcept {
@@ -159,12 +204,15 @@ void MacOutputStop() noexcept {
   ReleaseSRWLockExclusive(&lock);SetLastError(incoming);
 }
 #ifdef ED_MAC_OUTPUT_FIXTURE
-DWORD MacOutputStartControlled(std::uint64_t (*clock)() noexcept) noexcept {
+DWORD MacOutputStartControlled(std::uint64_t (*clock)() noexcept,MacHelperLaunchFixture launch) noexcept {
   if(!clock) return ERROR_INVALID_PARAMETER;
-  AcquireSRWLockExclusive(&lock);clock_now=clock;token.fill(0x5a);stats.error=StartChannel();const auto result=stats.error;ReleaseSRWLockExclusive(&lock);return result;
+  AcquireSRWLockExclusive(&lock);
+  clock_now=clock;token.fill(0x5a);stats.error=StartChannel();const auto result=stats.error;
+  if(!result) { fixture_launch=launch;stats.launched=launch!=nullptr; }
+  ReleaseSRWLockExclusive(&lock);return result;
 }
 DWORD MacOutputLaunchControlled(const std::wstring& opener,const std::wstring& directory) noexcept {
-  try { return Launch(directory,directory,opener); } catch(...) { return ERROR_NOT_ENOUGH_MEMORY; }
+  try { return Launch(directory,directory,token,stats.port,0,opener); } catch(...) { return ERROR_NOT_ENOUGH_MEMORY; }
 }
 #endif
 } // namespace edtrace

@@ -316,6 +316,10 @@ int wmain(int argc,wchar_t** argv) {
     Check(stats.hook_mask == 511 && !stats.capture_open,"recording deadline changed live hooks or restarted itself");
     const auto text = ReadRecording(argv[1]);
     Check(text.find("\"max_capture_ms\":600000") != std::string::npos && text.find("\"native_motion_route_schema\":1") != std::string::npos,"recording metadata missing");
+    const std::string end_key = "\"capture_end_qpc\":";
+    const auto deadline_field = text.find(end_key);
+    Check(deadline_field != std::string::npos && std::stoll(text.substr(deadline_field + end_key.size())) > 0,
+          "an automatic deadline records when the capture closed");
     for (const char* name : {"shield_strength_self","hull_strength_self","collision_velocity","friction_velocity"})
       Check(text.find(std::string("\"parameter_name\":\"")+name+"\"") != std::string::npos,"named strength parameter missing");
     Check(text.find("\"game_object_id\":18446744073709551615,\"result\":1,\"parameter_id\":1326349511") != std::string::npos,"global strength request discarded");
@@ -451,6 +455,26 @@ int wmain(int argc,wchar_t** argv) {
     failed_cancels = 1;
     Check(!edtrace::StopOnFootFeedback(), "shutdown reports native stops that still need service");
     Check(edtrace::StopOnFootFeedback(), "a subsequent shutdown service can complete native cancellation");
+    const std::wstring completed_directory = std::wstring(argv[1]) + L"\\complete";
+    Check(CreateDirectoryW(completed_directory.c_str(), nullptr), "completed recording has its own fixture directory");
+    Check(edtrace::StartOnFootEventRecording(completed_directory.c_str()) == ERROR_SUCCESS,
+          "a second support recording starts after the deadline of the first");
+    PostEvent(1851848329u);
+    Check(edtrace::StopOnFootEventTrace(), "support recording closes on request");
+    const auto complete = ReadRecording(completed_directory.c_str());
+    const std::string begin_key = "\"capture_start_qpc\":";
+    const auto begin_field = complete.find(begin_key), end_field = complete.find(end_key);
+    Check(begin_field != std::string::npos && end_field != std::string::npos, "completed recording records its covered interval");
+    const auto begin = std::stoll(complete.substr(begin_field + begin_key.size()));
+    const auto end = std::stoll(complete.substr(end_field + end_key.size()));
+    const auto event = complete.find("\"event_id\":1851848329,");
+    Check(event != std::string::npos, "completed recording includes the owned post");
+    const std::string post_key = "\"end_qpc\":";
+    const auto post_end = complete.find(post_key,complete.rfind('\n',event) + 1);
+    Check(post_end < event, "queue post records its own timing");
+    const auto completed_post = std::stoll(complete.substr(post_end + post_key.size()));
+    Check(begin > 0 && begin <= completed_post && completed_post <= end,
+          "completed recording reports an interval that includes the observed post");
     edtrace::ClearOnFootEventConsumer(); Check(edtrace::StopOnFootEventTrace(),"final hook shutdown failed");
     Check(VerificationResult("PASS"),"result file failed"); std::puts("PASS bounded native impact recording and forwarding"); return 0;
   } catch (const std::exception& error) {
