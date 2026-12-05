@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "installer_fonts.hpp"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -26,6 +27,7 @@ using Finish = std::function<void(App&)>;
 struct GameDetails {
     std::string build;
     InstallStatus status;
+    bool live = false;
     std::vector<SteamAccount> accounts;
     std::string steam_error;
     bool openxr = false;
@@ -36,8 +38,16 @@ GameDetails game_details(const Candidate& candidate) {
     if (candidate.game.empty()) {
         return details;
     }
-    details.build = validate_game(candidate.game);
     details.status = install_status(candidate.game);
+    try {
+        details.build = validate_game(candidate.game);
+        details.live = true;
+    } catch (const std::exception&) {
+        if (!details.status.receipt && !details.status.recovery_pending) {
+            throw;
+        }
+        details.build = "The Live executable is unavailable. You can verify, recover or uninstall.";
+    }
 #ifndef _WIN32
     if (!candidate.steam_root.empty()) {
         try {
@@ -134,7 +144,11 @@ struct App {
         try {
             auto found = normalize(chosen, {{}, "Manual selection", {}, {}});
             if (found.empty()) {
-                throw std::runtime_error("Choose the Elite Dangerous or Products folder, or the folder with EliteDangerous64.exe.");
+                if (const auto managed = managed_folder(chosen)) {
+                    found.push_back({*managed, "Managed installation", {}, {}});
+                } else {
+                    throw std::runtime_error("Choose the Elite Dangerous or Products folder, or the folder with EliteDangerous64.exe.");
+                }
             }
             for (const auto& item : candidates) {
                 for (auto& matched : found) {
@@ -169,8 +183,8 @@ struct App {
 
     void scan(bool first) {
         run("Looking for Elite Dangerous…", [first]() -> Finish {
-            auto installed = detect();
-            std::string bundled, bundled_hash;
+            std::vector<Candidate> installed;
+            std::string bundled, bundled_hash, discovery_error;
             std::string saved;
             try {
                 const auto content = load_payload();
@@ -178,6 +192,11 @@ struct App {
                 bundled_hash = content.archive_hash;
             } catch (const std::exception&) {
                 // Local builds can open a ZIP even without an embedded package.
+            }
+            try {
+                installed = detect();
+            } catch (const std::exception& error) {
+                discovery_error = error.what();
             }
             if (first) {
                 try {
@@ -188,7 +207,8 @@ struct App {
             }
             const auto notice = hid_notice();
             return [installed = std::move(installed), bundled = std::move(bundled),
-                    bundled_hash = std::move(bundled_hash), saved = std::move(saved), notice, first](App& app) mutable {
+                    bundled_hash = std::move(bundled_hash), discovery_error = std::move(discovery_error),
+                    saved = std::move(saved), notice, first](App& app) mutable {
                 app.candidates = std::move(installed);
                 app.bundled_version = std::move(bundled);
                 app.bundled_hash = std::move(bundled_hash);
@@ -202,6 +222,10 @@ struct App {
                 });
                 app.status_line = app.candidates.empty() ? "Browse to the folder where Elite Dangerous is installed." :
                     "Choose a Live installation.";
+                if (!discovery_error.empty()) {
+                    app.status_line = "Automatic detection stopped. Choose the game folder manually.";
+                    app.warning = true;
+                }
                 if (!saved.empty() && fs::is_directory(fs::u8path(saved))) {
                     app.choose_game(fs::u8path(saved));
                 } else if (first && live != app.candidates.end() && std::none_of(live + 1, app.candidates.end(),
@@ -433,7 +457,7 @@ void launch_section(App& app) {
         if (!app.details.steam_error.empty()) {
             wrapped(app.details.steam_error);
         }
-        ImGui::BeginDisabled(app.account < 0 || !app.details.status.receipt);
+        ImGui::BeginDisabled(app.account < 0 || !app.details.status.receipt || !app.details.live);
         if (ImGui::Button("Preview Steam changes")) {
             const auto account = app.details.accounts.at(app.account).configuration;
             app.run("Reading the selected Steam account…", [target = app.target, account, vr = app.vr]() -> Finish {
@@ -455,8 +479,8 @@ void launch_section(App& app) {
     wrapped("SteamVR starts its companion when you launch Elite with a headset.");
 #endif
     const auto registered = app.details.openxr;
-    ImGui::Checkbox("Register the OpenXR haptics layer", &app.openxr);
-    if (app.details.status.receipt && app.openxr != registered &&
+    ImGui::Checkbox("Register OpenXR haptics", &app.openxr);
+    if (app.details.status.receipt && app.details.live && app.openxr != registered &&
         ImGui::Button(app.openxr ? "Register OpenXR" : "Remove OpenXR registration")) {
         app.run("Updating OpenXR registration…", [target = app.target, enabled = app.openxr]() -> Finish {
             set_openxr(target.game, enabled);
@@ -485,7 +509,7 @@ void actions(App& app) {
             ImGui::Checkbox("Reset nhoe.ini and keep a backup", &app.reset);
         }
     }
-    ImGui::BeginDisabled(app.target.game.empty() || app.package_version.empty() || (status.foreign && !app.replace));
+    ImGui::BeginDisabled(!app.details.live || app.package_version.empty() || (status.foreign && !app.replace));
     if (primary(status.receipt && app.package_version != status.version ? "Update mod" :
                 status.receipt ? "Reinstall mod" : "Install mod")) {
         run_install(app, false);
@@ -506,7 +530,7 @@ void actions(App& app) {
             });
         }
         ImGui::SameLine();
-        ImGui::BeginDisabled(app.package_version != status.version || status.foreign);
+        ImGui::BeginDisabled(!app.details.live || app.package_version != status.version || status.foreign);
         if (ImGui::Button("Repair")) {
             run_install(app, true);
         }
@@ -618,24 +642,12 @@ void dialogs(App& app) {
     }
 }
 
-ImFont* system_font(float pixels, bool bold) {
-#ifdef _WIN32
-    const auto directory = environment("WINDIR") / "Fonts";
-    const auto font = directory / (bold ? "segoeuisb.ttf" : "segoeui.ttf");
-#else
-    const auto font = fs::path("/usr/share/fonts/truetype/lato") /
-                      (bold ? "Lato-Bold.ttf" : "Lato-Regular.ttf");
-#endif
-    auto& io = ImGui::GetIO();
-    static const ImWchar ranges[] = {0x20, 0x24f, 0x370, 0x52f, 0x2000, 0x206f, 0};
-    if (plain_file(font)) {
-        if (auto* loaded = io.Fonts->AddFontFromFileTTF(utf8(font).c_str(), pixels, nullptr, ranges)) {
-            return loaded;
-        }
-    }
+ImFont* installer_font(float pixels, const unsigned char* data, std::size_t size) {
     ImFontConfig config;
-    config.SizePixels = pixels;
-    return io.Fonts->AddFontDefault(&config);
+    config.FontDataOwnedByAtlas = false;
+    static const ImWchar ranges[] = {0x20, 0x24f, 0x370, 0x52f, 0x2000, 0x206f, 0};
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+        const_cast<unsigned char*>(data), static_cast<int>(size), pixels, &config, ranges);
 }
 
 } // namespace
@@ -646,8 +658,8 @@ void configure_ui(float scale) {
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    app.body = system_font(17 * scale, false);
-    app.title = system_font(36 * scale, true);
+    app.body = installer_font(17 * scale, font_data::regular, sizeof(font_data::regular));
+    app.title = installer_font(36 * scale, font_data::bold, sizeof(font_data::bold));
     auto& style = ImGui::GetStyle();
     style.WindowPadding = ImVec2(23, 21);
     style.FramePadding = ImVec2(11, 7);

@@ -23,13 +23,17 @@ std::string field(const VdfEntry& entry, const char* key) {
     return child && !child->block ? child->value : std::string{};
 }
 
-fs::path account_file(const fs::path& root, const fs::path& configuration) {
+fs::path account_file(const fs::path& root, const fs::path& configuration, bool allow_missing = false) {
     if (!root.is_absolute() || !configuration.is_absolute()) {
         throw std::runtime_error("Select an absolute Steam library and account path.");
     }
-    for (const auto& account : steam_accounts(root)) {
-        if (account.configuration == configuration.lexically_normal()) {
-            return account.configuration;
+    const auto actual_root = fs::weakly_canonical(root);
+    const auto account = utf8(configuration.parent_path().parent_path().filename());
+    const auto number = account_id(account);
+    if (number > 0 && number <= UINT32_MAX) {
+        const auto file = contained(actual_root, "userdata/" + account + "/config/localconfig.vdf");
+        if (file == configuration.lexically_normal() && (allow_missing || plain_file(file))) {
+            return file;
         }
     }
     throw std::runtime_error("Select a Steam account belonging to this Steam installation.");
@@ -503,12 +507,19 @@ void remove_integrations(const fs::path& game, Json& receipt) {
         for (auto it = accounts.begin(); it != accounts.end(); ++it) {
             const auto root = fs::u8path(it.value().at("root").get<std::string>());
             const auto recorded_file = fs::u8path(it.key());
-            if (!path_exists(recorded_file)) {
+            const auto file = account_file(root, recorded_file, true);
+            if (!path_exists(file)) {
+                if (fs::is_directory(file.parent_path())) {
+                    const Lock lock(account_lock_path(file));
+                    if (path_exists(file)) {
+                        throw std::runtime_error("Steam recreated its configuration. Exit Steam and retry.");
+                    }
+                    clear_steam_owner(game, file);
+                }
                 receipt["steam"].erase(it.key());
                 write_receipt(game, receipt);
                 continue;
             }
-            const auto file = account_file(root, recorded_file);
             const Lock lock(account_lock_path(file));
             require_steam_stopped(root);
             if (owned_by_other(game, file)) {

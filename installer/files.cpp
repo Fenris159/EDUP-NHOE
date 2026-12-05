@@ -138,7 +138,7 @@ bool running_pid(const fs::path& path) {
 }
 
 template<class Predicate>
-std::string find_process(Predicate matches) {
+std::string find_process(Predicate matches, bool inspect_wine_command = false) {
     for (const auto& entry : fs::directory_iterator("/proc")) {
         const auto pid = utf8(entry.path().filename());
         if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) {
@@ -150,11 +150,27 @@ std::string find_process(Predicate matches) {
             return name;
         }
 
+        std::error_code error;
+        const auto executable = fs::read_symlink(entry.path() / "exe", error);
+        if (!error && matches(executable.filename().string())) {
+            return executable.filename().string();
+        }
+        if (!inspect_wine_command) {
+            continue;
+        }
         std::ifstream command_line(entry.path() / "cmdline", std::ios::binary);
         std::string arg;
-        while (std::getline(command_line, arg, '\0')) {
-            const auto slash = arg.find_last_of("/\\");
-            const auto base = arg.substr(slash == arg.npos ? 0 : slash + 1);
+        if (std::getline(command_line, arg, '\0')) {
+            const auto basename = [](const std::string& argument) {
+                const auto slash = argument.find_last_of("/\\");
+                return argument.substr(slash == argument.npos ? 0 : slash + 1);
+            };
+            auto base = basename(arg);
+            if (base == "wine" || base == "wine64" || base == "wine-preloader" || base == "wine64-preloader") {
+                if (std::getline(command_line, arg, '\0')) {
+                    base = basename(arg);
+                }
+            }
             if (matches(base)) {
                 return base;
             }
@@ -482,7 +498,7 @@ std::string running_game() {
     CloseHandle(snapshot);
     return result;
 #else
-    return find_process(recognized_game_process);
+    return find_process(recognized_game_process, true);
 #endif
 }
 

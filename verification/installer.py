@@ -206,6 +206,34 @@ def test_steam(installer, steam, config, game, package):
     ), config.read_bytes()
 
 
+def test_profile_reset(installer, steam, config, game, release):
+    original = config.read_bytes()
+    game_exe = game / "EliteDangerous64.exe"
+    owner = config.parent / ".edup-nhoe-359320-owner"
+    command = ("--game", game, "--steam-root", steam, "--account", "123")
+
+    for delete_profile in (True, False):
+        config.write_bytes(original)
+        game_exe.write_bytes(fake_pe())
+        installer.call("install", "--game", game, "--from-zip", release)
+        preview = installer.json("steam-preview", *command)
+        installer.call("steam-apply", *command, "--expect", preview["confirm"])
+        assert owner.is_file()
+        reset = b'"UserLocalConfigStore" {"Software" {"Valve" {"Steam" {"apps" {"100" {"LaunchOptions" "other"}}}}}}'
+        if delete_profile:
+            config.unlink()
+            game_exe.unlink()
+        else:
+            config.write_bytes(reset)
+        installer.call("uninstall", "--game", game)
+        assert not owner.exists()
+        assert not (game / "dinput8.dll").exists()
+        if delete_profile:
+            assert not config.exists()
+        else:
+            assert config.read_bytes() == reset
+
+
 def suite(installer, root, platform, bundled):
     game = fixture_game(root / "Elite install")
     if bundled:
@@ -283,6 +311,8 @@ def suite(installer, root, platform, bundled):
         assert json.loads(destination.read_bytes())["api_layer"]["library_path"] == str(game / "ed-vr-haptics/libed-vr-openxr.so")
         test_steam(installer, steam, config, game, newer)
         assert not destination.exists()
+        recovery_game = fixture_game(root / "Recovery install")
+        test_profile_reset(installer, steam, config, recovery_game, newer)
     else:
         installer.call("openxr", "--game", game, contains='"registered": true')
         installer.call("uninstall", "--game", game)

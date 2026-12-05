@@ -26,6 +26,29 @@ foreach(dependency miniz json_headers imgui)
 endforeach()
 
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(FONT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fonts")
+file(MAKE_DIRECTORY "${FONT_OUTPUT}")
+set(LATO_REVISION 15e8fc68b03a0214ace8b52ca0153e1b597345ec)
+function(lato_file name expected)
+  set(path "${FONT_OUTPUT}/${name}")
+  if(EXISTS "${path}")
+    file(SHA256 "${path}" actual)
+  endif()
+  if(NOT EXISTS "${path}" OR NOT actual STREQUAL expected)
+    file(DOWNLOAD "https://raw.githubusercontent.com/google/fonts/${LATO_REVISION}/ofl/lato/${name}"
+      "${path}" EXPECTED_HASH "SHA256=${expected}" TLS_VERIFY ON TIMEOUT 60)
+  endif()
+endfunction()
+lato_file(Lato-Regular.ttf d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251)
+lato_file(Lato-Bold.ttf 8a0aace75d33794eece4b28187bfc1df0bbd2888b5d8a56e01788c8d65d16be1)
+lato_file(OFL.txt 74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e)
+add_custom_command(OUTPUT "${FONT_OUTPUT}/installer_fonts.hpp"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_fonts.py"
+    "${FONT_OUTPUT}/Lato-Regular.ttf" "${FONT_OUTPUT}/Lato-Bold.ttf" "${FONT_OUTPUT}/installer_fonts.hpp"
+  DEPENDS embed_fonts.py "${FONT_OUTPUT}/Lato-Regular.ttf" "${FONT_OUTPUT}/Lato-Bold.ttf"
+  VERBATIM)
+
 add_library(installer_zip STATIC ${miniz_SOURCE_DIR}/miniz.c ${miniz_SOURCE_DIR}/miniz_zip.c
   ${miniz_SOURCE_DIR}/miniz_tinfl.c ${miniz_SOURCE_DIR}/miniz_tdef.c)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/miniz_export.h" "#define MINIZ_EXPORT\n")
@@ -53,8 +76,9 @@ endif()
 
 set(IMGUI "${imgui_SOURCE_DIR}")
 add_executable(edup-nhoe-installer main.cpp ui.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
-  "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp")
-target_include_directories(edup-nhoe-installer PRIVATE "${IMGUI}")
+  "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"
+  "${FONT_OUTPUT}/installer_fonts.hpp")
+target_include_directories(edup-nhoe-installer PRIVATE "${IMGUI}" "${FONT_OUTPUT}")
 target_link_libraries(edup-nhoe-installer PRIVATE installer_core)
 set(INSTALLER_PAYLOAD "" CACHE FILEPATH "Platform release ZIP to bundle")
 if(WIN32)
@@ -70,7 +94,9 @@ if(WIN32)
   file(READ "${miniz_SOURCE_DIR}/LICENSE" MINIZ_NOTICE)
   file(READ "${json_headers_SOURCE_DIR}/LICENSE.MIT" JSON_NOTICE)
   file(READ "${IMGUI}/LICENSE.txt" IMGUI_NOTICE)
-  file(WRITE "${ADDITIONAL_NOTICES}" "miniz\n${MINIZ_NOTICE}\nnlohmann/json\n${JSON_NOTICE}\nDear ImGui\n${IMGUI_NOTICE}")
+  file(READ "${FONT_OUTPUT}/OFL.txt" LATO_NOTICE)
+  file(WRITE "${ADDITIONAL_NOTICES}"
+    "miniz\n${MINIZ_NOTICE}\nnlohmann/json\n${JSON_NOTICE}\nDear ImGui\n${IMGUI_NOTICE}\nLato\n${LATO_NOTICE}")
   set(EMBEDDED_PAYLOAD "")
   if(INSTALLER_PAYLOAD)
     get_filename_component(PAYLOAD_ABSOLUTE "${INSTALLER_PAYLOAD}" ABSOLUTE)
@@ -96,3 +122,4 @@ endif()
 install(FILES "${miniz_SOURCE_DIR}/LICENSE" DESTINATION share/edup-nhoe/notices RENAME miniz.txt)
 install(FILES "${json_headers_SOURCE_DIR}/LICENSE.MIT" DESTINATION share/edup-nhoe/notices RENAME nlohmann-json.txt)
 install(FILES "${IMGUI}/LICENSE.txt" DESTINATION share/edup-nhoe/notices RENAME Dear-ImGui.txt)
+install(FILES "${FONT_OUTPUT}/OFL.txt" DESTINATION share/edup-nhoe/notices RENAME Lato.txt)

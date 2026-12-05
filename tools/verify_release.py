@@ -142,8 +142,8 @@ def publish(directory, notes):
         matches = [check for check in checks if check["name"] == name]
         if not matches or any(check["conclusion"] != "success" for check in matches):
             raise ValueError(f"Required CI check has not succeeded: {name}")
-    for filename in asset_names():
-        subprocess.run(["gh", "attestation", "verify", str(directory / filename), "--repo", REPOSITORY,
+    for asset in assets:
+        subprocess.run(["gh", "attestation", "verify", str(asset), "--repo", REPOSITORY,
                         "--source-ref", "refs/heads/main", "--source-digest", commit,
                         "--signer-workflow", f"{REPOSITORY}/.github/workflows/ci.yml"],
                        cwd=ROOT, check=True)

@@ -113,17 +113,20 @@ private:
     std::size_t cursor_ = 0;
 };
 
-const VdfEntry& app_entry(const std::vector<VdfEntry>& document) {
+const VdfEntry* app_entry(const std::vector<VdfEntry>& document, bool allow_absent = false) {
     const auto* current = &document;
     const VdfEntry* block = nullptr;
     for (const auto* key : {"UserLocalConfigStore", "Software", "Valve", "Steam", "apps", "359320"}) {
         block = vdf_child(*current, key);
+        if (!block && allow_absent) {
+            return nullptr;
+        }
         if (!block || !block->block) {
             throw std::runtime_error("This Steam account has no Elite Dangerous entry. Use Steam's Launch Options field.");
         }
         current = &block->children;
     }
-    return *block;
+    return block;
 }
 
 struct Word {
@@ -412,7 +415,7 @@ std::string set_value(std::string_view document, const VdfEntry& app, const VdfE
         }
     }
     const auto patched = parse_vdf(result);
-    const auto* reread = vdf_child(app_entry(patched).children, "LaunchOptions");
+    const auto* reread = vdf_child(app_entry(patched)->children, "LaunchOptions");
     if (!reread || reread->value != updated) {
         throw std::runtime_error("Steam Launch Options could not be verified after editing.");
     }
@@ -477,7 +480,7 @@ std::string launch_options(std::string_view current, const fs::path& game, bool 
 
 LaunchEdit steam_edit(std::string_view document, const fs::path& game, bool vr, const std::optional<Json>& prior) {
     const auto entries = parse_vdf(document);
-    const auto& app = app_entry(entries);
+    const auto& app = *app_entry(entries);
     const auto* value = vdf_child(app.children, "LaunchOptions");
     if (value && (value->block || !value->quoted)) {
         unsupported_options();
@@ -503,7 +506,8 @@ LaunchEdit steam_edit(std::string_view document, const fs::path& game, bool vr, 
 
 std::optional<std::string> steam_option_value(std::string_view document) {
     const auto entries = parse_vdf(document);
-    const auto* value = vdf_child(app_entry(entries).children, "LaunchOptions");
+    const auto* app = app_entry(entries, true);
+    const auto* value = app ? vdf_child(app->children, "LaunchOptions") : nullptr;
     if (!value) {
         return {};
     }
@@ -515,8 +519,8 @@ std::optional<std::string> steam_option_value(std::string_view document) {
 
 std::string steam_undo(std::string_view document, const Json& receipt) {
     const auto entries = parse_vdf(document);
-    const auto& app = app_entry(entries);
-    const auto* value = vdf_child(app.children, "LaunchOptions");
+    const auto* app = app_entry(entries, true);
+    const auto* value = app ? vdf_child(app->children, "LaunchOptions") : nullptr;
     if (!value) {
         return std::string(document);
     }
@@ -544,7 +548,7 @@ std::string steam_undo(std::string_view document, const Json& receipt) {
 
     const auto next = value->value == after ? before :
         remove_added(value->value, before, after, receipt.at("wrapper").get<std::string>());
-    return next == value->value ? std::string(document) : set_value(document, app, value, next);
+    return next == value->value ? std::string(document) : set_value(document, *app, value, next);
 }
 
 } // namespace nhoe

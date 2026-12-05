@@ -265,7 +265,8 @@ void heroic_entries(std::vector<Candidate>& result, const Json& node, bool ident
 }
 
 void lutris_database(std::vector<Candidate>& result, const fs::path& path) {
-    if (!plain_file(path)) {
+    std::error_code error;
+    if (!fs::is_regular_file(fs::symlink_status(path, error))) {
         return;
     }
     sqlite3* database = nullptr;

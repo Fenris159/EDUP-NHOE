@@ -74,9 +74,14 @@ struct Arguments {
     bool flag(const char* key) const { return flags.count(key) != 0; }
 };
 
-fs::path game_folder(std::string_view option) {
+fs::path game_folder(std::string_view option, bool allow_managed = false) {
     if (option.empty()) {
         throw std::runtime_error("Specify --game with the Elite Dangerous folder.");
+    }
+    if (allow_managed) {
+        if (const auto managed = managed_folder(fs::u8path(option))) {
+            return *managed;
+        }
     }
     auto games = normalize(fs::u8path(option));
     if (games.size() > 1) {
@@ -151,7 +156,9 @@ int cli(const Arguments& args) {
         return 0;
     }
 
-    const auto game = game_folder(args.option("--game"));
+    const bool allow_managed = command == "status" || command == "verify" ||
+                               command == "uninstall" || command == "recover";
+    const auto game = game_folder(args.option("--game"), allow_managed);
     if (command == "inspect") {
         emit({{"game", utf8(game)}, {"build", validate_game(game)}});
     } else if (command == "status") {

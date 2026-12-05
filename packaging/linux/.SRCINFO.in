@@ -7,6 +7,7 @@ pkgbase = edup-nhoe-bin
 	license = LicenseRef-EDUP-NHOE
 	license = MIT
 	license = Zlib
+	license = OFL-1.1
 	license = LicenseRef-Microsoft-GameInput
 	depends = sdl2-compat
 	depends = curl

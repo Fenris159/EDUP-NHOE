@@ -332,6 +332,17 @@ void write_receipt(const fs::path& game, const Json& receipt) {
     atomic_write(contained(game, receipt_name), receipt.dump(2) + "\n", false, true, true);
 }
 
+std::optional<fs::path> managed_folder(const fs::path& selected) {
+    if (selected.empty() || !fs::is_directory(selected)) {
+        return {};
+    }
+    const auto game = fs::canonical(selected);
+    if (path_exists(contained(game, journal_directory)) || !load_receipt(game).empty()) {
+        return game;
+    }
+    return {};
+}
+
 InstallStatus install_status(const fs::path& game) {
     return inspect_install(game, load_receipt(game));
 }

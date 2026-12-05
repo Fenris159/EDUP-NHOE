@@ -15,3 +15,5 @@ and [Dear ImGui 1.91.9b](https://github.com/ocornut/imgui/tree/v1.91.9b).
 The installer CMake project pins each source archive by SHA-256. Linux
 packages carry notices under /usr/share/edup-nhoe/notices. The Windows
 installer includes its dependency notices in resource 102.
+The installer embeds [Lato](https://github.com/google/fonts/tree/15e8fc68b03a0214ace8b52ca0153e1b597345ec/ofl/lato)
+regular and bold under the SIL Open Font License 1.1. Its notice accompanies the installer dependencies.
