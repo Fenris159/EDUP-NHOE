@@ -3,6 +3,7 @@
 #include "edtrace/capture_request.hpp"
 #include "edtrace/session_retention.hpp"
 #include "edtrace/profile.hpp"
+#include "edtrace/runtime_targets.hpp"
 #include "edtrace/xinput_output.hpp"
 #ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/mac_output.hpp"
@@ -41,6 +42,10 @@ HANDLE stop_event = nullptr, done_event = nullptr, error_event = nullptr;
 std::atomic<DWORD> shutdown_error{0};
 std::atomic<DWORD> start_error{ERROR_NOT_READY};
 std::atomic<bool> profile_match{false}, stopped{false};
+std::atomic<bool> exact_hash_match{false};
+std::atomic<std::uint32_t> resolved_target_mask{0};
+const char* resolution_mode = "pending";
+const char* resolution_stage = "uninitialized";
 std::wstring log_directory;
 std::atomic<DWORD> gameinput_error{ERROR_NOT_READY};
 const char* controller_output_mode = "auto";
@@ -102,20 +107,6 @@ std::string Hash(const std::wstring& path) {
 template <typename T> bool Read(std::uintptr_t address, T& value) noexcept {
   SIZE_T bytes = 0;
   return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), &value, sizeof(value), &bytes) && bytes == sizeof(value);
-}
-bool Profile(std::uintptr_t image, std::size_t& size) noexcept {
-  IMAGE_DOS_HEADER dos{}; IMAGE_NT_HEADERS64 nt{};
-  if (!Read(image, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew >= 1024 * 1024 ||
-      !Read(image + dos.e_lfanew, nt) || nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
-  size = nt.OptionalHeader.SizeOfImage;
-  struct Site { std::uintptr_t rva; unsigned size; std::array<BYTE, 5> bytes; };
-  for (const auto& site : {Site{0x5c8530, 5, {0xe8, 0x81, 0x7d, 0x34, 0x04}},
-                           Site{0x4d05310, 2, {0xff, 0xd0, 0, 0, 0}}, Site{0x4d05393, 2, {0xff, 0xd0, 0, 0, 0}}}) {
-    std::array<BYTE, 5> actual{}; SIZE_T count = 0;
-    if (site.rva + site.size > size || !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(image + site.rva), actual.data(), site.size, &count) ||
-        count != site.size || std::memcmp(actual.data(), site.bytes.data(), site.size)) return false;
-  }
-  return true;
 }
 struct ConfigFileStamp {
   bool exists = false;
@@ -217,6 +208,10 @@ void SaveStatus() noexcept {
       )
 #endif
       + "\",\"profile_match\":" + std::to_string(s.profile_match) +
+      ",\"resolution_mode\":\"" + resolution_mode + "\"" +
+      ",\"resolution_stage\":\"" + resolution_stage + "\"" +
+      ",\"exact_hash_match\":" + std::to_string(exact_hash_match.load(std::memory_order_acquire)) +
+      ",\"target_mask\":" + std::to_string(resolved_target_mask.load(std::memory_order_acquire)) +
       ",\"start_error\":" + std::to_string(s.start_error) + ",\"shutdown_error\":" + std::to_string(shutdown_error.load()) +
       ",\"output_hook\":" + std::to_string(s.output_hook) +
       ",\"startup_stage\":\"" + startup_stage + "\"" +
@@ -245,6 +240,8 @@ void SaveStatus() noexcept {
       ",\"platform_profile\":\"standard\",\"output_routing\":\"xinput-detour\"" +
 #endif
       ",\"headroom\":" + std::to_string(s.headroom) + ",\"gain_enabled\":" + std::to_string(s.gain_enabled) +
+      ",\"natural_gain_root_seen\":" + std::to_string(NaturalRestorationGetStatus().root_seen) +
+      ",\"natural_gain_layout_mismatch\":" + std::to_string(NaturalRestorationGetStatus().layout_mismatch) +
       ",\"routing_ready\":" + std::to_string(s.routing_ready) + ",\"stopped\":" + std::to_string(s.stopped) +
       ",\"motor_calls\":" + std::to_string(s.motor_calls) + ",\"wwise_calls\":" + std::to_string(s.wwise_calls) +
       ",\"suppressed_engine_zeros\":" + std::to_string(s.suppressed_engine_zeros) +
@@ -330,14 +327,25 @@ DWORD WINAPI Run(void*) noexcept {
     log_directory = parent + L"\\" + session;
     if (!CreateDirectoryW(log_directory.c_str(), nullptr)) throw GetLastError();
     PruneDiagnosticSessions(parent, session);
+    const auto executable = Path(nullptr);
+    const std::string exe_sha256 = Hash(executable);
+    const bool known_hash = exe_sha256 == kGameSha256;
+    exact_hash_match.store(known_hash, std::memory_order_release);
     const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    std::size_t size = 0;
-    if (Hash(Path(nullptr)) != kGameSha256 || !Profile(image, size)) throw DWORD(ERROR_REVISION_MISMATCH);
+    GameTargets targets{};
+    const bool resolved = ResolveLiveGameTargets(image, targets);
+    resolved_target_mask.store(targets.target_mask, std::memory_order_release);
+    resolution_stage = targets.failure_stage ? targets.failure_stage : "unknown";
+    if (!resolved || !targets.core_ready) {
+      resolution_mode = "failed";
+      throw DWORD(ERROR_REVISION_MISMATCH);
+    }
+    resolution_mode = known_hash ? "exact-hash" : "signature-scan";
+    const std::size_t size = targets.image_size;
     profile_match.store(true, std::memory_order_release);
 #ifdef ED_CROSSOVER_COMPAT
     if (IsArmCrossOver()) MH_EnableMainImageFallback();
 #endif
-    const auto executable = Path(nullptr);
     const auto directory = executable.substr(0, executable.find_last_of(L"\\/"));
     const auto nhoe_config = directory + L"\\nhoe.ini";
     ConfigFileStamp config_stamp{};
@@ -367,10 +375,18 @@ DWORD WINAPI Run(void*) noexcept {
     std::array<wchar_t, 32768> system{};
     const UINT n = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
     if (!n || n >= system.size()) throw DWORD(ERROR_BAD_PATHNAME);
-    const auto library_path = std::wstring(system.data(), n) + L"\\xinput9_1_0.dll";
+    std::wstring xinput_dll_w;
+    if (targets.xinput_dll_name[0]) {
+      for (std::size_t i = 0; i < targets.xinput_dll_name.size() && targets.xinput_dll_name[i]; ++i) {
+        xinput_dll_w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(targets.xinput_dll_name[i])));
+      }
+    } else {
+      xinput_dll_w = L"xinput9_1_0.dll";
+    }
+    const auto library_path = std::wstring(system.data(), n) + L"\\" + xinput_dll_w;
     const HMODULE library = LoadLibraryExW(library_path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     if (!library) throw GetLastError();
-    const auto named = GetModuleHandleW(L"xinput9_1_0.dll");
+    const auto named = GetModuleHandleW(xinput_dll_w.c_str());
     const auto set = Symbol<MotorBackend>(library, "XInputSetState");
     const auto capabilities = Symbol<GetCapabilitiesFn>(library, "XInputGetCapabilities");
     if (!set || !capabilities) throw DWORD(ERROR_INVALID_FUNCTION);
@@ -379,17 +395,20 @@ DWORD WINAPI Run(void*) noexcept {
     // The proxy's loader-resolved import and the explicit system export
     // independently identify the two XInput bindings we can safely use.
     if (named != library) throw DWORD(ERROR_INVALID_FUNCTION);
-    result = XInputOutputStart(__imp_XInputSetState, image, size, true, set);
+    result = XInputOutputStart(__imp_XInputSetState, image, size, true, set,
+                               &targets.motor_returns, targets.motor_import_slot_rva,
+                               targets.sink.motor_wwise_slot_rva);
 #else
     MotorBackend imported = nullptr;
     if (!named || Symbol<MotorBackend>(named, "XInputSetState") != set ||
-        !Read(image + 0x4db6c60, imported) || imported != set)
+        !Read(image + targets.motor_import_slot_rva, imported) || imported != set)
       throw DWORD(ERROR_INVALID_FUNCTION);
-    result = XInputOutputStart(set, image, size, true);
+    result = XInputOutputStart(set, image, size, true, nullptr, &targets.motor_returns,
+                               targets.motor_import_slot_rva, targets.sink.motor_wwise_slot_rva);
 #endif
     if (result) throw result;
     startup_stage = "headroom";
-    result = MotorHeadroomStart(image, size, true);
+    result = MotorHeadroomStart(image, size, true, &targets.sink);
     if (result) throw result;
     const bool frame_slot_headroom = MotorHeadroomGetStats().frame_slot;
 #ifdef ED_CROSSOVER_COMPAT
@@ -400,7 +419,9 @@ DWORD WINAPI Run(void*) noexcept {
     // are diagnosed, never resized in place. Optional failure preserves the
     // verified two-motor restoration instead of disabling that baseline.
     trigger_hook_error.store(frame_slot_headroom ? ERROR_NOT_SUPPORTED :
-                             AuthoredTriggersStart(image, size, true));
+                             AuthoredTriggersStart(image, size, true, &targets.sink,
+                                                   targets.motion_source_ready ? targets.motion_source_execute_rva : 0,
+                                                   targets.motion_source_ready ? &targets.source_identity : nullptr));
     onfoot_marker = directory + L"\\ed-onfoot-trace.enable";
 #ifdef ED_VR_HAPTICS_MIRROR
     VrOutputStart(GetPrivateProfileIntW(L"VR",L"Enabled",1,(directory+L"\\ed-vr-haptics.ini").c_str())==1);
@@ -413,27 +434,38 @@ DWORD WINAPI Run(void*) noexcept {
     bool feedback_allowed = feedback_requested;
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
+    const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
-    // onfoot_event_trace is always the single owner of Wwise SetState (0x4a28fd0)
+    // onfoot_event_trace is always the single owner of Wwise SetState
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
-    if (supplemental_requested) {
+    if (supplemental_requested && targets.wwise_events_ready) {
       StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
                           feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
                           sco_requested, config.sco_strength);
       ApplyHapticsConfig(config);
     }
-    const auto consumer = supplemental_requested ? &QueueOnFootInput : nullptr;
-    const auto ship_begin = ship_requested ? &BeginShipWeaponInput : nullptr;
-    const DWORD source_result = consumer ? StartOnFootEventSources(image,size,true,consumer,ship_begin) :
-        StartOnFootEventTrace(image,size,true,static_cast<bool>(capture_claim),log_directory.c_str());
+    const auto consumer = (supplemental_requested && targets.wwise_events_ready) ? &QueueOnFootInput : nullptr;
+    const auto ship_begin = (ship_requested && targets.wwise_events_ready) ? &BeginShipWeaponInput : nullptr;
+    const DWORD source_result = !targets.wwise_events_ready
+        ? ((supplemental_requested || capture_claim) ? DWORD(ERROR_REVISION_MISMATCH) : DWORD(ERROR_SUCCESS))
+        : (consumer ? StartOnFootEventSources(image, size, true, consumer, ship_begin,
+                                              &targets.wwise_events, active_sha_cstr)
+                    : StartOnFootEventTrace(image, size, true, static_cast<bool>(capture_claim),
+                                            log_directory.c_str(), &targets.wwise_events, active_sha_cstr));
     const DWORD recording_result = !source_result && consumer && capture_claim ?
         StartOnFootEventRecording(log_directory.c_str()) : source_result;
     onfoot_trace_error.store(recording_result);
-    if (source_result && supplemental_requested) StopOnFootFeedback();
+    if (source_result && supplemental_requested && targets.wwise_events_ready) StopOnFootFeedback();
     // Diagnostic source/audio reads are opt-in, separate from authored motor
     // routing. Each native writer also enforces its own monotonic deadline.
-    if (capture_claim)
-      trigger_trace_error.store(StartAuthoredTriggerTrace(image, size, true, log_directory.c_str()));
+    bool onfoot_capture_active = capture_claim && targets.wwise_events_ready && !recording_result;
+    bool trigger_capture_active = false;
+    if (capture_claim) {
+      const DWORD trig_err = StartAuthoredTriggerTrace(image, size, true, log_directory.c_str(),
+                                                       &targets, active_sha_cstr);
+      trigger_trace_error.store(trig_err);
+      trigger_capture_active = !trig_err;
+    }
     if (use_gameinput) {
       startup_stage = "gameinput";
       const auto gameinput_path = directory + L"\\GameInputRedist.dll";
@@ -459,7 +491,8 @@ DWORD WINAPI Run(void*) noexcept {
 #endif
     startup_stage = "natural_gain";
     if (!MotorHeadroomReady()) throw MotorHeadroomGetStats().installation_error;
-    result = NaturalRestorationStart(image, true, log_directory, &MotorHeadroomReady);
+    result = NaturalRestorationStart(image, true, log_directory, &MotorHeadroomReady,
+                                     targets.wwise_index_global_rva, targets.wwise_bus_vtable_rva);
     if (result) throw result;
     start_error.store(ERROR_SUCCESS, std::memory_order_release);
     startup_stage = "running";
@@ -519,23 +552,45 @@ DWORD WINAPI Run(void*) noexcept {
         const auto capture = GetOnFootEventTraceStats();
         const auto trigger_capture = GetAuthoredTriggerTraceStats();
         if (!capture_claim && (capture_claim = ClaimCaptureRequest(onfoot_marker.c_str()))) {
-          const DWORD rearmed = capture.started ? StartOnFootEventRecording(log_directory.c_str()) :
-            StartOnFootEventTrace(image,size,true,true,log_directory.c_str());
+          const DWORD rearmed = !targets.wwise_events_ready ? DWORD(ERROR_REVISION_MISMATCH) :
+            (capture.started ? StartOnFootEventRecording(log_directory.c_str()) :
+             StartOnFootEventTrace(image, size, true, true, log_directory.c_str(),
+                                   &targets.wwise_events, active_sha_cstr));
           onfoot_trace_error.store(rearmed);
-          if (!GetAuthoredTriggerTraceStats().started)
-            trigger_trace_error.store(StartAuthoredTriggerTrace(image,size,true,log_directory.c_str()));
+          onfoot_capture_active = targets.wwise_events_ready && !rearmed;
+          if (!GetAuthoredTriggerTraceStats().started) {
+            const DWORD trig_err = StartAuthoredTriggerTrace(image, size, true, log_directory.c_str(),
+                                                             &targets, active_sha_cstr);
+            trigger_trace_error.store(trig_err);
+            trigger_capture_active = !trig_err;
+          } else {
+            trigger_capture_active = !trigger_capture.stopped && !trigger_capture.time_limit_reached &&
+                                     !trigger_capture.logging_error;
+          }
           SaveStatus();
-        } else if (capture_claim &&
-                   (!CaptureRequestActive(onfoot_marker.c_str(), capture_claim) ||
-                    capture.limit_reached || capture.time_limit_reached || capture.logging_error ||
-                    ((trigger_capture.time_limit_reached || trigger_capture.logging_error) &&
-                     !trigger_capture.stopped) ||
-                    onfoot_trace_error.load())) {
-          if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
-          if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
-          RetireCaptureRequest(onfoot_marker.c_str(), capture_claim);
-          capture_claim = {};
-          SaveStatus();
+        } else if (capture_claim) {
+          const bool request_active = CaptureRequestActive(onfoot_marker.c_str(), capture_claim);
+          bool status_changed = false;
+          if (onfoot_capture_active &&
+              (!request_active || capture.limit_reached || capture.time_limit_reached ||
+               capture.logging_error || onfoot_trace_error.load())) {
+            if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
+            onfoot_capture_active = false;
+            status_changed = true;
+          }
+          if (trigger_capture_active &&
+              (!request_active || trigger_capture.time_limit_reached ||
+               trigger_capture.logging_error || trigger_capture.stopped)) {
+            if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
+            trigger_capture_active = false;
+            status_changed = true;
+          }
+          if (!request_active || (!onfoot_capture_active && !trigger_capture_active)) {
+            RetireCaptureRequest(onfoot_marker.c_str(), capture_claim);
+            capture_claim = {};
+            status_changed = true;
+          }
+          if (status_changed) SaveStatus();
         }
       }
       const bool active = XInputOutputGetStats().ready;

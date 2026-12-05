@@ -48,7 +48,7 @@ def main():
 
         for name in ("natural_gain", "motor_ownership_policy", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "ship_weapon_motion", "ship_motion_playback",
-                     "gameinput_compat_policy", "sco_haptics", "openxr_output"):
+                     "gameinput_compat_policy", "sco_haptics", "runtime_targets", "openxr_output"):
             run(name, build / (name + "_verification.exe"))
         run("haptics_config", build / "haptics_config_verification.exe",
             [windows(Path(__file__).resolve().parents[1] / "config/nhoe.ini")])

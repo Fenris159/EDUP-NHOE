@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/runtime_targets.hpp"
 #include <windows.h>
 #include <array>
 #include <cstddef>
@@ -21,11 +22,14 @@ struct AuthoredTriggerStats {
   std::uint64_t consume_two_channel_buffers = 0, consume_four_channel_buffers = 0;
 };
 
-// Call outside DllMain. The caller must verify the complete game-file hash.
-// This module independently checks all target bytes, callsite, and vtable.
+// Call outside DllMain. The caller resolves and verifies game targets.
+// This module independently checks all masked target bytes, callsite, and vtable.
 // It changes only freshly initialized native Motion output formats, never an
 // already allocated two-channel accumulator, and invokes no output transport.
-DWORD AuthoredTriggersStart(std::uintptr_t image, std::size_t size, bool verified) noexcept;
+DWORD AuthoredTriggersStart(std::uintptr_t image, std::size_t size, bool verified,
+                            const MotionSinkTargets* sink_targets = nullptr,
+                            std::uintptr_t motion_execute_rva = 0,
+                            const SourceIdentityVtables* identity_vtables = nullptr) noexcept;
 void AuthoredTriggersSetReady(bool ready) noexcept;
 // Permanently disables format mutation/capture; installed hooks only forward.
 void AuthoredTriggersStop() noexcept;

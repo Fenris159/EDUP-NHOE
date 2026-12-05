@@ -54,13 +54,11 @@ std::uint64_t WINAPI Limited(void* self, float left, float right) noexcept {
   SetLastError(outgoing);
   return result;
 }
-bool Match(std::uintptr_t address, const unsigned char* expected, std::size_t length) noexcept {
-  if (!address || length > motor_profile::sender_bytes.size() ||
-      address > std::numeric_limits<std::uintptr_t>::max() - length) return false;
-  std::array<unsigned char, motor_profile::sender_bytes.size()> bytes{};
+bool ReadTargetBytes(void*, std::uintptr_t address, void* out, std::size_t length) noexcept {
+  if (!address || !length || address > std::numeric_limits<std::uintptr_t>::max() - length) return false;
   SIZE_T count = 0;
-  return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), bytes.data(), length, &count) &&
-         count == length && std::memcmp(bytes.data(), expected, length) == 0;
+  return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, length, &count) &&
+         count == length;
 }
 DWORD Fail(DWORD value) noexcept { error.store(value); return value; }
 #ifdef ED_CROSSOVER_COMPAT
@@ -168,31 +166,37 @@ DWORD InstallFrameSlot(std::uintptr_t address, std::uintptr_t frame, std::uintpt
   installed.store(true,std::memory_order_release);
   return ERROR_SUCCESS;
 }
-DWORD StartFrameSlot(std::uintptr_t image, std::size_t size) noexcept {
-  namespace profile = authored_trigger_profile;
-  constexpr auto last = profile::vtable_rva + sizeof(profile::vtable_method_rvas);
-  if (size < last || image > std::numeric_limits<std::uintptr_t>::max()-size ||
-      !Match(image+profile::frame_update_rva,profile::frame_update.data(),profile::frame_update.size()) ||
-      !Match(image+profile::frame_end_rva,profile::frame_end.data(),profile::frame_end.size()) ||
-      !Match(image+profile::term_rva,profile::term.data(),profile::term.size())) return Fail(ERROR_REVISION_MISMATCH);
-  std::array<std::uintptr_t,profile::vtable_method_rvas.size()> methods{};
-  if (!Read(image+profile::vtable_rva,methods)) return Fail(ERROR_NOACCESS);
-  for (std::size_t i=0; i<methods.size(); ++i) {
-    if (methods[i] != image+profile::vtable_method_rvas[i]) return Fail(ERROR_REVISION_MISMATCH);
+DWORD StartFrameSlot(std::uintptr_t image, std::size_t size, const MotionSinkTargets& sink) noexcept {
+  if (!sink.vtable_rva || !sink.motor_sender_rva || !sink.motor_wwise_slot_rva ||
+      sink.vtable_rva > std::numeric_limits<std::size_t>::max() - sizeof(sink.vtable_method_rvas) ||
+      size < sink.vtable_rva + sizeof(sink.vtable_method_rvas) ||
+      image > std::numeric_limits<std::uintptr_t>::max() - size) {
+    return Fail(ERROR_REVISION_MISMATCH);
   }
-  return InstallFrameSlot(image+profile::vtable_rva+6*sizeof(void*),methods[6],image+motor_profile::sender_rva);
+  const auto expected_sender = image + sink.motor_sender_rva;
+  const auto expected_slot = image + sink.motor_wwise_slot_rva;
+  std::uintptr_t decoded_sender = 0;
+  if (!VerifyMotionSinkFrameUpdate(image + sink.frame_update_rva, &ReadTargetBytes, nullptr, &decoded_sender) ||
+      decoded_sender != expected_sender ||
+      !VerifyMotionSinkFrameEnd(image + sink.frame_end_rva, &ReadTargetBytes, nullptr) ||
+      !VerifyMotionSinkTerm(image + sink.term_rva, expected_sender, expected_slot, &ReadTargetBytes, nullptr)) {
+    return Fail(ERROR_REVISION_MISMATCH);
+  }
+  std::array<std::uintptr_t, 7> methods{};
+  if (!Read(image + sink.vtable_rva, methods)) return Fail(ERROR_NOACCESS);
+  for (std::size_t i = 0; i < methods.size(); ++i) {
+    if (methods[i] != image + sink.vtable_method_rvas[i]) return Fail(ERROR_REVISION_MISMATCH);
+  }
+  return InstallFrameSlot(image + sink.vtable_rva + 6 * sizeof(void*), methods[6], expected_sender);
 }
 #endif
-DWORD StartAt(std::uintptr_t sender, bool fixture, bool& trampoline_denied) noexcept {
+DWORD StartAt(std::uintptr_t sender, std::uintptr_t expected_wwise_slot, bool fixture,
+              bool& trampoline_denied) noexcept {
   DWORD expected = 0;
   if (!started.compare_exchange_strong(expected, 1)) return ERROR_ALREADY_INITIALIZED;
   fixture_mode.store(fixture);
-  if (!Match(sender, motor_profile::sender_bytes.data(), motor_profile::sender_bytes.size()))
+  if (!VerifyMotorSender(sender, expected_wwise_slot, &ReadTargetBytes, nullptr))
     return Fail(ERROR_REVISION_MISMATCH);
-  for (const auto& constant : motor_profile::constants) {
-    if (sender > std::numeric_limits<std::uintptr_t>::max() - constant.offset ||
-        !Match(sender + constant.offset, constant.bytes.data(), constant.size)) return Fail(ERROR_REVISION_MISMATCH);
-  }
   auto status = MH_Initialize();
   minhook_status.store(status);
   if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) return Fail(ERROR_NOT_SUPPORTED);
@@ -221,13 +225,21 @@ DWORD StartAt(std::uintptr_t sender, bool fixture, bool& trampoline_denied) noex
 }}
 
 namespace edtrace {
-DWORD MotorHeadroomStart(std::uintptr_t imageBase, std::size_t size, bool verified) noexcept {
-  if (!verified || !imageBase || imageBase > std::numeric_limits<std::uintptr_t>::max() - motor_profile::sender_rva)
+DWORD MotorHeadroomStart(std::uintptr_t imageBase, std::size_t size, bool verified,
+                         const MotionSinkTargets* sink_targets) noexcept {
+  const MotionSinkTargets resolved = sink_targets ? *sink_targets : MotionSinkTargets{};
+  if (!verified || !imageBase || !resolved.motor_sender_rva ||
+      resolved.motor_sender_rva >= size ||
+      imageBase > std::numeric_limits<std::uintptr_t>::max() - size)
     return Fail(ERROR_REVISION_MISMATCH);
+  const std::uintptr_t expected_slot =
+      resolved.motor_wwise_slot_rva && resolved.motor_wwise_slot_rva < size
+          ? imageBase + resolved.motor_wwise_slot_rva
+          : 0;
   bool trampoline_denied = false;
-  const DWORD result = StartAt(imageBase + motor_profile::sender_rva, false,trampoline_denied);
+  const DWORD result = StartAt(imageBase + resolved.motor_sender_rva, expected_slot, false, trampoline_denied);
 #ifdef ED_CROSSOVER_COMPAT
-  if (trampoline_denied) return StartFrameSlot(imageBase,size);
+  if (trampoline_denied) return StartFrameSlot(imageBase, size, resolved);
 #else
   (void)size;
 #endif
@@ -235,7 +247,7 @@ DWORD MotorHeadroomStart(std::uintptr_t imageBase, std::size_t size, bool verifi
 }
 DWORD MotorHeadroomStartControlledFixture(std::uintptr_t sender) noexcept {
   bool trampoline_denied = false;
-  return StartAt(sender,true,trampoline_denied);
+  return StartAt(sender, 0, true, trampoline_denied);
 }
 bool MotorHeadroomReady() noexcept {
   if (!installed.load(std::memory_order_acquire) || !active.load(std::memory_order_acquire)) return false;

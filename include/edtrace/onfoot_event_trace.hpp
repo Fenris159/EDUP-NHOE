@@ -5,6 +5,7 @@
 #include <cstdint>
 #include "edtrace/onfoot_haptics.hpp"
 #include "edtrace/observation_window.hpp"
+#include "edtrace/runtime_targets.hpp"
 
 namespace edtrace {
 struct OnFootEventTraceStats {
@@ -29,7 +30,9 @@ struct OnFootEventTraceStats {
 // audio callbacks. A stopped recording may be manually re-armed without ending
 // the gameplay session.
 DWORD StartOnFootEventTrace(std::uintptr_t image, std::size_t image_size,
-                           bool verified, bool enabled, const wchar_t* log_directory) noexcept;
+                           bool verified, bool enabled, const wchar_t* log_directory,
+                           const WwiseEventTargets* resolved_events = nullptr,
+                           const char* game_sha256 = nullptr) noexcept;
 bool StopOnFootEventTrace() noexcept;
 OnFootEventTraceStats GetOnFootEventTraceStats() noexcept;
 using OnFootInputConsumer = void (*)(const OnFootInput&) noexcept;
@@ -37,7 +40,9 @@ using ShipWeaponBegin = ShipWeaponAdmission (*)(OnFootInputKind, std::uint64_t, 
 // Hooks can feed a numeric consumer without enabling any recording. The
 // consumer must enqueue only: it runs on the original caller's thread.
 DWORD StartOnFootEventSources(std::uintptr_t image, std::size_t image_size, bool verified,
-                             OnFootInputConsumer consumer, ShipWeaponBegin ship_begin = nullptr) noexcept;
+                             OnFootInputConsumer consumer, ShipWeaponBegin ship_begin = nullptr,
+                             const WwiseEventTargets* resolved_events = nullptr,
+                             const char* game_sha256 = nullptr) noexcept;
 // Clear before final Stop to disable all hooks. While a consumer remains,
 // StopOnFootEventTrace closes only the recorder and retains forwarding hooks.
 void ClearOnFootEventConsumer() noexcept;

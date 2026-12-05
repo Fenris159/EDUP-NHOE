@@ -194,6 +194,17 @@ class PackageContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dirty working tree"):
             verify(self.output, require_clean_source=True)
 
+    def test_check_release_inputs_rejects_cross_branch_or_missing_provenance(self):
+        with self.assertRaisesRegex(ValueError, "Missing build provenance stamp"):
+            package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
+        head = package.source_commit()
+        for d in (self.windows, self.linux, self.gamepad):
+            (d / "build-provenance.json").write_text(json.dumps({"source_commit": head, "source_dirty": False}))
+        package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
+        (self.windows / "build-provenance.json").write_text(json.dumps({"source_commit": "0" * 40, "source_dirty": False}))
+        with self.assertRaisesRegex(ValueError, "provenance commit mismatch"):
+            package.check_release_inputs(self.windows, self.linux, self.gamepad, self.native_mac, allow_dirty=True)
+
 
 if __name__ == "__main__":
     unittest.main()

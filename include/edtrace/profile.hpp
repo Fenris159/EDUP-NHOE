@@ -1,5 +1,6 @@
 #pragma once
 
+#include "edtrace/runtime_targets.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -16,15 +17,18 @@ constexpr unsigned long RoutedIndex(bool enabled, Writer writer, unsigned long o
   return enabled && original == 1 && (writer == Writer::WwiseShared || writer == Writer::WwiseTerminationRetry) ? 0 : original;
 }
 
-constexpr Writer Classify(bool profile_matches, bool inside_main_image, std::uintptr_t return_rva) noexcept {
+constexpr Writer Classify(bool profile_matches, bool inside_main_image, std::uintptr_t return_rva,
+                          const MotorReturnRvas& rvas) noexcept {
   if (!inside_main_image) return Writer::UnknownCaller;
   if (!profile_matches) return Writer::UnknownBuild;
-  switch (return_rva) {
-    case kEngineReturnRva: return Writer::Engine;
-    case kWwiseReturnRva: return Writer::WwiseShared;
-    case kWwiseRetryReturnRva: return Writer::WwiseTerminationRetry;
-    default: return Writer::UnknownCaller;
-  }
+  if (rvas.IsEngineReturn(return_rva)) return Writer::Engine;
+  if (rvas.wwise_return && return_rva == rvas.wwise_return) return Writer::WwiseShared;
+  if (rvas.wwise_retry_return && return_rva == rvas.wwise_retry_return) return Writer::WwiseTerminationRetry;
+  return Writer::UnknownCaller;
+}
+
+constexpr Writer Classify(bool profile_matches, bool inside_main_image, std::uintptr_t return_rva) noexcept {
+  return Classify(profile_matches, inside_main_image, return_rva, MotorReturnRvas{});
 }
 
 constexpr const char* WriterName(Writer writer) noexcept {
@@ -39,14 +43,15 @@ constexpr const char* WriterName(Writer writer) noexcept {
   }
 }
 
-inline const char* Phase(Writer writer, const std::uintptr_t* ancestors, std::size_t count) noexcept {
+inline const char* Phase(Writer writer, const std::uintptr_t* ancestors, std::size_t count,
+                         const MotorReturnRvas& rvas = {}) noexcept {
   if (writer == Writer::DiagnosticPreflight) return "diagnostic_pulse_or_stop";
   if (writer == Writer::WwiseTerminationRetry) return "termination_retry";
   if (writer == Writer::Engine) return "engine_update";
   if (writer != Writer::WwiseShared) return "unknown";
   for (std::size_t i = 0; i < count; ++i) {
-    if (ancestors[i] == 0x4d05363) return "termination_initial";
-    if (ancestors[i] == 0x4d05cc8) return "render_or_idle";
+    if (rvas.termination_initial && ancestors[i] == rvas.termination_initial) return "termination_initial";
+    if (rvas.render_or_idle && ancestors[i] == rvas.render_or_idle) return "render_or_idle";
   }
   return "shared_sender";
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "edtrace/runtime_targets.hpp"
 #include <windows.h>
 #include <cstddef>
 #include <cstdint>
@@ -37,10 +38,11 @@ class MotorSenderScope {
   Amplitudes amplitudes_;
 };
 
-// Outside DllMain. verified requires the complete known executable SHA-256.
-// Independently verifies the entire sender and all eight conversion constants.
+// Outside DllMain. Caller resolves and verifies game targets.
+// Independently verifies the entire masked sender and all eight conversion constants.
 // The hook and its cap remain resident until process exit, including after capture.
-DWORD MotorHeadroomStart(std::uintptr_t imageBase, std::size_t size, bool verified) noexcept;
+DWORD MotorHeadroomStart(std::uintptr_t imageBase, std::size_t size, bool verified,
+                         const MotionSinkTargets* sink_targets = nullptr) noexcept;
 bool MotorHeadroomReady() noexcept;
 #ifdef ED_CROSSOVER_COMPAT
 void MotorHeadroomRetryFrameSlotRollback() noexcept;

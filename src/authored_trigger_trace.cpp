@@ -86,6 +86,8 @@ std::atomic<ExecuteFn> original_execute{nullptr};
 SRWLOCK lifecycle = SRWLOCK_INIT;
 HANDLE stop_event = nullptr, worker = nullptr, file = INVALID_HANDLE_VALUE;
 Address image_base = 0;
+SourceIdentityVtables active_identity_vtables{};
+std::string active_game_sha256;
 std::atomic<bool> controlled_fixture{false};
 std::atomic<bool> shared_state_hook{false};
 std::atomic<bool> shared_execute_hook{false};
@@ -261,7 +263,7 @@ std::int32_t WINAPI ObserveInit(void* self, void* allocator, void* context, void
   SetLastError(incoming); const auto result = original_init.load(std::memory_order_acquire)(self, allocator, context, parameters, format);
   const DWORD outgoing = GetLastError();
   if (observed) {
-    const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes);
+    const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes, active_identity_vtables);
     if (identity.status != SourceIdentityStatus::Known) unknown_identity.fetch_add(1, std::memory_order_relaxed);
     else if (IsSound(identity.sound_id)) {
       init_count.fetch_add(1, std::memory_order_relaxed);
@@ -274,7 +276,7 @@ std::int32_t WINAPI ObserveInit(void* self, void* allocator, void* context, void
 void RecordObservedExecute(void* self, void* buffer, DWORD incoming, DWORD outgoing) noexcept {
   Record record{};
   Begin(record, Kind::SourceExecute, incoming);
-  const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes);
+  const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes, active_identity_vtables);
   if (identity.status != SourceIdentityStatus::Known) unknown_identity.fetch_add(1, std::memory_order_relaxed);
   else if (IsSound(identity.sound_id)) {
     execute_count.fetch_add(1, std::memory_order_relaxed);
@@ -297,7 +299,7 @@ void WINAPI ObserveExecute(void* self, void* buffer) noexcept {
   SetLastError(incoming); original_execute.load(std::memory_order_acquire)(self, buffer);
   const DWORD outgoing = GetLastError();
   if (observed) {
-    const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes);
+    const auto identity = ObserveSourceIdentity(reinterpret_cast<Address>(self), image_base, ReadBytes, active_identity_vtables);
     if (identity.status != SourceIdentityStatus::Known) unknown_identity.fetch_add(1, std::memory_order_relaxed);
     else if (IsSound(identity.sound_id)) {
       execute_count.fetch_add(1, std::memory_order_relaxed);
@@ -402,8 +404,8 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"controlled_fixture\":" << (controlled_fixture.load(std::memory_order_acquire) ? "true" : "false")
            << ",\"max_capture_ms\":" << observation_window.DurationMs()
            << ",\"verified_game_sha256\":";
-    if (controlled_fixture.load(std::memory_order_acquire)) header << "null}";
-    else header << "\"ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63\"}";
+    if (controlled_fixture.load(std::memory_order_acquire) || active_game_sha256.empty()) header << "null}";
+    else header << "\"" << active_game_sha256 << "\"}";
     bool writable = WriteLine(header.str());
     for (;;) {
       if (observation_window.Expired()) capture_open.store(false, std::memory_order_release);
@@ -451,7 +453,9 @@ void DisableHooks() noexcept {
 }  // namespace
 
 static DWORD StartTrace(Address image, std::size_t image_size, bool verified, const wchar_t* log_directory,
-                        const AuthoredTriggerTraceFixtureTargets* fixture) noexcept {
+                        const AuthoredTriggerTraceFixtureTargets* fixture,
+                        const GameTargets* resolved_targets = nullptr,
+                        const char* game_sha256 = nullptr) noexcept {
   AcquireSRWLockExclusive(&lifecycle);
   DWORD error = ERROR_SUCCESS;
   if (started.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lifecycle); return ERROR_ALREADY_INITIALIZED; }
@@ -460,6 +464,21 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
   const bool share_state = !fixture && OnFootEventTraceOwnsSetState();
   const bool share_execute = !fixture && AuthoredTriggersOwnsMotionExecute();
   const std::array<bool, 5> own_hook{{true, !share_state, true, true, !share_execute}};
+  std::array<Address, 5> target_rvas = kRvas;
+  SourceIdentityVtables vtables{};
+  if (!fixture && resolved_targets) {
+    if (!resolved_targets->wwise_events.post_event || (!share_state && !resolved_targets->wwise_events.set_state) ||
+        !resolved_targets->state_mgr_ready || !resolved_targets->motion_source_ready) {
+      error = ERROR_REVISION_MISMATCH;
+    } else {
+      target_rvas = {{resolved_targets->wwise_events.post_event,
+                      resolved_targets->wwise_events.set_state,
+                      resolved_targets->state_mgr_apply_rva,
+                      resolved_targets->motion_source_init_rva,
+                      resolved_targets->motion_source_execute_rva}};
+      vtables = resolved_targets->source_identity;
+    }
+  }
   std::array<unsigned char, 32> observed{};
   for (std::size_t i = 0; error == ERROR_SUCCESS && i < targets.size(); ++i) {
     if (!own_hook[i]) { targets[i] = nullptr; continue; }
@@ -467,13 +486,22 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
       if (!ReadBytes(fixture->addresses[i], observed.data(), observed.size()) || observed != fixture->signatures[i]) error = ERROR_REVISION_MISMATCH;
       else targets[i] = reinterpret_cast<void*>(fixture->addresses[i]);
     } else {
-      if (kRvas[i] > image_size || observed.size() > image_size - kRvas[i] ||
-          !ReadBytes(image + kRvas[i], observed.data(), observed.size()) || observed != kSignatures[i]) error = ERROR_REVISION_MISMATCH;
-      else targets[i] = reinterpret_cast<void*>(image + kRvas[i]);
+      const bool require_exact_sig = !resolved_targets || i >= 2;
+      if (!target_rvas[i] || target_rvas[i] > image_size || observed.size() > image_size - target_rvas[i] ||
+          !ReadBytes(image + target_rvas[i], observed.data(), observed.size()) ||
+          (require_exact_sig && observed != kSignatures[i])) error = ERROR_REVISION_MISMATCH;
+      else targets[i] = reinterpret_cast<void*>(image + target_rvas[i]);
     }
   }
   if (error != ERROR_SUCCESS) { installation_error.store(error); ReleaseSRWLockExclusive(&lifecycle); return error; }
   started.store(true, std::memory_order_release); stopped.store(false, std::memory_order_release); image_base = image;
+  active_identity_vtables = vtables;
+  try {
+    active_game_sha256 = (game_sha256 && *game_sha256)
+        ? std::string(game_sha256)
+        : ((fixture || resolved_targets) ? std::string{}
+                                         : std::string("ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63"));
+  } catch (...) { active_game_sha256.clear(); }
   controlled_fixture.store(fixture != nullptr, std::memory_order_release);
   observation_window.Initialize(fixture && fixture->observation_clock ? fixture->observation_clock : &MonotonicMs,
                                 fixture ? fixture->max_capture_ms : kMaxLiveObservationMs);
@@ -548,8 +576,10 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
   }
   ReleaseSRWLockExclusive(&lifecycle); return error;
 }
-DWORD StartAuthoredTriggerTrace(Address image, std::size_t image_size, bool verified, const wchar_t* log_directory) noexcept {
-  return StartTrace(image, image_size, verified, log_directory, nullptr);
+DWORD StartAuthoredTriggerTrace(Address image, std::size_t image_size, bool verified,
+                                const wchar_t* log_directory, const GameTargets* resolved_targets,
+                                const char* game_sha256) noexcept {
+  return StartTrace(image, image_size, verified, log_directory, nullptr, resolved_targets, game_sha256);
 }
 DWORD StartAuthoredTriggerTraceControlledFixture(const AuthoredTriggerTraceFixtureTargets& fixture,
                                                 const wchar_t* log_directory) noexcept {

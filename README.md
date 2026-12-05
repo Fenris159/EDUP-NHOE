@@ -67,13 +67,13 @@ Edits to strength and category values hot-reload live every ~0.5 s while Elite D
 
 ## Compatibility and testing
 
-The supported executable version is `2026.10.23.334925`, SHA-256:
+The reference verified executable version is `2026.10.23.334925`, SHA-256:
 
 ```text
 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
 ```
 
-Unsupported versions leave restoration disabled. Four-motor output depends on what the controller, connection and runtime expose. Steam Input can present a virtual device with fewer capabilities. Linux HID access uses existing system permissions.
+To survive future Elite Dangerous updates, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState` import slot dynamically at startup via PE table lookup and masked runtime signature scanning rather than hard-locking to one executable hash. Core restoration still fails closed (leaving restoration disabled and recording `resolution_stage` in `restoration-status.json`) if any core signature is ambiguous or if Wwise's converter math or sink layout changes, while optional subsystems (supplemental Wwise event hooks, native Motion195 per-category scaling, and diagnostic tracing) degrade independently. Four-motor output depends on what the controller, connection and runtime expose. Steam Input can present a virtual device with fewer capabilities. Linux HID access uses existing system permissions.
 
 Test one action at a time. Include the package version, platform and runtime version, controller and connection, Steam Input state, and which motors or hands you felt. Use the testing guide for focused cases and the Mac guide for session status files. [Testing guide](docs/TESTING.md) · [Report feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose)
 

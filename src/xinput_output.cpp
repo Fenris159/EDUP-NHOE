@@ -29,6 +29,11 @@ std::atomic<std::uint64_t> runtime_calls{0}, runtime_nonzero_calls{0};
 std::atomic<DWORD> runtime_last_result{ERROR_NOT_READY};
 std::uintptr_t main_image = 0;
 std::size_t main_size = 0;
+MotorReturnRvas active_return_rvas{};
+#ifndef ED_CROSSOVER_COMPAT
+std::uintptr_t active_wwise_slot_rva = 0;
+MotorBackend hooked_target_backend = nullptr;
+#endif
 thread_local bool selected_request_known = false;
 thread_local XINPUT_VIBRATION selected_request{};
 thread_local float selected_left = 0, selected_right = 0;
@@ -194,7 +199,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     SetLastError(outgoing); return result;
   }
   const bool inside = caller >= main_image && caller - main_image < main_size;
-  const auto writer = Classify(true, inside, inside ? caller - main_image : 0);
+  const auto writer = Classify(true, inside, inside ? caller - main_image : 0, active_return_rvas);
   calls.fetch_add(1, std::memory_order_relaxed);
   if (writer == Writer::WwiseShared || writer == Writer::WwiseTerminationRetry)
     wwise_calls.fetch_add(1, std::memory_order_relaxed);
@@ -271,17 +276,30 @@ void XInputOutputRequireScopedWwiseFrames() noexcept {
   require_scoped_wwise.store(true,std::memory_order_release);
 }
 #endif
-DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t size, bool verified, MotorBackend dynamic_target) noexcept {
-  if (!verified || !image || size <= kWwiseRetryReturnRva || !target) return ERROR_REVISION_MISMATCH;
+DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t size, bool verified,
+                        MotorBackend dynamic_target, const MotorReturnRvas* return_rvas,
+                        std::uintptr_t import_slot_rva, std::uintptr_t wwise_slot_rva) noexcept {
+  const MotorReturnRvas resolved_returns = return_rvas ? *return_rvas : MotorReturnRvas{};
+  const auto max_return_rva = resolved_returns.MaxReturnRva();
+  if (!verified || !image || !max_return_rva || size <= max_return_rva || !target) return ERROR_REVISION_MISMATCH;
   if (original.load()) return ERROR_ALREADY_INITIALIZED;
   shutdown_mute = wwise_original_active = false;
   main_image = image; main_size = size;
+  active_return_rvas = resolved_returns;
 #ifdef ED_CROSSOVER_COMPAT
   original.store(target, std::memory_order_release);
-  const DWORD result = OutputSlotsStart(image, size, verified, target, dynamic_target ? dynamic_target : target, &Output);
+  const DWORD result = OutputSlotsStart(image, size, verified, target, dynamic_target ? dynamic_target : target, &Output,
+                                        import_slot_rva ? import_slot_rva : kMotorImportSlotRva,
+                                        wwise_slot_rva ? wwise_slot_rva : kMotorWwiseSlotRva);
   if (result) { error.store(result); return result; }
 #else
   (void)dynamic_target;
+  (void)import_slot_rva;
+  if (wwise_slot_rva && (wwise_slot_rva % alignof(void*) || wwise_slot_rva > size - sizeof(void*))) {
+    error.store(ERROR_REVISION_MISMATCH); return ERROR_REVISION_MISMATCH;
+  }
+  active_wwise_slot_rva = wwise_slot_rva;
+  hooked_target_backend = target;
   const auto initialization = MH_Initialize();
   if (initialization != MH_OK && initialization != MH_ERROR_ALREADY_INITIALIZED) return ERROR_NOT_SUPPORTED;
   void* trampoline = nullptr;
@@ -301,7 +319,26 @@ bool XInputOutputRefresh() noexcept {
 #ifdef ED_CROSSOVER_COMPAT
   const bool result = OutputSlotsRefresh(); error.store(OutputSlotsError()); return result;
 #else
-  return installed.load(std::memory_order_acquire);
+  if (!installed.load(std::memory_order_acquire)) return false;
+  if (!active_wwise_slot_rva) return true;
+  MotorBackend dynamic_slot = nullptr;
+  SIZE_T copied = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(),
+                         reinterpret_cast<const void*>(main_image + active_wwise_slot_rva),
+                         &dynamic_slot, sizeof(dynamic_slot), &copied) ||
+      copied != sizeof(dynamic_slot)) {
+    error.store(ERROR_NOACCESS);
+    return false;
+  }
+  // Wwise populates its dynamic XInputSetState slot on sink Init and clears it
+  // on Term. If it bound a different XInput DLL than our hooked export, leave
+  // restoration inactive rather than letting authored writes bypass routing.
+  if (dynamic_slot != nullptr && dynamic_slot != hooked_target_backend) {
+    error.store(ERROR_INVALID_FUNCTION);
+    return false;
+  }
+  error.store(ERROR_SUCCESS);
+  return true;
 #endif
 }
 void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool focused, bool unique_gamepad) noexcept {

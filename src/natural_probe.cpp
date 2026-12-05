@@ -24,6 +24,8 @@ using Callback = void (WINAPI*)(CallbackType, CallbackInfo*);
 struct ExternalSource;
 using PostFn = U32 (WINAPI*)(U32, U64, U32, Callback, void*, U32, ExternalSource*, U32);
 std::uintptr_t image = 0;
+std::uintptr_t active_index_global_rva = 0x604e6e8;
+std::uintptr_t active_bus_vtable_rva = 0x57e9520;
 constexpr U64 object_id = 0x4544525450524f42ULL;
 LoadFn load_bank = nullptr;
 RegisterFn register_object = nullptr, unregister_object = nullptr;
@@ -44,6 +46,7 @@ bool registered = false, bank_loaded = false;
 bool session_restoration = false;
 bool (*headroom_ready)() noexcept = nullptr;
 std::atomic<bool> restoration_enabled{false}, restoration_owned{false};
+std::atomic<bool> root_seen{false}, layout_mismatch{false};
 
 template <typename T> bool Read(std::uintptr_t address, T& value) noexcept {
   if (address < 65536 || address > 0x7fffffffffffULL - sizeof(T)) return false;
@@ -53,7 +56,7 @@ template <typename T> bool Read(std::uintptr_t address, T& value) noexcept {
 std::uintptr_t Lookup(U32 id, std::uintptr_t pointer_offset, std::uintptr_t count_offset, bool* known = nullptr) noexcept {
   if (known) *known = false;
   std::uintptr_t manager = 0, buckets = 0; U32 count = 0;
-  if (!Read(image + 0x604e6e8, manager) || !manager || !Read(manager + pointer_offset, buckets) ||
+  if (!Read(image + active_index_global_rva, manager) || !manager || !Read(manager + pointer_offset, buckets) ||
       !Read(manager + count_offset, count) || !buckets || !count || count > 1048576) return 0;
   std::uintptr_t node = 0;
   if (!Read(buckets + 8 * (id % count), node)) return 0;
@@ -80,12 +83,24 @@ bool Property(std::uintptr_t bundle, std::size_t stride, float& value) noexcept 
 }
 bool State(void*, MotionGainState& state) noexcept {
   const auto node = Lookup(373542019U, 0x28, 0x30);
+  if (!node) return false;
+  root_seen.store(true, std::memory_order_release);
   std::uintptr_t vtable = 0, authored = 0, sis = 0, bundle = 0, rtpc = 0, states = 0;
-  if (!node || !Read(node, vtable) || vtable != image + 0x57e9520 ||
-      !Read(node + 0xa8, authored) || !Read(node + 0x68, sis) || !Read(node + 0x38, rtpc) || !Read(node + 0x28, states)) return false;
+  if (!Read(node, vtable) || vtable != image + active_bus_vtable_rva ||
+      !Read(node + 0xa8, authored) || !Read(node + 0x68, sis) || !Read(node + 0x38, rtpc) || !Read(node + 0x28, states)) {
+    layout_mismatch.store(true, std::memory_order_release);
+    return false;
+  }
   state.identity = node; state.id = 373542019U;
-  if (!Property(authored, 4, state.authored)) return false;
-  if (sis && (!Read(sis + 24, bundle) || !Property(bundle, 16, state.global_delta))) return false;
+  if (!Property(authored, 4, state.authored)) {
+    layout_mismatch.store(true, std::memory_order_release);
+    return false;
+  }
+  if (sis && (!Read(sis + 24, bundle) || !Property(bundle, 16, state.global_delta))) {
+    layout_mismatch.store(true, std::memory_order_release);
+    return false;
+  }
+  layout_mismatch.store(false, std::memory_order_release);
   // The authored root has no RTPC. State contributions must be inactive for this probe.
   bool neutral = rtpc == 0;
   std::uintptr_t item = 0;
@@ -228,10 +243,13 @@ DWORD WINAPI Run(void*) noexcept {
 }
 }}
 namespace edtrace {
-DWORD NaturalProbeStart(std::uintptr_t base, bool verified, const std::wstring& directory) noexcept {
-  if (!verified) return ERROR_REVISION_MISMATCH;
+DWORD NaturalProbeStart(std::uintptr_t base, bool verified, const std::wstring& directory,
+                        std::uintptr_t index_global_rva, std::uintptr_t bus_vtable_rva) noexcept {
+  if (!verified || !base || !index_global_rva || !bus_vtable_rva) return ERROR_REVISION_MISMATCH;
   if (worker) return ERROR_ALREADY_INITIALIZED;
   image = base;
+  active_index_global_rva = index_global_rva;
+  active_bus_vtable_rva = bus_vtable_rva;
   try {
     output_dir = directory;
     if (Marker(L"natural-gain-enable.marker") || Marker(L"natural-gain-restore.marker") || Marker(L"natural-motion-play.marker"))
@@ -264,12 +282,13 @@ DWORD NaturalProbeStop(DWORD timeout_ms) noexcept {
   return wait == WAIT_OBJECT_0 ? error.load() : GetLastError();
 }
 DWORD NaturalRestorationStart(std::uintptr_t base, bool verified, const std::wstring& directory,
-                              bool (*ready)() noexcept) noexcept {
+                              bool (*ready)() noexcept, std::uintptr_t index_global_rva,
+                              std::uintptr_t bus_vtable_rva) noexcept {
   if (worker) return ERROR_ALREADY_INITIALIZED;
   if (!ready) return ERROR_INVALID_PARAMETER;
   session_restoration = true;
   headroom_ready = ready;
-  const DWORD result = NaturalProbeStart(base, verified, directory);
+  const DWORD result = NaturalProbeStart(base, verified, directory, index_global_rva, bus_vtable_rva);
   if (result) {
     headroom_ready = nullptr;
     session_restoration = false;
@@ -277,7 +296,10 @@ DWORD NaturalRestorationStart(std::uintptr_t base, bool verified, const std::wst
   return result;
 }
 NaturalRestorationStatus NaturalRestorationGetStatus() noexcept {
-  return {error.load(), restoration_enabled.load(std::memory_order_acquire), restoration_owned.load(std::memory_order_acquire)};
+  return {error.load(), restoration_enabled.load(std::memory_order_acquire),
+          restoration_owned.load(std::memory_order_acquire),
+          root_seen.load(std::memory_order_acquire),
+          layout_mismatch.load(std::memory_order_acquire)};
 }
 ShipMotionResult PostAuthoredShipMotion(std::uint32_t event, std::uint64_t object) noexcept {
   if (!restoration_enabled.load(std::memory_order_acquire) || !post_event ||

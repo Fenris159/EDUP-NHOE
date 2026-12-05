@@ -37,16 +37,9 @@ std::atomic<std::uint64_t> init_calls{0}, negotiated{0}, initialization_failures
 std::atomic<std::uint64_t> context_overflows{0}, frame_calls{0}, valid_frames{0}, unknown_frames{0};
 std::atomic<std::uint64_t> two_channel_frames{0}, nonfinite_frames{0}, clamped_channels{0}, term_calls{0};
 std::atomic<std::uint64_t> consume_two{0}, consume_four{0};
-constexpr std::uintptr_t execute_rva = 0x4d035f0;
-constexpr std::array<unsigned char, 32> consume_signature{{
-  0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x20,0x56,0x57,0x8b,0x79,0x0c,0x33,
-  0xed,0x89,0x69,0x08,0x48,0x8b,0xf2,0x8b,0x42,0x08,0x4c,0x8b,0xd9,0x0f,0xb6,0xc0
-}};
-constexpr std::array<unsigned char, 32> execute_signature{{
-  0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x78,0xc7,0x42,0x0c,0x2d,0x00,0x00,0x00,0x4c,
-  0x8b,0xf1,0x48,0x8b,0x49,0x68,0x0f,0x57,0xc9,0x4c,0x89,0x64,0x24,0x68,0x4c,0x8b
-}};
+constexpr std::uintptr_t default_execute_rva = 0x4d035f0;
 std::uintptr_t expected_vtable = 0, expected_init_return = 0, verified_image_base = 0;
+SourceIdentityVtables active_identity_vtables{};
 thread_local AuthoredTriggerFrame current{};
 
 struct Sink {
@@ -63,6 +56,9 @@ bool Read(std::uintptr_t address, void* destination, std::size_t size) noexcept 
   SIZE_T count = 0;
   return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), destination,
                            size, &count) && count == size;
+}
+bool ReadTarget(void*, std::uintptr_t address, void* destination, std::size_t size) noexcept {
+  return Read(address, destination, size);
 }
 bool SinkHeader(void* self, Sink& sink) noexcept {
   return Read(reinterpret_cast<std::uintptr_t>(self), &sink, sizeof(sink)) &&
@@ -206,7 +202,7 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
   if (accepting.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) &&
       verified_image_base && buffer) {
     const auto identity = ObserveSourceIdentity(
-        reinterpret_cast<std::uintptr_t>(self), verified_image_base, Read);
+        reinterpret_cast<std::uintptr_t>(self), verified_image_base, Read, active_identity_vtables);
     if (identity.status == SourceIdentityStatus::Known) {
       const auto gain = NativeMotionEffectiveGain(identity.sound_id, identity.game_object_id);
       if (gain.low != 1.0f || gain.high != 1.0f) {
@@ -333,34 +329,52 @@ bool Begin() noexcept {
 }
 }  // namespace
 
-DWORD AuthoredTriggersStart(std::uintptr_t image, std::size_t size, bool verified) noexcept {
+DWORD AuthoredTriggersStart(std::uintptr_t image, std::size_t size, bool verified,
+                            const MotionSinkTargets* sink_targets,
+                            std::uintptr_t motion_execute_rva,
+                            const SourceIdentityVtables* identity_vtables) noexcept {
   if (!Begin()) return ERROR_ALREADY_INITIALIZED;
-  constexpr auto last = authored_trigger_profile::vtable_rva + 7 * sizeof(std::uintptr_t);
-  if (!verified || !image || size < last || image > std::numeric_limits<std::uintptr_t>::max() - size)
+  const bool explicit_targets = sink_targets != nullptr;
+  const MotionSinkTargets sink = explicit_targets ? *sink_targets : MotionSinkTargets{};
+  const auto last = sink.vtable_rva + 7 * sizeof(std::uintptr_t);
+  if (!verified || !image || !sink.vtable_rva || !sink.common_init_rva || !sink.frame_update_rva ||
+      !sink.term_rva || !sink.consume_rva || !sink.init_format_call_rva || !sink.init_return_rva ||
+      sink.vtable_rva > std::numeric_limits<std::size_t>::max() - 7 * sizeof(std::uintptr_t) ||
+      size < last || image > std::numeric_limits<std::uintptr_t>::max() - size)
     return Fail(ERROR_REVISION_MISMATCH);
-  if (!Match(image + authored_trigger_profile::common_init_rva, authored_trigger_profile::common_init) ||
-      !Match(image + authored_trigger_profile::frame_update_rva, authored_trigger_profile::frame_update) ||
-      !Match(image + authored_trigger_profile::term_rva, authored_trigger_profile::term) ||
-      !Match(image + authored_trigger_profile::init_format_call_rva, authored_trigger_profile::init_format_call) ||
-      !Match(image + 0x4d05ad0, consume_signature))
+  const std::uintptr_t expected_sender =
+      sink.motor_sender_rva && sink.motor_sender_rva < size ? image + sink.motor_sender_rva : 0;
+  const std::uintptr_t expected_slot =
+      sink.motor_wwise_slot_rva && sink.motor_wwise_slot_rva < size ? image + sink.motor_wwise_slot_rva : 0;
+  if (!VerifyMotionSinkCommonInit(image + sink.common_init_rva, &ReadTarget, nullptr) ||
+      !VerifyMotionSinkFrameUpdate(image + sink.frame_update_rva, &ReadTarget, nullptr) ||
+      !VerifyMotionSinkTerm(image + sink.term_rva, expected_sender, expected_slot, &ReadTarget, nullptr) ||
+      !VerifyMotionSinkInitFormatCall(image + sink.init_format_call_rva, image + sink.common_init_rva,
+                                      &ReadTarget, nullptr) ||
+      !VerifyMotionSinkConsume(image + sink.consume_rva, &ReadTarget, nullptr))
     return Fail(ERROR_REVISION_MISMATCH);
   std::array<std::uintptr_t, 7> vtable{};
-  if (!Read(image + authored_trigger_profile::vtable_rva, vtable.data(), sizeof(vtable)))
+  if (!Read(image + sink.vtable_rva, vtable.data(), sizeof(vtable)))
     return Fail(ERROR_REVISION_MISMATCH);
   for (std::size_t i = 0; i < vtable.size(); ++i)
-    if (vtable[i] != image + authored_trigger_profile::vtable_method_rvas[i])
+    if (vtable[i] != image + sink.vtable_method_rvas[i])
       return Fail(ERROR_REVISION_MISMATCH);
   AuthoredTriggerFixtureTargets targets{};
-  targets.common_init = image + authored_trigger_profile::common_init_rva;
-  targets.frame_update = image + authored_trigger_profile::frame_update_rva;
-  targets.term = image + authored_trigger_profile::term_rva;
-  targets.init_return = image + authored_trigger_profile::init_return_rva;
-  targets.vtable = image + authored_trigger_profile::vtable_rva;
-  targets.consume = image + 0x4d05ad0;
-  if (execute_rva <= size && execute_signature.size() <= size - execute_rva &&
-      Match(image + execute_rva, execute_signature)) {
-    targets.motion_execute = image + execute_rva;
+  targets.common_init = image + sink.common_init_rva;
+  targets.frame_update = image + sink.frame_update_rva;
+  targets.term = image + sink.term_rva;
+  targets.init_return = image + sink.init_return_rva;
+  targets.vtable = image + sink.vtable_rva;
+  targets.consume = image + sink.consume_rva;
+  const std::uintptr_t exec_rva = explicit_targets ? motion_execute_rva : default_execute_rva;
+  const SourceIdentityVtables vtables =
+      identity_vtables ? *identity_vtables
+                       : (explicit_targets ? SourceIdentityVtables{0, 0, 0, 0, 0, 0} : SourceIdentityVtables{});
+  if (exec_rva && exec_rva < size && vtables.Complete() &&
+      VerifyMotionSourceExecute(image + exec_rva, &ReadTarget, nullptr)) {
+    targets.motion_execute = image + exec_rva;
     verified_image_base = image;
+    active_identity_vtables = vtables;
   }
   return Start(targets, false);
 }

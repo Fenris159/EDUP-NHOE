@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "edtrace/observation_window.hpp"
+#include "edtrace/runtime_targets.hpp"
 
 namespace edtrace {
 struct AuthoredTriggerTraceStats {
@@ -26,11 +27,13 @@ struct AuthoredTriggerTraceStats {
   std::uint64_t storage_drops = 0;
 };
 
-// Start/Stop belong outside DllMain and Wwise callbacks. The host must have
-// verified the complete executable hash, in addition to the entry-byte checks.
+// Start/Stop belong outside DllMain and Wwise callbacks. The host supplies
+// runtime-resolved targets (or verified reference-build targets).
 // One session per process. Disabled hooks retain their trampolines until exit.
 DWORD StartAuthoredTriggerTrace(std::uintptr_t image, std::size_t image_size,
-                               bool verified, const wchar_t* log_directory) noexcept;
+                               bool verified, const wchar_t* log_directory,
+                               const GameTargets* resolved_targets = nullptr,
+                               const char* game_sha256 = nullptr) noexcept;
 bool StopAuthoredTriggerTrace() noexcept;
 AuthoredTriggerTraceStats GetAuthoredTriggerTraceStats() noexcept;
 

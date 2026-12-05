@@ -98,6 +98,8 @@ std::atomic<OnFootSetStateObserver> state_observer{nullptr};
 SpatialCache spatial_cache{};
 Address image_base = 0;
 std::size_t image_size = 0;
+Address active_queue_rva = kQueueRva;
+std::string active_game_sha256;
 U64 file_limit = kMaxBytes, anchor_filetime = 0;
 LARGE_INTEGER qpc_frequency{}, anchor_before{}, anchor_after{};
 SRWLOCK lifecycle = SRWLOCK_INIT;
@@ -118,6 +120,9 @@ bool ReadBytes(Address address, void* data, std::size_t size) noexcept {
   if (address < 65536 || address > std::numeric_limits<Address>::max() - size) return false;
   SIZE_T count = 0;
   return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), data, size, &count) && count == size;
+}
+bool ReadTargetMemory(void*, Address address, void* data, std::size_t size) noexcept {
+  return ReadBytes(address, data, size);
 }
 bool Admit() noexcept {
   auto state = gate.load(std::memory_order_acquire);
@@ -434,14 +439,14 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"time_anchor_qpc\":" << anchor_before.QuadPart + (anchor_after.QuadPart - anchor_before.QuadPart) / 2
            << ",\"time_anchor_qpc_before\":" << anchor_before.QuadPart << ",\"time_anchor_qpc_after\":" << anchor_after.QuadPart
            << ",\"time_anchor_filetime\":" << anchor_filetime << ",\"image_base\":" << image_base
-           << ",\"image_size\":" << image_size << ",\"queue_helper_rva\":" << kQueueRva
+           << ",\"image_size\":" << image_size << ",\"queue_helper_rva\":" << active_queue_rva
            << ",\"selector_requests_are_applied_state\":false,\"observed_selector_ids\":[1497268741,103566125,1979902012]"
            << ",\"native_motion_route_schema\":1,\"observed_rtpc_ids\":[1497268741,103566125,2410709172,1326349511,2581359525,1951144523,4274346379]"
            << ",\"max_file_bytes\":" << file_limit << ",\"controlled_fixture\":" << (controlled_fixture.load() ? "true" : "false")
            << ",\"max_capture_ms\":" << observation_window.DurationMs()
            << ",\"verified_game_sha256\":";
-    if (controlled_fixture.load()) header << "null}";
-    else header << "\"ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63\"}";
+    if (controlled_fixture.load() || active_game_sha256.empty()) header << "null}";
+    else header << "\"" << active_game_sha256 << "\"}";
     bool writable = WriteLine(header.str());
     for (;;) {
       if (observation_window.Expired()) gate.fetch_or(kClosed, std::memory_order_acq_rel);
@@ -493,12 +498,18 @@ void DisableHook() noexcept {
   ReleaseSRWLockExclusive(&hook_shutdown);
 }
 
-void EnableEventActionHook(Address image, std::size_t size, const OnFootEventTraceFixtureTarget* fixture) noexcept {
+void EnableEventActionHook(Address image, std::size_t size, const OnFootEventTraceFixtureTarget* fixture,
+                           const WwiseEventTargets* resolved_events) noexcept {
   std::array<unsigned char, 32> bytes{};
-  if (!fixture && (kEventActionRva > size || bytes.size() > size-kEventActionRva)) return;
-  const auto address = fixture ? fixture->event_action : image+kEventActionRva;
-  if (!address || !ReadBytes(address,bytes.data(),bytes.size()) ||
-      bytes != (fixture ? fixture->event_action_signature : kEventActionSignature)) return;
+  const Address rva = resolved_events ? resolved_events->execute_action_on_event : kEventActionRva;
+  if (!fixture && (!rva || rva > size || bytes.size() > size - rva)) return;
+  const auto address = fixture ? fixture->event_action : image + rva;
+  if (!address || !ReadBytes(address, bytes.data(), bytes.size())) return;
+  if (fixture) {
+    if (bytes != fixture->event_action_signature) return;
+  } else if (!resolved_events && bytes != kEventActionSignature) {
+    return;
+  }
   auto* target = reinterpret_cast<void*>(address);
   void* trampoline = nullptr;
   if (MH_CreateHook(target,reinterpret_cast<void*>(&ObserveEventAction),&trampoline) != MH_OK) return;
@@ -514,7 +525,9 @@ void EnableEventActionHook(Address image, std::size_t size, const OnFootEventTra
 
 static DWORD StartTrace(Address image, std::size_t size, bool verified, bool requested,
                         const wchar_t* log_directory, const OnFootEventTraceFixtureTarget* fixture,
-                        OnFootInputConsumer consumer = nullptr, ShipWeaponBegin ship_begin = nullptr) noexcept {
+                        OnFootInputConsumer consumer = nullptr, ShipWeaponBegin ship_begin = nullptr,
+                        const WwiseEventTargets* resolved_events = nullptr,
+                        const char* game_sha256 = nullptr) noexcept {
   if (!requested && !consumer) return ERROR_SUCCESS;
   AcquireSRWLockExclusive(&lifecycle);
   if (started.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lifecycle); return ERROR_ALREADY_INITIALIZED; }
@@ -522,14 +535,27 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   if (!verified || !image || (requested && (!log_directory || !*log_directory)) || image > std::numeric_limits<Address>::max() - size)
     error = ERROR_INVALID_PARAMETER;
   if (fixture && (!fixture->max_capture_ms || fixture->max_capture_ms > kMaxLiveObservationMs)) error = ERROR_INVALID_PARAMETER;
+  const std::array<Address, 5> base_rvas = resolved_events
+      ? std::array<Address, 5>{{resolved_events->queue_post_event, resolved_events->set_rtpc,
+                                resolved_events->set_switch, resolved_events->register_obj,
+                                resolved_events->unregister_obj}}
+      : kRvas;
+  const std::array<Address, 3> ext_rvas = resolved_events
+      ? std::array<Address, 3>{{resolved_events->set_position_internal,
+                                resolved_events->set_multiple_positions,
+                                resolved_events->set_state}}
+      : kExtendedRvas;
   std::array<unsigned char, 32> observed{};
   for (std::size_t i = 0; !error && i < targets.size(); ++i) {
-    const Address target = fixture ? fixture->addresses[i] : image + kRvas[i];
+    const Address target = fixture ? fixture->addresses[i] : image + base_rvas[i];
+    const bool queue_abi_ok = !resolved_events || i != 0 ||
+                              VerifyQueuePostEvent(target, 0, &ReadTargetMemory, nullptr);
     if ((fixture && (fixture->max_file_bytes < 4096 || fixture->max_file_bytes > kMaxBytes)) ||
-        (!fixture && (kRvas[i] > size || observed.size() > size - kRvas[i])) ||
-        !ReadBytes(target, observed.data(), observed.size()) || observed != (fixture ? fixture->signatures[i] : kSignatures[i]))
+        (!fixture && (!base_rvas[i] || base_rvas[i] > size || observed.size() > size - base_rvas[i])) ||
+        !ReadBytes(target, observed.data(), observed.size()) || !queue_abi_ok ||
+        (fixture ? observed != fixture->signatures[i] : (!resolved_events && observed != kSignatures[i])))
       error = ERROR_REVISION_MISMATCH;
-    else { targets[i] = reinterpret_cast<void*>(target); profile_signatures[i] = fixture ? fixture->signatures[i] : kSignatures[i]; }
+    else { targets[i] = reinterpret_cast<void*>(target); profile_signatures[i] = observed; }
   }
   const bool want_extended = !fixture || (fixture->extended_addresses[0] != 0 ||
                                           fixture->extended_addresses[1] != 0 ||
@@ -538,14 +564,14 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   extended_targets = {};
   if (!error && want_extended) {
     for (std::size_t i = 0; !error && i < extended_targets.size(); ++i) {
-      const Address target = fixture ? fixture->extended_addresses[i] : image + kExtendedRvas[i];
-      if ((!fixture && (kExtendedRvas[i] > size || observed.size() > size - kExtendedRvas[i])) ||
+      const Address target = fixture ? fixture->extended_addresses[i] : image + ext_rvas[i];
+      if ((!fixture && (!ext_rvas[i] || ext_rvas[i] > size || observed.size() > size - ext_rvas[i])) ||
           !target || !ReadBytes(target, observed.data(), observed.size()) ||
-          observed != (fixture ? fixture->extended_signatures[i] : kExtendedSignatures[i]))
+          (fixture ? observed != fixture->extended_signatures[i] : (!resolved_events && observed != kExtendedSignatures[i])))
         error = ERROR_REVISION_MISMATCH;
       else {
         extended_targets[i] = reinterpret_cast<void*>(target);
-        extended_profile_signatures[i] = fixture ? fixture->extended_signatures[i] : kExtendedSignatures[i];
+        extended_profile_signatures[i] = observed;
       }
     }
     if (!error) extended_active = true;
@@ -559,6 +585,13 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   position_calls.store(0, std::memory_order_relaxed);
   state_calls.store(0, std::memory_order_relaxed);
   image_base = image; image_size = size;
+  active_queue_rva = fixture ? kQueueRva : base_rvas[0];
+  try {
+    active_game_sha256 = (game_sha256 && *game_sha256)
+        ? std::string(game_sha256)
+        : ((fixture || resolved_events) ? std::string{}
+                                        : std::string("ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63"));
+  } catch (...) { active_game_sha256.clear(); }
   file_limit = fixture ? fixture->max_file_bytes : kMaxBytes;
   observation_window.Initialize(fixture && fixture->observation_clock ? fixture->observation_clock : &MonotonicMs,
                                 fixture ? fixture->max_capture_ms : kMaxLiveObservationMs);
@@ -621,7 +654,7 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
         hook_mask.fetch_or(DWORD{1} << (kExtendedHookShift + i),std::memory_order_release);
       }
     }
-    if (!error && ship_begin) EnableEventActionHook(image,size,fixture);
+    if (!error && ship_begin) EnableEventActionHook(image, size, fixture, resolved_events);
     if (!error && requested) {
       gate.store(0, std::memory_order_release);
       worker = CreateThread(nullptr, 0, Writer, nullptr, 0, nullptr); if (!worker) error = GetLastError();
@@ -647,8 +680,11 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   }
   ReleaseSRWLockExclusive(&lifecycle); return error;
 }
-DWORD StartOnFootEventTrace(Address image, std::size_t size, bool verified, bool requested, const wchar_t* directory) noexcept {
-  return StartTrace(image, size, verified, requested, directory, nullptr);
+DWORD StartOnFootEventTrace(Address image, std::size_t size, bool verified, bool requested,
+                            const wchar_t* directory, const WwiseEventTargets* resolved_events,
+                            const char* game_sha256) noexcept {
+  return StartTrace(image, size, verified, requested, directory, nullptr, nullptr, nullptr,
+                    resolved_events, game_sha256);
 }
 DWORD StartOnFootEventTraceControlledFixture(const OnFootEventTraceFixtureTarget& fixture, const wchar_t* directory) noexcept {
   return StartTrace(fixture.image, fixture.image_size, true, true, directory, &fixture);
@@ -659,8 +695,11 @@ DWORD StartOnFootEventSourcesControlledFixture(const OnFootEventTraceFixtureTarg
   return StartTrace(fixture.image,fixture.image_size,true,false,nullptr,&fixture,consumer,ship_begin);
 }
 DWORD StartOnFootEventSources(Address image, std::size_t size, bool verified,
-                             OnFootInputConsumer consumer, ShipWeaponBegin ship_begin) noexcept {
-  return StartTrace(image,size,verified,false,nullptr,nullptr,consumer,ship_begin);
+                             OnFootInputConsumer consumer, ShipWeaponBegin ship_begin,
+                             const WwiseEventTargets* resolved_events,
+                             const char* game_sha256) noexcept {
+  return StartTrace(image, size, verified, false, nullptr, nullptr, consumer, ship_begin,
+                    resolved_events, game_sha256);
 }
 void ClearOnFootEventConsumer() noexcept { numeric_consumer.store(nullptr,std::memory_order_release); }
 bool OnFootEventTraceOwnsSetState() noexcept {

@@ -1,6 +1,7 @@
 #pragma once
 #include "edtrace/motor_dispatch.hpp"
 #include "edtrace/haptic_frame.hpp"
+#include "edtrace/runtime_targets.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -14,11 +15,14 @@ struct XInputOutputStats {
   std::uint64_t runtime_calls, runtime_nonzero_calls;
   DWORD runtime_last_result;
 };
-// Private to the DLL/helper. The caller verifies the full executable and that
-// import and dynamic lookups match their expected output addresses. CrossOver
-// may use distinct interop thunks; that profile binds only the game-side slots.
+// Private to the DLL/helper. The caller resolves and verifies the game targets
+// and that import and dynamic lookups match their expected output addresses.
+// CrossOver may use distinct interop thunks; that profile binds only game slots.
 DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t image_size, bool verified,
-                       MotorBackend dynamic_target = nullptr) noexcept;
+                       MotorBackend dynamic_target = nullptr,
+                       const MotorReturnRvas* return_rvas = nullptr,
+                       std::uintptr_t import_slot_rva = 0,
+                       std::uintptr_t wwise_slot_rva = 0) noexcept;
 bool XInputOutputRefresh() noexcept;
 #ifdef ED_CROSSOVER_COMPAT
 void XInputOutputRequireScopedWwiseFrames() noexcept;

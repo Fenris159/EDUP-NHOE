@@ -93,15 +93,20 @@ bool Refresh() noexcept {
 
 namespace edtrace {
 DWORD OutputSlotsStart(std::uintptr_t image, std::size_t size, bool verified,
-                       MotorBackend imported, MotorBackend dynamic, MotorBackend wrapper) noexcept {
+                       MotorBackend imported, MotorBackend dynamic, MotorBackend wrapper,
+                       std::uintptr_t import_slot_rva, std::uintptr_t wwise_slot_rva) noexcept {
   const DWORD incoming = GetLastError();
+  const auto max_slot = import_slot_rva > wwise_slot_rva ? import_slot_rva : wwise_slot_rva;
   if (!verified || !image || image % alignof(void*) || !imported || !dynamic || !wrapper || imported == wrapper || dynamic == wrapper ||
-      size < kMotorWwiseSlotRva + sizeof(void*) || image > std::numeric_limits<std::uintptr_t>::max() - size)
+      !import_slot_rva || !wwise_slot_rva || import_slot_rva == wwise_slot_rva ||
+      import_slot_rva % alignof(void*) || wwise_slot_rva % alignof(void*) ||
+      max_slot > std::numeric_limits<std::size_t>::max() - sizeof(void*) ||
+      size < max_slot + sizeof(void*) || image > std::numeric_limits<std::uintptr_t>::max() - size)
     return ERROR_REVISION_MISMATCH;
   AcquireSRWLockExclusive(&lifecycle);
   if (active.load()) { ReleaseSRWLockExclusive(&lifecycle); SetLastError(incoming); return ERROR_ALREADY_INITIALIZED; }
   MotorBackend current_import = nullptr, current_dynamic = nullptr;
-  const auto iat = image + kMotorImportSlotRva, audio = image + kMotorWwiseSlotRva;
+  const auto iat = image + import_slot_rva, audio = image + wwise_slot_rva;
   DWORD error = ERROR_SUCCESS;
   if (!Read(iat, current_import) || !Read(audio, current_dynamic)) error = ERROR_NOACCESS;
   else if ((current_import != imported && current_import != dynamic) ||

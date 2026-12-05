@@ -82,12 +82,7 @@ int wmain(int argc, wchar_t** argv) {
   const auto caps = Symbol<Caps>(library, "XInputGetCapabilities");
   const auto reset = Symbol<MockResetFn>(library, "MockReset");
   const auto read = Symbol<MockReadFn>(library, "MockRead");
-  constexpr std::size_t size =
-#ifdef ED_CROSSOVER_COMPAT
-    0x6058000;
-#else
-    0x4d10000;
-#endif
+  constexpr std::size_t size = 0x6058000;
   auto* image = static_cast<BYTE*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   Check(image != nullptr, "owned caller image allocated");
 #ifdef ED_CROSSOVER_COMPAT
@@ -120,6 +115,10 @@ int wmain(int argc, wchar_t** argv) {
   *import_slot=alias_at_start ? alternate : set;
   *audio_slot=alias_at_start ? set : nullptr;
 #else
+  constexpr std::uintptr_t wwise_slot_rva = edtrace::MotionSinkTargets{}.motor_wwise_slot_rva;
+  auto* audio_slot = reinterpret_cast<Set*>(image + wwise_slot_rva);
+  const auto alternate = Symbol<Set>(library, "MockAlternateSet");
+  *audio_slot = nullptr;
   const auto engine = Stub(image, 0x5c8535, set);
   const auto wwise = Stub(image, 0x4d05312, set);
   const auto retry = Stub(image, 0x4d05395, set);
@@ -131,9 +130,23 @@ int wmain(int argc, wchar_t** argv) {
   const DWORD installed = edtrace::XInputOutputStart(set, reinterpret_cast<std::uintptr_t>(image), size, verified
 #ifdef ED_CROSSOVER_COMPAT
     ,alternate
+#else
+    ,nullptr, nullptr, 0, wwise_slot_rva
 #endif
     );
   Check(installed == (verified ? ERROR_SUCCESS : ERROR_REVISION_MISMATCH), "only verified profiles install motor hook");
+#ifndef ED_CROSSOVER_COMPAT
+  if (verified) {
+    Check(edtrace::XInputOutputRefresh() && edtrace::XInputOutputGetStats().error == ERROR_SUCCESS,
+          "uninitialized Wwise dynamic slot waits cleanly");
+    *audio_slot = alternate;
+    Check(!edtrace::XInputOutputRefresh() && edtrace::XInputOutputGetStats().error == ERROR_INVALID_FUNCTION,
+          "mismatched Wwise dynamic XInput DLL fails closed on Windows");
+    *audio_slot = set;
+    Check(edtrace::XInputOutputRefresh() && edtrace::XInputOutputGetStats().error == ERROR_SUCCESS,
+          "matching Wwise dynamic XInput slot verifies cleanly");
+  }
+#endif
 #ifdef ED_CROSSOVER_COMPAT
   Check(!std::memcmp(set_before.data(),reinterpret_cast<void*>(set),set_before.size()),"CrossOver never detours native XInput code");
   if(verified) {

@@ -546,10 +546,16 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable, const FROZEN_THREADS *pThre
                 FlushInstructionCache(GetCurrentProcess(), pPatchTarget, patchSize);
                 bytesReverted = TRUE;
             }
-            if (!RollbackThreadIPs(pThreads, pHook, processed) || !bytesReverted)
-                pHook->relocationUncertain = TRUE;
-            if (!bytesReverted)
+            if (bytesReverted)
             {
+                if (!RollbackThreadIPs(pThreads, pHook, processed))
+                    pHook->relocationUncertain = TRUE;
+            }
+            else
+            {
+                // Target bytes could not be reverted; keep already-relocated threads
+                // on the trampoline rather than pushing them back onto patched code.
+                pHook->relocationUncertain = TRUE;
                 pHook->isEnabled   = TRUE;
                 pHook->queueEnable = TRUE;
             }
@@ -787,6 +793,7 @@ MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOrigina
                             pHook->isEnabled   = FALSE;
                             pHook->queueEnable = FALSE;
                             pHook->removePending = FALSE;
+                            pHook->relocationUncertain = FALSE;
                             pHook->nIP         = ct.nIP;
                             memcpy(pHook->oldIPs, ct.oldIPs, ARRAYSIZE(ct.oldIPs));
                             memcpy(pHook->newIPs, ct.newIPs, ARRAYSIZE(ct.newIPs));

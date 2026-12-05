@@ -4,12 +4,15 @@
 #include <cstdint>
 
 namespace edtrace {
-// Version-specific game-side XInputSetState bindings. This route never
-// rewrites Wine's implementation, which may contain native ARM64EC code.
+// Game-side XInputSetState bindings (defaults match the reference build;
+// live launches supply runtime-resolved RVAs). This route never rewrites
+// Wine's implementation, which may contain native ARM64EC code.
 inline constexpr std::uintptr_t kMotorImportSlotRva = 0x4db6c60;
 inline constexpr std::uintptr_t kMotorWwiseSlotRva = 0x6056a30;
 DWORD OutputSlotsStart(std::uintptr_t image, std::size_t size, bool verified,
-                       MotorBackend imported, MotorBackend dynamic, MotorBackend wrapper) noexcept;
+                       MotorBackend imported, MotorBackend dynamic, MotorBackend wrapper,
+                       std::uintptr_t import_slot_rva = kMotorImportSlotRva,
+                       std::uintptr_t wwise_slot_rva = kMotorWwiseSlotRva) noexcept;
 bool OutputSlotsRefresh() noexcept;
 bool OutputSlotsReady() noexcept;
 DWORD OutputSlotsError() noexcept;

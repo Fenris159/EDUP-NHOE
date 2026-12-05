@@ -182,6 +182,16 @@ def assemble_all(windows, linux, gamepad, native_mac, destination):
 def check_release_inputs(windows, linux, gamepad, native_mac, allow_dirty=False):
     if not allow_dirty and source_dirty():
         raise ValueError("Refusing to package a dirty working tree (commit changes first or pass --allow-dirty)")
+    head = source_commit()
+    for label, build_dir in (("windows", windows), ("linux", linux), ("gamepad", gamepad)):
+        prov_path = build_dir / "build-provenance.json"
+        if not prov_path.is_file():
+            raise ValueError(f"Missing build provenance stamp ({prov_path}); rebuild {label} from {head}")
+        prov = json.loads(prov_path.read_text())
+        if prov.get("source_commit") != head:
+            raise ValueError(f"Build provenance commit mismatch for {label} ({prov.get('source_commit')} != {head})")
+        if not allow_dirty and prov.get("source_dirty", True):
+            raise ValueError(f"Build artifact for {label} was built from a dirty tree")
     cutoff = latest_code_commit_timestamp()
     built_binaries = (
         windows / "experimental-proxy/dinput8.dll",

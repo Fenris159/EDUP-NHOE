@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/runtime_targets.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -15,25 +16,28 @@ struct SourceIdentity {
   float volume_db = 0, mute_fade_ratio = 0;
 };
 
-// Read-only layout from the exact game's standard IAkSourcePluginContext.
-// The caller has independently verified the executable. Other context types
-// remain unknown; a missing/changed read never establishes source absence.
+// Read-only layout from the verified Wwise IAkSourcePluginContext hierarchy.
+// Vtable RVAs may be supplied from runtime resolution; other context types
+// remain unknown and a missing/changed read never establishes source absence.
 template <typename Reader>
-SourceIdentity ObserveSourceIdentity(std::uintptr_t instance, std::uintptr_t image, Reader&& read) noexcept {
+SourceIdentity ObserveSourceIdentity(std::uintptr_t instance, std::uintptr_t image, Reader&& read,
+                                     const SourceIdentityVtables& vtables = {}) noexcept {
   SourceIdentity result;
   auto pointer = [](std::uintptr_t value) { return value >= 65536 && value <= 0x7fffffffffffULL && value % 8 == 0; };
   auto field = [&](std::uintptr_t base, std::uintptr_t offset, auto& value) {
     return base <= std::numeric_limits<std::uintptr_t>::max() - offset &&
            read(base + offset, &value, sizeof(value));
   };
-  if (!pointer(instance) || !image || image > std::numeric_limits<std::uintptr_t>::max() - 0x5a86310 ||
+  if (!pointer(instance) || !image || !vtables.Complete() ||
+      image > std::numeric_limits<std::uintptr_t>::max() - vtables.MaxRva() ||
       !field(instance, 0x70, result.context) || !pointer(result.context) || result.context < 0x28) return result;
   const auto wrapper = result.context - 0x28;
   std::uintptr_t primary = 0, context_vtable = 0, companion = 0, source_vtable = 0, backreference = 0;
   if (!field(wrapper, 0, primary) || !field(result.context, 0, context_vtable) ||
       !field(result.context, 8, companion) || !field(instance, 0, source_vtable) || !field(wrapper, 0xc0, backreference)) return result;
-  if (primary != image + 0x57eb868 || context_vtable != image + 0x57eb970 || companion != image + 0x57eba10 ||
-      source_vtable != image + 0x5a86310 || backreference != instance) {
+  if (primary != image + vtables.primary || context_vtable != image + vtables.context ||
+      companion != image + vtables.companion || source_vtable != image + vtables.source ||
+      backreference != instance) {
     result.status = SourceIdentityStatus::UnsupportedContext;
     return result;
   }
@@ -45,7 +49,7 @@ SourceIdentity ObserveSourceIdentity(std::uintptr_t instance, std::uintptr_t ima
       !field(result.pbi, 0xe0, result.mute_fade_ratio) || !std::isfinite(result.volume_db) || !std::isfinite(result.mute_fade_ratio)) return result;
   std::uintptr_t pbi_context_vtable = 0, sound_vtable = 0;
   if (!field(result.pbi, 0x18, pbi_context_vtable) || !field(result.sound, 0, sound_vtable)) return result;
-  if (pbi_context_vtable != image + 0x57e7ab8 || sound_vtable != image + 0x57e7ec0) {
+  if (pbi_context_vtable != image + vtables.pbi_context || sound_vtable != image + vtables.sound) {
     result.status = SourceIdentityStatus::UnsupportedContext;
     return result;
   }

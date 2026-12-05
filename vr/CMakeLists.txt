@@ -6,6 +6,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 get_filename_component(ED_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(OPENVR_ROOT "${ED_ROOT}/third_party/openvr/0924064316de3effbcd1acf1e309182a2deb1c05")
 set(OPENXR_ROOT "${ED_ROOT}/third_party/openxr/24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8")
+add_custom_target(edup_vr_build_provenance ALL
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${ED_ROOT}"
+    "-DOUTPUT_FILE=${CMAKE_BINARY_DIR}/build-provenance.json"
+    -P "${ED_ROOT}/cmake/write_provenance.cmake"
+  COMMENT "Recording VR build source provenance")
 add_executable(ed_vr_haptics steamvr_bridge.cpp)
 target_include_directories(ed_vr_haptics PRIVATE "${ED_ROOT}/include")
 target_include_directories(ed_vr_haptics SYSTEM PRIVATE "${OPENVR_ROOT}/headers")
