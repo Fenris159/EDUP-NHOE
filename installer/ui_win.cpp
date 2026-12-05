@@ -117,11 +117,20 @@ fs::path choose_path(bool folder, const fs::path& initial) {
     return path;
 }
 
-void open_path(const fs::path& path) {
-    const auto result = ShellExecuteW(window, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+static void open_on_desktop(const wchar_t* target, const char* error) {
+    const auto result = ShellExecuteW(window, L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        throw std::runtime_error("Cannot open this file or folder in the desktop.");
+        throw std::runtime_error(error);
     }
+}
+
+void open_path(const fs::path& path) {
+    open_on_desktop(path.c_str(), "Cannot open this file or folder in the desktop.");
+}
+
+void open_url(const char* url) {
+    const auto target = fs::u8path(url);
+    open_on_desktop(target.c_str(), "Cannot open the guide in your browser.");
 }
 
 int run_gui() {

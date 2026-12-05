@@ -1,3 +1,4 @@
+#include "edtrace/sdl_controller.hpp"
 #include "ui.hpp"
 
 #include "imgui.h"
@@ -224,11 +225,11 @@ fs::path choose_path(bool folder, const fs::path& initial) {
                                     : "This desktop has no file picker. Use install --from-zip in the terminal.");
 }
 
-void open_path(const fs::path& path) {
-    std::vector<std::string> command = {"xdg-open", utf8(fs::absolute(path))};
+static void open_on_desktop(const std::string& target, const char* error) {
+    std::vector<std::string> command = {"xdg-open", target};
     pid_t child = 0;
     if (launch(command, child) != 0) {
-        throw std::runtime_error("Cannot open this file or folder in the desktop.");
+        throw std::runtime_error(error);
     }
     // The opener may keep running as long as an editor window is open.
     std::thread([child] {
@@ -236,7 +237,16 @@ void open_path(const fs::path& path) {
     }).detach();
 }
 
+void open_path(const fs::path& path) {
+    open_on_desktop(utf8(fs::absolute(path)), "Cannot open this file or folder in the desktop.");
+}
+
+void open_url(const char* url) {
+    open_on_desktop(url, "Cannot open the guide in your browser.");
+}
+
 int run_gui() {
+    edtrace::PrepareLinuxControllerDiscovery();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         throw std::runtime_error(SDL_GetError());
     }

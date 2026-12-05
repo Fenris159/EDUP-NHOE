@@ -57,6 +57,7 @@ target_compile_definitions(installer_zip PUBLIC MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_
 
 add_library(installer_core STATIC files.cpp payload.cpp pe.cpp vdf.cpp detect.cpp deploy.cpp
   update.cpp integrations.cpp)
+target_include_directories(installer_core PUBLIC "../include")
 target_include_directories(installer_core SYSTEM PUBLIC "${json_headers_SOURCE_DIR}/single_include")
 target_link_libraries(installer_core PUBLIC installer_zip)
 if(WIN32)
@@ -82,7 +83,8 @@ target_include_directories(edup-nhoe-installer PRIVATE "${IMGUI}" "${FONT_OUTPUT
 target_link_libraries(edup-nhoe-installer PRIVATE installer_core)
 set(INSTALLER_PAYLOAD "" CACHE FILEPATH "Platform release ZIP to bundle")
 if(WIN32)
-  target_sources(edup-nhoe-installer PRIVATE ui_win.cpp
+  target_include_directories(edup-nhoe-installer SYSTEM PRIVATE "../third_party/gameinput/4.0.306/native/include")
+  target_sources(edup-nhoe-installer PRIVATE ui_win.cpp controller_win.cpp
     "${IMGUI}/backends/imgui_impl_win32.cpp" "${IMGUI}/backends/imgui_impl_dx11.cpp")
   target_link_libraries(edup-nhoe-installer PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32)
   set_target_properties(edup-nhoe-installer PROPERTIES WIN32_EXECUTABLE TRUE)
@@ -107,10 +109,23 @@ if(WIN32)
     OBJECT_DEPENDS "${INSTALLER_PAYLOAD};${APP_MANIFEST};${ADDITIONAL_NOTICES}")
   target_sources(edup-nhoe-installer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/resources.rc")
 else()
+  set(LINUX_INSTALL_GUIDE "${CMAKE_CURRENT_SOURCE_DIR}/../docs/INSTALL-LINUX.txt")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LINUX_INSTALL_GUIDE}")
+  file(READ "${LINUX_INSTALL_GUIDE}" linux_guide)
+  string(FIND "${linux_guide}" "OPTIONAL XBOX ELITE SERIES 2 BLUETOOTH SETUP\n" guide_start)
+  string(FIND "${linux_guide}" "\nSUPPORTED GAME\n" guide_end)
+  if(guide_start LESS 0 OR guide_end LESS_EQUAL guide_start)
+    message(FATAL_ERROR "The Linux install guide is missing its Elite Series 2 setup section.")
+  endif()
+  math(EXPR guide_length "${guide_end} - ${guide_start}")
+  string(SUBSTRING "${linux_guide}" ${guide_start} ${guide_length} elite_controller_guide)
+  file(CONFIGURE OUTPUT elite_controller_guide.hpp CONTENT [=[
+inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_guide@)EDUP_GUIDE";
+]=] @ONLY)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18 gio-2.0)
-  target_sources(edup-nhoe-installer PRIVATE ui_linux.cpp
+  target_sources(edup-nhoe-installer PRIVATE ui_linux.cpp controller_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
     "${IMGUI}/backends/imgui_impl_sdl2.cpp" "${IMGUI}/backends/imgui_impl_sdlrenderer2.cpp")
-  target_link_libraries(edup-nhoe-installer PRIVATE PkgConfig::SDL)
+  target_link_libraries(edup-nhoe-installer PRIVATE PkgConfig::SDL ${CMAKE_DL_LIBS})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(edup-nhoe-installer PRIVATE -static-libgcc -static-libstdc++)
   endif()

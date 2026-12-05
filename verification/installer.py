@@ -160,6 +160,23 @@ def assert_blocked_while_steam_running(installer, command, *args):
             process.terminate()
 
 
+def test_vr_wrapper(root, wrapper):
+    launcher = (
+        "import json, os, sys; "
+        "print(json.dumps([sys.argv[1:], os.getcwd(), os.environ['WINEDLLOVERRIDES'], sys.stdin.read()])); "
+        "sys.exit(23)"
+    )
+    result = subprocess.run(
+        ["bash", str(wrapper), sys.executable, "-c", launcher, "/steam", "arg with spaces", "/vr"],
+        cwd=root, env={**os.environ, "WINEDLLOVERRIDES": "d3d11=n,b;dinput8=n,b"},
+        input="launcher input\n", capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 23, result
+    assert json.loads(result.stdout) == [
+        ["/steam", "arg with spaces", "/vr"], str(root), "d3d11=n,b;dinput8=n,b", "launcher input\n",
+    ], result
+
+
 def test_steam(installer, steam, config, game, package):
     template = (b'"UserLocalConfigStore"\r\n{\r\n"Software" {"Valve" {"Steam" {"apps" {'
                 b'"359320" {"LaunchOptions" "@VALUE@"\r\n  "Controller" "preserve \\"quotes\\""\r\n}'
@@ -321,6 +338,7 @@ def suite(installer, root, platform, bundled):
     installer.call("repair", "--game", game, "--from-zip", newer)
 
     if platform == "linux-proton-x64":
+        test_vr_wrapper(root, Path(__file__).resolve().parents[1] / "vr/launch-with-vr.sh")
         steam, config = steam_fixture(root, game)
         detected = installer.json("detect")
         assert len(detected) == 2 and all(item["launcher"] == "Steam" for item in detected), detected

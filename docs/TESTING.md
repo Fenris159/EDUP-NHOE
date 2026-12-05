@@ -18,6 +18,10 @@ For VR, identify whether the output was per hand or separately localized at a tr
 
 The `build` field in `restoration-status.json` identifies the running proxy. Mac status also records `macos_trigger_frames` and `macos_relaunches` for the current session.
 
+For controller routing problems, attach `controller-routing.log` from the newest session under `%TEMP%\EDRumbleRestoration`. It records changes to detected GameInput pads, XInput slots, motor capability masks, the chosen output, and HID errors. `motor_mask=3` means both grip motors, `7` or `11` adds one trigger, and `15` includes both. `hid_physical_product` records the product code of the verified Bluetooth endpoint. Connection numbers are local to the session. The log omits input activity, Bluetooth addresses, and serial numbers.
+
+For a new controller or connection, check each grip and trigger separately. On a two-motor route, a trigger-only cue should pulse its corresponding grip. Repeat after reconnecting and, if possible, with a second pad connected. On Steam, report whether Steam Input was enabled and what controller Steam displayed. The capability mask records what the backend exposed. Report which motors you actually felt.
+
 Frontier's native `<= 0.05` PC converter noise floor is preserved so faint sub-cutoff distant ambient/exterior NPC ship bleed stays quiet (for example while docked on an open Fleet Carrier deck). Supplemental world/proximity cues also reject emitters explicitly marked `attachedToPlayer == 0` and mute unattached exterior cues while docked in a ship (`dock_status = docked` or `player_location = inside_docking_bay*`).
 
 Known preview gaps include surface coverage, the inferred walk/run threshold, broader tool/combat mapping, and physical validation across VR frontends. A missing effect should be reported with its exact action and context.

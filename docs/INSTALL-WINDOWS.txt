@@ -10,6 +10,18 @@ INSTALL
    the SteamVR companion automatically, or uses the game's existing Meta
    session. Do not start the companion or GameInput helper yourself.
 
+CONTROLLER PICKER
+In the desktop installer, open Controller, choose a connected pad and click
+Test vibration. Save selection writes [Controller] DeviceId in nhoe.ini, or
+queues the write for first installation. Reopen the installer to change the
+choice. Restart Elite to use the new setting. Automatic follows slot 0.
+A saved device stays quiet when unavailable.
+The Windows picker lists vibration devices exposed by Microsoft GameInput.
+The connection type and installed driver determine which motors are available.
+For controllers without a serial number, Windows can identify the device by
+its connection path. Reselect the controller after moving ports or swapping
+identical devices.
+
 EXISTING PROXY
 The default dinput8.dll is for a clean install without another DirectInput mod.
 If upgrading OUR existing chain installation, use Existing-chain/dinput8.dll

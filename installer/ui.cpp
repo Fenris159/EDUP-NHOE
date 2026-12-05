@@ -1,5 +1,9 @@
 #include "ui.hpp"
+#include "controller.hpp"
 #include "installer_fonts.hpp"
+#ifndef _WIN32
+#include "elite_controller_guide.hpp"
+#endif
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -19,7 +23,6 @@ constexpr ImVec4 line{0.227f, 0.306f, 0.373f, 1.0f};       // #3a4e5f
 constexpr ImVec4 ink{0.910f, 0.949f, 0.973f, 1.0f};        // #e8f2f8
 constexpr ImVec4 blue{0.604f, 0.847f, 0.957f, 1.0f};       // #9ad8f4
 constexpr ImVec4 amber{0.973f, 0.753f, 0.451f, 1.0f};      // #f8c073
-constexpr float sidebar_width = 342;
 
 struct App;
 using Finish = std::function<void(App&)>;
@@ -31,6 +34,7 @@ struct GameDetails {
     std::vector<SteamAccount> accounts;
     std::string steam_error;
     bool openxr = false;
+    std::optional<std::string> controller;
 };
 
 GameDetails game_details(const Candidate& candidate) {
@@ -58,6 +62,7 @@ GameDetails game_details(const Candidate& candidate) {
     }
 #endif
     details.openxr = openxr_registered(candidate.game);
+    details.controller = saved_controller(candidate.game);
     return details;
 }
 
@@ -87,7 +92,15 @@ struct App {
     int account = -1;
     LaunchEdit preview;
     bool show_preview = false;
+    bool show_uninstall = false;
+#ifndef _WIN32
+    bool show_controller_guide = false;
+#endif
     std::optional<std::string> hid;
+    std::vector<edtrace::ControllerChoice> controllers;
+    std::optional<std::string> pending_controller;
+    std::string controller_id = "auto";
+    bool controllers_scanned = false;
 
     template<class Work>
     void run(std::string message, Work work) {
@@ -111,6 +124,8 @@ struct App {
     void finish_selection(Candidate selection, GameDetails readback) {
         target = std::move(selection);
         details = std::move(readback);
+        pending_controller.reset();
+        controller_id = details.controller.value_or("auto");
         path = utf8(target.game);
         openxr = details.openxr;
         account = details.accounts.size() == 1 ? 0 : -1;
@@ -274,6 +289,44 @@ void path_action(App& app, const fs::path& path) {
     }
 }
 
+void guide_link(App& app, const char* label, const char* file) {
+    if (ImGui::TextLink(label)) {
+        const auto url = std::string("https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/") + file;
+        try {
+            open_url(url.c_str());
+        } catch (const std::exception& error) {
+            app.warning = true;
+            app.status_line = error.what();
+        }
+    }
+}
+
+#ifndef _WIN32
+void controller_guide_link(App& app) {
+    if (ImGui::TextLink("Xbox Elite Series 2 and Steam Input")) {
+        app.show_controller_guide = true;
+    }
+}
+#endif
+
+void guides_section(App& app) {
+#ifndef _WIN32
+    heading("Linux controller setup");
+    controller_guide_link(app);
+    wrapped("Set up Bluetooth HID access and map the four rear paddles in Steam.");
+    ImGui::Spacing();
+#endif
+    heading("Installation guides");
+    guide_link(app, "Linux and Proton", "INSTALL-LINUX.txt");
+    guide_link(app, "Windows", "INSTALL-WINDOWS.txt");
+    guide_link(app, "macOS and CrossOver", "INSTALL-MAC.txt");
+    ImGui::Spacing();
+    heading("Setup and troubleshooting");
+    guide_link(app, "OpenXR registration", "OPENXR.txt");
+    guide_link(app, "Testing and diagnostics", "TESTING.md");
+    guide_link(app, "Four-motor controller support", "FOUR-MOTOR-RESTORATION.md");
+}
+
 void game_section(App& app) {
     heading("Game installation");
     auto label = app.target.game.empty() ? "Choose a detected installation" : app.target.source;
@@ -400,12 +453,101 @@ void package_section(App& app) {
     }
 }
 
+void controller_section(App& app) {
+    heading("Controller output");
+    auto refresh = [&] {
+        app.controllers_scanned = true;
+        app.run("Detecting connected game controllers…", [file = app.package, hash = app.package_hash]() -> Finish {
+            auto found = controllers(file, hash);
+            return [found = std::move(found)](App& a) mutable {
+                a.controllers = std::move(found);
+                a.status_line = a.controllers.empty() ? "No selectable vibration controllers found." :
+                    "Select your controller and test its vibration.";
+            };
+        });
+    };
+    if (!app.job.valid() && !app.controllers_scanned) refresh();
+
+    const auto label = [](const edtrace::ControllerChoice& choice) {
+        if (!choice.motors) return choice.name;
+        unsigned count = 0;
+        for (unsigned motor : {1u, 2u, 4u, 8u}) count += (choice.motors & motor) != 0;
+        return choice.name + " (" + std::to_string(count) + " motors)";
+    };
+    const auto find_choice = [&] {
+        return std::find_if(app.controllers.begin(), app.controllers.end(), [&](const auto& choice) {
+            return choice.id == app.controller_id;
+        });
+    };
+    const auto selected = find_choice();
+    constexpr char automatic[] = "Automatic (primary gamepad)";
+    const auto current = app.controller_id == "auto" ? automatic :
+        (selected != app.controllers.end() ? label(*selected) : "Saved controller (unavailable)");
+
+    ImGui::BeginDisabled(app.job.valid());
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##controller", current.c_str())) {
+        if (ImGui::Selectable(automatic, app.controller_id == "auto")) app.controller_id = "auto";
+        for (const auto& choice : app.controllers) {
+            ImGui::PushID(choice.id.c_str());
+            if (ImGui::Selectable(label(choice).c_str(), app.controller_id == choice.id)) app.controller_id = choice.id;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    const bool available = find_choice() != app.controllers.end();
+    if (ImGui::Button("Refresh")) refresh();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!available);
+    if (ImGui::Button("Test vibration")) {
+        app.run("Sending a short vibration pulse…",
+                [file = app.package, hash = app.package_hash, id = app.controller_id]() -> Finish {
+            const auto motors = test_controller(file, hash, id);
+            return [id, motors](App& a) {
+                for (auto& choice : a.controllers) if (choice.id == id) choice.motors = motors;
+                a.status_line = "Test pulse sent. Check which controller vibrated.";
+            };
+        });
+    }
+    ImGui::EndDisabled();
+    const bool fits = ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("Refresh  Test vibration  Save selection").x +
+                      6 * ImGui::GetStyle().FramePadding.x + 2 * ImGui::GetStyle().ItemSpacing.x;
+    if (fits) ImGui::SameLine();
+    ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
+                         (app.controller_id != "auto" && !available));
+    if (primary("Save selection")) {
+        if (!app.details.controller) {
+            app.pending_controller = app.controller_id;
+            app.status_line = "Selection will be written to nhoe.ini when you install.";
+        } else {
+            app.run("Saving controller selection…", [target = app.target, id = app.controller_id]() -> Finish {
+                save_controller(target.game, id);
+                return [id](App& a) {
+                    a.details.controller = id;
+                    a.pending_controller.reset();
+                    a.status_line = "Selection saved to nhoe.ini. It takes effect the next time you launch Elite.";
+                };
+            });
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    if (!app.details.live) wrapped("Select your game folder in Installation to save a controller.");
+    else if (!app.details.controller) wrapped("Save your selection here, then install from the Installation tab.");
+    else wrapped("Save updates nhoe.ini for the selected game folder.");
+#ifndef _WIN32
+    ImGui::Spacing();
+    controller_guide_link(app);
+#endif
+}
+
 void run_install(App& app, bool repair) {
     app.run(repair ? "Repairing files from the verified package…" : "Verifying and installing the package…",
             [target = app.target, file = app.package, hash = app.package_hash, repair, replace = app.replace, reset = app.reset,
-             openxr = app.openxr]() -> Finish {
+             openxr = app.openxr, choice = app.pending_controller]() -> Finish {
         const auto package = load_payload(file, hash);
-        install(target.game, package, {replace, reset, repair});
+        install(target.game, package, {replace, reset, repair, choice});
         std::string message = "Version " + package.version + (repair ? " repaired." : " installed.");
         bool integration_warning = false;
         if (openxr) {
@@ -426,8 +568,8 @@ void run_install(App& app, bool repair) {
 }
 
 void launch_section(App& app) {
-    heading("Launch setup");
 #ifndef _WIN32
+    heading("Steam launch options");
     ImGui::Checkbox("SteamVR companion", &app.vr);
     if (app.target.game.empty()) {
         ImGui::TextDisabled("Select a game folder to see launch options.");
@@ -472,13 +614,13 @@ void launch_section(App& app) {
         }
         ImGui::EndDisabled();
         wrapped("Exit Steam before applying changes. If you copy instead, keep your existing launcher options.");
-        if (app.hid) {
-            wrapped(*app.hid);
-        }
     }
 #else
+    heading("SteamVR");
     wrapped("SteamVR starts its companion when you launch Elite with a headset.");
 #endif
+    ImGui::Spacing();
+    heading("OpenXR");
     const auto registered = app.details.openxr;
     ImGui::Checkbox("Register OpenXR haptics", &app.openxr);
     if (app.details.status.receipt && app.details.live && app.openxr != registered &&
@@ -539,7 +681,7 @@ void actions(App& app) {
         if (ImGui::Button("Uninstall…")) {
             app.remove_config = false;
             app.remove_vr_wrapper = false;
-            ImGui::OpenPopup("Uninstall EDUP-NHOE");
+            app.show_uninstall = true;
         }
     }
     if (status.recovery_pending) {
@@ -593,12 +735,121 @@ void actions(App& app) {
     }
 }
 
+void installation_section(App& app) {
+    const bool columns = ImGui::GetContentRegionAvail().x >= 800 * app.scale &&
+        ImGui::BeginTable("Installation layout", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV);
+    if (columns) {
+        ImGui::TableSetupColumn("Game and package", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("Mod actions", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextColumn();
+    }
+    ImGui::BeginDisabled(app.job.valid());
+    game_section(app);
+    ImGui::Spacing();
+    ImGui::Separator();
+    package_section(app);
+    ImGui::EndDisabled();
+    if (columns) {
+        ImGui::TableNextColumn();
+    } else {
+        ImGui::Spacing();
+        ImGui::Separator();
+    }
+    heading("Mod actions");
+    ImGui::BeginDisabled(app.job.valid() || (!app.target.game.empty() && app.path != utf8(app.target.game)));
+    actions(app);
+    ImGui::EndDisabled();
+#ifndef _WIN32
+    ImGui::Spacing();
+    ImGui::Separator();
+    heading("Controller help");
+    controller_guide_link(app);
+    if (app.hid) {
+        ImGui::PushStyleColor(ImGuiCol_Text, amber);
+        wrapped(*app.hid);
+        ImGui::PopStyleColor();
+    }
+#endif
+    if (columns) {
+        ImGui::EndTable();
+    }
+}
+
+#ifndef _WIN32
+std::string reflow_guide_prose(std::string_view instructions) {
+    std::string display;
+    bool previous_prose = false;
+    while (!instructions.empty()) {
+        const auto newline = instructions.find('\n');
+        auto line = instructions.substr(0, newline);
+        const auto first = line.find_first_not_of(' ');
+        const auto content = first == line.npos ? std::string_view{} : line.substr(first);
+        const bool list_item = content.size() > 2 && content.substr(1, 2) == ". ";
+        const bool url = content.substr(0, 8) == "https://";
+        const bool continuation = previous_prose && !content.empty() && !list_item && !url;
+        if (continuation) {
+            display.back() = ' ';
+            line = content;
+        }
+        display.append(line);
+        display += '\n';
+        // The plain-text guide starts command blocks after a blank line and indents them.
+        previous_prose = !url && (continuation || first < 5);
+        instructions.remove_prefix(newline == instructions.npos ? instructions.size() : newline + 1);
+    }
+    return display;
+}
+
+void controller_guide_tab(const char* label, std::string_view instructions, ImGuiTabItemFlags flags = 0) {
+    if (ImGui::BeginTabItem(label, nullptr, flags)) {
+        if (ImGui::BeginChild(label, ImVec2(0, -ImGui::GetFrameHeightWithSpacing()))) {
+            wrapped(instructions);
+        }
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+}
+#endif
+
 void dialogs(App& app) {
+    const auto* screen = ImGui::GetMainViewport();
+#ifndef _WIN32
+    const bool open_controller_guide = app.show_controller_guide;
+    if (open_controller_guide) {
+        app.show_controller_guide = false;
+        ImGui::OpenPopup("Xbox Elite Series 2 setup");
+    }
+    ImGui::SetNextWindowSize(ImVec2(std::min(770 * app.scale, screen->WorkSize.x - 24),
+                                    std::min(640 * app.scale, screen->WorkSize.y - 24)));
+    ImGui::SetNextWindowPos(screen->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Xbox Elite Series 2 setup", nullptr, ImGuiWindowFlags_NoResize)) {
+        constexpr std::string_view guide(elite_controller_guide);
+        constexpr auto introduction = guide.find('\n') + 1;
+        constexpr auto steam_part = guide.find("\nPart 2. ");
+        static_assert(steam_part != std::string_view::npos);
+        static const auto hid_instructions = reflow_guide_prose(guide.substr(introduction, steam_part - introduction));
+        static const auto steam_instructions = reflow_guide_prose(guide.substr(steam_part + 1));
+        if (ImGui::BeginTabBar("Elite Series 2 guide sections", ImGuiTabBarFlags_DrawSelectedOverline)) {
+            controller_guide_tab("Linux HID access", hid_instructions);
+            controller_guide_tab("Steam Input paddles", steam_instructions,
+                                 open_controller_guide ? ImGuiTabItemFlags_SetSelected : 0);
+            ImGui::EndTabBar();
+        }
+        if (ImGui::Button("Copy instructions")) {
+            ImGui::SetClipboardText(elite_controller_guide);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+#endif
     if (app.show_preview) {
         app.show_preview = false;
         ImGui::OpenPopup("Review Steam changes");
     }
-    ImGui::SetNextWindowSize(ImVec2(650 * app.scale, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(std::min(650 * app.scale, screen->WorkSize.x - 24), 0));
     if (ImGui::BeginPopupModal("Review Steam changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         heading("Before");
         ImGui::InputTextMultiline("##before", &app.preview.before, ImVec2(-1, 74 * app.scale), ImGuiInputTextFlags_ReadOnly);
@@ -619,11 +870,17 @@ void dialogs(App& app) {
         }
         ImGui::EndPopup();
     }
+    if (app.show_uninstall) {
+        app.show_uninstall = false;
+        ImGui::OpenPopup("Uninstall EDUP-NHOE");
+    }
+    ImGui::SetNextWindowSize(ImVec2(std::min(540 * app.scale, screen->WorkSize.x - 24), 0));
     if (ImGui::BeginPopupModal("Uninstall EDUP-NHOE", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Remove the mod and reverse its launcher and OpenXR setup.");
-        ImGui::Checkbox("Remove unmodified installer-created nhoe.ini", &app.remove_config);
+        wrapped("Remove the mod and reverse its launcher and OpenXR setup.");
+        ImGui::Checkbox("Remove installer-created nhoe.ini if unchanged", &app.remove_config);
 #ifndef _WIN32
-        ImGui::Checkbox("Remove the SteamVR script after clearing manual launch options", &app.remove_vr_wrapper);
+        ImGui::Checkbox("Remove the SteamVR launch script", &app.remove_vr_wrapper);
+        wrapped("Clear any manual launch options before removing the script.");
 #endif
         if (primary("Uninstall mod")) {
             app.run("Removing installer-managed files…", [target = app.target, remove = app.remove_config,
@@ -665,11 +922,12 @@ void configure_ui(float scale) {
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     app.body = installer_font(17 * scale, font_data::regular, sizeof(font_data::regular));
-    app.title = installer_font(36 * scale, font_data::bold, sizeof(font_data::bold));
+    app.title = installer_font(32 * scale, font_data::bold, sizeof(font_data::bold));
     auto& style = ImGui::GetStyle();
-    style.WindowPadding = ImVec2(23, 21);
-    style.FramePadding = ImVec2(11, 7);
-    style.ItemSpacing = ImVec2(8, 9);
+    style.WindowPadding = ImVec2(20, 16);
+    style.FramePadding = ImVec2(10, 6);
+    style.ItemSpacing = ImVec2(8, 8);
+    style.CellPadding = ImVec2(12, 6);
     style.WindowRounding = 0;
     style.ChildRounding = 5;
     style.FrameRounding = 4;
@@ -692,6 +950,14 @@ void configure_ui(float scale) {
     style.Colors[ImGuiCol_HeaderHovered] = line;
     style.Colors[ImGuiCol_HeaderActive] = line;
     style.Colors[ImGuiCol_CheckMark] = blue;
+    style.Colors[ImGuiCol_TextLink] = blue;
+    style.Colors[ImGuiCol_Tab] = background;
+    style.Colors[ImGuiCol_TabHovered] = line;
+    style.Colors[ImGuiCol_TabSelected] = surface;
+    style.Colors[ImGuiCol_TabSelectedOverline] = blue;
+    style.Colors[ImGuiCol_TabDimmed] = background;
+    style.Colors[ImGuiCol_TabDimmedSelected] = surface;
+    style.Colors[ImGuiCol_TabDimmedSelectedOverline] = blue;
     style.Colors[ImGuiCol_NavCursor] = amber;
     style.ScaleAllSizes(scale);
 }
@@ -707,44 +973,57 @@ void render_ui() {
     ImGui::SetNextWindowPos(screen->WorkPos);
     ImGui::SetNextWindowSize(screen->WorkSize);
     ImGui::Begin("EDUP-NHOE", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
     ImGui::PushFont(app.title);
     ImGui::TextUnformatted("EDUP-NHOE");
     ImGui::PopFont();
     ImGui::TextUnformatted("Haptics installer for Elite Dangerous");
-    ImGui::Separator();
     ImGui::PushFont(app.body);
-    ImGui::BeginDisabled(app.job.valid());
-    const bool columns = ImGui::GetContentRegionAvail().x >= 780 * app.scale;
-    if (columns) {
-        ImGui::BeginChild("Game and package", ImVec2(-sidebar_width * app.scale, 0),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    }
-    game_section(app);
     ImGui::Spacing();
-    ImGui::Separator();
-    package_section(app);
-    if (columns) {
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("Launch and actions", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    } else {
-        ImGui::Separator();
+    const auto line_height = ImGui::GetTextLineHeight();
+    const auto status_height = std::clamp(ImGui::CalcTextSize(app.status_line.c_str(), nullptr, false,
+        ImGui::GetContentRegionAvail().x).y, line_height, 3 * line_height);
+    const ImVec2 tab_body(0, -status_height - 2 * ImGui::GetStyle().ItemSpacing.y - 2);
+    if (ImGui::BeginTabBar("Installer sections", ImGuiTabBarFlags_DrawSelectedOverline)) {
+        if (ImGui::BeginTabItem("Installation")) {
+            if (ImGui::BeginChild("Installation controls", tab_body)) {
+                installation_section(app);
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Controller")) {
+            if (ImGui::BeginChild("Controller controls", tab_body)) {
+                controller_section(app);
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Launch setup")) {
+            if (ImGui::BeginChild("Launch controls", tab_body)) {
+                ImGui::BeginDisabled(app.job.valid() || (!app.target.game.empty() && app.path != utf8(app.target.game)));
+                launch_section(app);
+                ImGui::EndDisabled();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Guides")) {
+            if (ImGui::BeginChild("Guide links", tab_body)) {
+                guides_section(app);
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
-    ImGui::BeginDisabled(!app.target.game.empty() && app.path != utf8(app.target.game));
-    launch_section(app);
-    ImGui::Spacing();
     ImGui::Separator();
-    actions(app);
-    ImGui::EndDisabled();
-    if (columns) {
-        ImGui::EndChild();
+    if (ImGui::BeginChild("Installer status", ImVec2(0, 0))) {
+        ImGui::PushStyleColor(ImGuiCol_Text, app.warning ? amber : blue);
+        wrapped(app.status_line);
+        ImGui::PopStyleColor();
     }
-    ImGui::EndDisabled();
-    ImGui::Separator();
-    ImGui::PushStyleColor(ImGuiCol_Text, app.warning ? amber : blue);
-    wrapped(app.status_line);
-    ImGui::PopStyleColor();
+    ImGui::EndChild();
     dialogs(app);
     ImGui::PopFont();
     ImGui::End();

@@ -38,6 +38,10 @@ RECOMMENDED CONFIGURATION
 Edit the existing [Controller] section. Add it if missing. Set one Output value
 and fully restart Elite after each change.
 
+Use DeviceId=auto for the native macOS companion. A saved win: ID identifies a
+GameInput device inside the bottle and selects its output directly. A Linux
+device ID has no matching endpoint in CrossOver.
+
   Intel/Rosetta bottle, or a setup that already works with auto
     Output=auto
     Start here for native four-motor output with GameInput and XInput available
