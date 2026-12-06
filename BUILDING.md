@@ -121,10 +121,20 @@ python3 tools/package_installer.py --directory dist
 python3 tools/verify_release.py --directory dist --with-installers
 ```
 
-The `release-packages` CI job tests the bundled installers and uploads `release-assets`. Publish from the artifact produced by the passing `main` run for the release commit: push the lightweight version tag, then run:
+The `release-packages` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) tests the bundled installers, signs SLSA build-provenance attestations on `main`, and uploads `release-assets`.
+
+To publish a release from `main`:
+
+1. Update `VERSION` in `tools/package_preview.py`, `CHANGELOG.md`, and the release notes in [`RELEASE.md`](RELEASE.md), then merge to `main`.
+2. Wait for **Build and synthetic checks** on `main` to pass (or trigger **Release** immediately—it waits for the matching `main` run automatically).
+3. Publish through GitHub Actions in either of two ways:
+   - Open **Actions → Release → Run workflow** on `main` (use `dry_run: true` to check attestations and `RELEASE.md` without tagging or publishing).
+   - Push the lightweight version tag `v<VERSION>` pointing to `origin/main`.
+
+The **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) downloads `release-assets` from the passing `main` CI run, creates the lightweight tag if needed, verifies commit alignment, CI checks, checksums, and SLSA attestations, and creates the GitHub Release using [`RELEASE.md`](RELEASE.md).
+
+You can also run the same publisher locally against a downloaded `release-assets` folder (defaults to `RELEASE.md`):
 
 ```sh
-python3 tools/verify_release.py --directory dist --publish --notes-file RELEASE-NOTES.txt
+python3 tools/verify_release.py --directory dist --publish
 ```
-
-The publisher verifies the commit and tag on public `main`, build provenance, CI status, and asset checksums before uploading.

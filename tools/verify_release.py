@@ -123,19 +123,45 @@ def command(*arguments):
     return subprocess.check_output(arguments, cwd=ROOT, text=True).strip()
 
 
-def publish(directory, notes):
+def resolve_notes(notes_file=None, root=ROOT):
+    if notes_file is not None:
+        return Path(notes_file)
+    for name in ("RELEASE.md", "release.md"):
+        candidate = Path(root) / name
+        if candidate.is_file():
+            return candidate
+    return Path(root) / "RELEASE.md"
+
+
+def validate_notes(notes_path, version=VERSION):
+    notes_path = Path(notes_path)
+    if not notes_path.is_file():
+        raise ValueError(f"Release notes file not found: {notes_path}")
+    text = notes_path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise ValueError(f"Release notes file is empty: {notes_path}")
+    if version not in text:
+        raise ValueError(f"Release notes file {notes_path.name} does not mention version {version}")
+    return notes_path
+
+
+def publish(directory, notes, dry_run=False):
+    notes = validate_notes(notes, VERSION)
     if command("git", "status", "--porcelain"):
         raise ValueError("Commit the reviewed source before publishing")
     commit = command("git", "rev-parse", "HEAD")
     assets = verify(directory, expected_commit=commit, require_clean_source=True)
     assets += verify_installers(directory)
     tag = "v" + VERSION
-    if command("git", "rev-parse", tag + "^{commit}") != commit:
-        raise ValueError("Release tag must identify the reviewed source commit")
     remote = command("gh", "api", f"repos/{REPOSITORY}/git/ref/heads/main", "--jq", ".object.sha")
-    remote_tag = command("gh", "api", f"repos/{REPOSITORY}/git/ref/tags/{tag}", "--jq", ".object.sha")
-    if remote != commit or remote_tag != commit:
-        raise ValueError("Push the reviewed commit to public main and its lightweight release tag first")
+    if remote != commit:
+        raise ValueError("Push the reviewed commit to public main first")
+    if not dry_run:
+        if command("git", "rev-parse", tag + "^{commit}") != commit:
+            raise ValueError("Release tag must identify the reviewed source commit")
+        remote_tag = command("gh", "api", f"repos/{REPOSITORY}/git/ref/tags/{tag}", "--jq", ".object.sha")
+        if remote_tag != commit:
+            raise ValueError("Push the reviewed commit to public main and its lightweight release tag first")
     pages = json.loads(command("gh", "api", f"repos/{REPOSITORY}/commits/{commit}/check-runs", "--paginate", "--slurp"))
     checks = [check for page in pages for check in page["check_runs"]]
     for name in ("native", "windows", "macos", "installer-linux", "release-packages"):
@@ -147,6 +173,9 @@ def publish(directory, notes):
                         "--source-ref", "refs/heads/main", "--source-digest", commit,
                         "--signer-workflow", f"{REPOSITORY}/.github/workflows/ci.yml"],
                        cwd=ROOT, check=True)
+    if dry_run:
+        print(f"PASS dry-run checks, CI status, attestations and notes ({notes.name})", flush=True)
+        return
     release_args = ["gh", "release", "create", tag, *map(str, assets), "--repo", REPOSITORY,
                     "--verify-tag", "--title", f"EDUP - NHOE {VERSION}",
                     "--notes-file", str(notes)]
@@ -160,17 +189,25 @@ def main():
     parser.add_argument("--directory", type=Path, default=ROOT / "dist")
     parser.add_argument("--with-installers", action="store_true")
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--notes-file", type=Path)
     args = parser.parse_args()
-    if args.publish and (not args.notes_file or not args.notes_file.is_file()):
-        parser.error("--publish requires an existing --notes-file")
+    if args.publish and args.dry_run:
+        parser.error("Use either --publish or --dry-run, not both")
+    notes_path = None
+    if args.publish or args.dry_run:
+        notes_path = resolve_notes(args.notes_file).resolve()
+        try:
+            validate_notes(notes_path, VERSION)
+        except ValueError as error:
+            parser.error(str(error))
     verify(args.directory.resolve())
     print("PASS all three packages, member hashes and six release assets", flush=True)
-    if args.with_installers or args.publish:
+    if args.with_installers or args.publish or args.dry_run:
         verify_installers(args.directory.resolve())
         print("PASS Windows installer, AppImage, Debian package and AUR release assets", flush=True)
-    if args.publish:
-        publish(args.directory.resolve(), args.notes_file.resolve())
+    if args.publish or args.dry_run:
+        publish(args.directory.resolve(), notes_path, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

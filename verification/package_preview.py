@@ -19,7 +19,7 @@ package = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = package
 spec.loader.exec_module(package)
 from package_installer import asset_names  # noqa: E402
-from verify_release import verify  # noqa: E402
+from verify_release import resolve_notes, validate_notes, verify  # noqa: E402
 
 
 class InstallerAssetContract(unittest.TestCase):
@@ -27,6 +27,26 @@ class InstallerAssetContract(unittest.TestCase):
         for name in asset_names():
             with self.subTest(name=name):
                 self.assertRegex(name, r"\A[A-Za-z0-9._-]+\Z")
+
+    def test_release_notes_resolution_and_validation(self):
+        repo_notes = resolve_notes(None)
+        self.assertEqual(repo_notes.name, "RELEASE.md")
+        validate_notes(repo_notes, package.VERSION)
+        with tempfile.TemporaryDirectory(prefix="nhoe-notes-check-") as temp:
+            root = Path(temp)
+            self.assertEqual(resolve_notes(None, root=root), root / "RELEASE.md")
+            with self.assertRaisesRegex(ValueError, "not found"):
+                validate_notes(root / "RELEASE.md", package.VERSION)
+            lower = root / "release.md"
+            lower.write_text("   \n", encoding="utf-8")
+            self.assertEqual(resolve_notes(None, root=root), lower)
+            with self.assertRaisesRegex(ValueError, "empty"):
+                validate_notes(lower, package.VERSION)
+            lower.write_text("## EDUP-NHOE 0.0.0\n\nStale notes.\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not mention version"):
+                validate_notes(lower, package.VERSION)
+            lower.write_text(f"## EDUP-NHOE {package.VERSION}\n\nReady.\n", encoding="utf-8")
+            self.assertEqual(validate_notes(lower, package.VERSION), lower)
 
 
 class PackageContract(unittest.TestCase):
