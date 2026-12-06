@@ -1,58 +1,75 @@
-# EDUP-NHOE installer
+# EDUP - NHOE desktop installer
 
-EDUP-NHOE uses the same Windows and Linux/Proton ZIPs for manual copying, offline installation and updates. The Windows EXE embeds its ZIP. The Linux packages ship their ZIP beside the app under share/edup-nhoe. Mac/CrossOver uses the manual ZIP.
+The desktop installer deploys the same Windows and Linux/Proton archives provided for manual copying. The Windows EXE embeds its archive; Linux packages store theirs under `share/edup-nhoe`. Mac/CrossOver uses the manual ZIP.
 
-## Find the game
+## Game detection
 
-The installer looks for Live Elite Dangerous, including Odyssey and Live Horizons. Select a detected installation or open the game folder manually. The picker accepts the directory containing EliteDangerous64.exe, a Products parent, or the game launcher folder. Multiple Live products require a selection. The installer identifies the reference executable by SHA-256 and reports when a different Live build will need the mod’s runtime compatibility check. Legacy 3.8 is unsupported.
+The installer searches for Live Elite Dangerous (Odyssey and Live Horizons); Legacy 3.8 is unsupported. Pick a detected install or click **Browse** to select the folder holding `EliteDangerous64.exe`, a `Products` parent folder, or the launcher folder. If multiple Live products exist, choose one explicitly. The installer hashes `EliteDangerous64.exe` against the reference SHA-256 and notes when another Live build will rely on the runtime's dynamic compatibility check.
 
-| Platform | Launcher metadata |
+| Platform | Detected launcher metadata |
 | --- | --- |
-| Windows | Steam registry and library manifests, Epic launcher manifests, Frontier install locations and uninstall entries |
-| Linux | Native, Flatpak and Snap Steam roots and library manifests, Heroic metadata, Lutris database and game files, Bottles Wine prefixes |
+| Windows | Steam registry and library manifests, Epic launcher manifests, Frontier install paths, and uninstall entries |
+| Linux | Native, Flatpak, and Snap Steam roots and library manifests; Heroic metadata; Lutris database and game files; Bottles Wine prefixes |
 
-Steam library manifests cover games on other disks and Steam Deck SD cards. Detection also keeps the Steam root and Proton prefix when available. The game folder picker remains available when launcher metadata is missing or stale.
+Steam library manifests cover secondary drives and Steam Deck SD cards and retain the Steam root and Proton prefix when available. The manual folder picker remains usable even when launcher metadata is stale or missing.
 
-## Install and update
+## Controller selection
 
-The installer opens the bundled package without a network request. **Check GitHub for updates** looks up compatible packages newer than the selected, installed or bundled version. Preview releases are included by default. Downloads use HTTPS, check the release ZIP against its companion SHA-256, then check every member against the manifest. A verified download is cached for reuse. **Select ZIP** opens an explicit local release package and checks its contents before deployment.
+Open the **Controller** tab to pick a specific gamepad for haptics:
 
-Every write checks that Elite and its launcher are closed. The installer stages verified files beside the game, journals the deployment and records the files it owns. **Recover interrupted install** can roll back a partial deployment. **Verify files** reports missing or changed installed files. **Repair** uses the package for the installed revision.
+- **Windows:** Lists vibration devices exposed by Microsoft GameInput.
+- **Linux:** Lists gamepads via SDL2 and detects Xbox Bluetooth controllers with verified xpadneo descriptors and writable HID nodes.
 
-Existing nhoe.ini and ed-vr-haptics.ini are preserved unless you choose to reset the main configuration. A reset keeps a backup. If the old settings file is present and nhoe.ini is absent, the installer copies the old settings into nhoe.ini. A DirectInput chain upgrade preserves its two bootstrap DLLs. A manual installation with changed support files requires moving those files aside before upgrading. A foreign dinput8.dll requires the explicit backup-and-replace option. The installer runs as the current user. Protected Windows game folders need write access before deployment.
+Click **Test vibration** to confirm physical output on the selected pad, then **Save selection** to write `[Controller] DeviceId` into `nhoe.ini` (or queue it for first install). `DeviceId=auto` follows XInput slot 0; a saved device stays quiet when unavailable.
+
+On Linux, the installer also flags when a connected Xbox Elite Series 2 lacks raw HID access and provides an in-app setup guide covering both udev HID permissions and Steam Input paddle bindings. System udev rules remain outside the installer.
+
+## Install, update, and repair
+
+The installer opens its bundled archive offline. Click **Check GitHub for updates** to look for newer compatible releases (including previews by default). Downloads run over HTTPS, verify the archive against its companion SHA-256, check every file against `manifest.json`, and cache verified archives locally. Click **Select ZIP** to verify and deploy a local archive instead.
+
+Every write requires Elite Dangerous and the Frontier launcher to be closed:
+
+- Files stage beside the game, journal the transaction, and record owned paths.
+- **Recover interrupted install** rolls back a partial deployment.
+- **Verify files** detects missing or altered mod files, and **Repair** restores them from the matching revision.
+- Existing `nhoe.ini` and `ed-vr-haptics.ini` stay intact unless you explicitly reset configuration (which saves a backup first). If a legacy settings file exists without `nhoe.ini`, the installer migrates it automatically.
+- DirectInput chain upgrades preserve both bootstrap DLLs. Upgrading over modified manual support files requires moving them aside first, and replacing an unrelated `dinput8.dll` requires opting into backup-and-replace.
+- The installer runs without elevation; protected Windows game folders must be writable by your user account.
 
 ## Linux launch setup
 
-Proton needs the native dinput8 override. Enable the SteamVR companion when using native Linux SteamVR. The installer can copy an options line for manual setup, or edit a Steam account with a before-and-after preview. Heroic, Lutris and Bottles users can set WINEDLLOVERRIDES=dinput8=n,b in the launcher environment and keep their other DLL overrides.
+Proton requires the native `dinput8` override (`WINEDLLOVERRIDES="dinput8=n,b"`), and native Linux SteamVR also uses the VR companion launcher script. You can copy the generated options line manually, or preview and apply a Steam account edit directly. Heroic, Lutris, and Bottles users should add `WINEDLLOVERRIDES=dinput8=n,b` in launcher environment settings while keeping other overrides.
 
-The Steam editor locates the exact LaunchOptions value under app ID 359320. It preserves every byte outside that value or inserts a single line when the existing Elite entry lacks one. Other games, Steam Input settings and account data keep their original bytes.
+The Steam editor updates only the `LaunchOptions` value for app ID `359320` (or inserts one line if absent), leaving every other byte in `localconfig.vdf` untouched:
 
-- Exit Steam before previewing or applying. Multi-account systems require selection of a specific account. One game folder manages Elite Launch Options per Steam account.
-- Supported options retain existing arguments, command wrappers and other DLL overrides.
-- If a different dinput8 override, duplicate keys or a shell expression make the edit ambiguous, use the launcher’s manual setup.
-- A successful write keeps a sibling recovery copy. Uninstall edits the current file to remove the approved additions. It preserves edits added elsewhere after installation.
-- Linux uninstall keeps a small launch script that starts Elite directly when a manually configured SteamVR command still references it. Clear any manual launch options before choosing to remove the script.
+- Close Steam before previewing or applying. Select the target account on multi-account systems.
+- Existing arguments, wrappers, and other DLL overrides stay intact.
+- Ambiguous overrides, duplicate keys, or complex shell expressions fall back to manual copy-and-paste.
+- Each write saves a sibling recovery backup. Uninstall removes only the installer's approved additions while keeping later manual edits.
+- If a manual SteamVR launch line still points to the wrapper script, uninstall replaces it with a minimal pass-through launcher until you clear the manual option.
 
-On Linux the installer can report whether a detected Xbox Elite Series 2 needs HID access for optional four-motor output. System device permissions are managed outside the installer.
+## OpenXR registration
 
-## OpenXR setup
+- **Windows:** Registers the per-user implicit layer in `HKCU`.
+- **Linux:** Writes the native per-user manifest under XDG data (`openxr/1/api_layers/implicit.d/`).
 
-On Windows, register the Windows implicit layer in the current user’s registry. On Linux, use the native implicit layer in the user’s XDG data directory. Existing registrations for other game folders are protected. The installer tracks its own registration and restores a replaced value when the installed value still matches. For Windows-loader OpenXR under Proton, follow the manual layer instructions. [OpenXR instructions](OPENXR.txt)
+Registrations pointing to other game folders stay protected. The installer tracks its own entry and restores any prior value on uninstall when its own value still matches. For the Windows OpenXR loader inside Proton, follow [docs/OPENXR.txt](OPENXR.txt).
 
 ## Release formats
 
-| Format | Distribution |
+| Format | Contents |
 | --- | --- |
-| Windows EXE | Standalone x64 download with the Windows ZIP embedded |
-| AppImage | Portable x86-64 installer with the Linux/Proton ZIP and runtime libraries |
-| Debian package | Installer, desktop entry and ZIP under /usr. Deployment to the game runs from the app |
-| AUR recipe | edup-nhoe-bin PKGBUILD and .SRCINFO pin the release’s Linux binary tarball |
-| Manual ZIP | Windows, Linux/Proton and Mac/CrossOver |
+| Windows EXE | Portable x64 installer with embedded Windows ZIP |
+| AppImage | Portable x86-64 installer with Linux/Proton ZIP and runtime libraries (Ubuntu 22.04 baseline) |
+| Debian package | Installer binary, desktop entry, and payload ZIP under `/usr` (deploys to the game from the app) |
+| AUR recipe | `edup-nhoe-bin` `PKGBUILD` and `.SRCINFO` pinned to the release Linux binary tarball |
+| Manual ZIP | Standalone drag-and-drop archives for Windows, Linux/Proton, and Mac/CrossOver |
 
-The AppImage uses an Ubuntu 22.04 build baseline. A Flatpak build is deferred because portal-granted paths and process isolation complicate Steam and OpenXR setup.
+Flatpak packaging remains deferred because portal sandboxing and process isolation complicate Steam config and OpenXR setup.
 
-## Source and verification
+## Architecture and verification
 
-The C++17 desktop app uses Dear ImGui with DirectX 11 on Windows and SDL2 on Linux. The CLI shares the detection, deployment, ZIP verification, update and integration code. Windows uses WinHTTP and BCrypt. Linux uses libcurl, OpenSSL and SQLite. The Linux picker uses the desktop portal or a native chooser helper, with an editable game path available on every build.
+The C++17 app uses Dear ImGui with DirectX 11 on Windows and SDL2 on Linux, sharing its detection, deployment, ZIP verification, update, and Steam/OpenXR core with the CLI. Windows uses WinHTTP and BCrypt; Linux uses libcurl, OpenSSL, and SQLite. Linux folder picking uses the XDG portal or a native chooser helper, with an editable path field always available.
 
-The CI fixture suite exercises standalone and chain installs, foreign proxy backup, update, verification, repair, uninstall and Steam edits against synthetic data. The packaging job checks asset checksums and tests the bundled payloads through the installer. [Build and release commands](../BUILDING.md)
+CI tests standalone and chain installs, foreign-proxy backup, updates, verification, repair, uninstall, and Steam VDF edits against synthetic fixtures, and validates packaged payloads end to end through the installer. See [BUILDING.md](../BUILDING.md).

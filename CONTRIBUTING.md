@@ -1,11 +1,26 @@
-# Contributing
+# Contributing to EDUP - NHOE
 
-EDUP - NHOE restores authored Motion and adds explicitly separate haptic patterns. Keep those origins clear in code, documentation and feedback.
+Thank you for helping improve EDUP - NHOE. Follow these guidelines when proposing changes or reporting test results.
 
-Preserve the haptic-only boundary: no button, axis, pose or trigger-pressure reads; no controller grabs, input focus requests, runtime switching or binding changes that alter the game's controls. Maintain per-hand fallback when an output endpoint is unavailable.
+## Keep provenance clear
 
-Keep version/signature guards, finite pulse bounds, focus/disconnect cancellation, authored stop ordering and safe queue handling. Disabling added effects must preserve valid authored output. Unknown devices, emitters and unsupported game builds must remain conservative.
+EDUP - NHOE restores Frontier's original Motion output and adds separate haptic patterns for Odyssey and post-Horizons cues. Keep those two origins distinct in code, documentation, and issue reports. Turning off added effects must preserve valid restored native output.
 
-Run the applicable builds and synthetic checks in [BUILDING.md](BUILDING.md). Tests should assert observable outputs with independent expected values and meaningful boundaries. Any new regression check should detect a deliberately broken copy of the behavior it protects.
+## Respect the haptic-only boundary
 
-Use issues for concise feedback or proposed changes, with platform/controller details and exact reproduction steps. Hardware testing should distinguish accepted API submissions from vibration that was physically felt.
+- Never read controller buttons, axes, poses, or trigger pressure.
+- Never grab controllers, request input focus, switch active VR runtimes, or alter the game's input bindings.
+- Preserve per-hand or idle-grip fallback whenever an individual trigger actuator is unavailable.
+
+## Preserve safety invariants
+
+- Keep executable signature guards, finite pulse bounds, focus-loss and disconnect cancellation, authored stop ordering, and bounded queue draining.
+- Fail closed on unsupported game builds and stay conservative on unknown devices or unverified emitters.
+
+## Build and test your changes
+
+Run the relevant builds and synthetic suites from [BUILDING.md](BUILDING.md). Write tests that assert observable outputs against independent expected values and boundary conditions. Each regression test should fail if the behavior it guards breaks.
+
+## Report feedback clearly
+
+Open an issue with concise reproduction steps, package version, OS/runtime version, controller model and connection, and Steam Input state. In hardware reports, distinguish accepted API submissions from vibration you physically felt.

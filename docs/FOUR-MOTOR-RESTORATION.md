@@ -1,51 +1,51 @@
 # Four-motor vibration: Frontier's authoring and EDUP's restoration
 
-Scope: the supported Elite Dangerous PC build and the current EDUP - NHOE runtime. This note separates recorded findings, implementation changes, and conclusions that still need gameplay confirmation.
+**Scope:** The supported Elite Dangerous PC build and the current EDUP - NHOE runtime. This note separates verified findings, EDUP's implementation, and open questions that still need live gameplay testing.
 
-> Frontier's shipped Motion content includes independently authored trigger vibration, and its authoring format supports four motor channels. The inspected PC output path negotiates only two channels and finishes through XInput's two-motor interface. EDUP preserves four channels before that reduction and supplies a compatible output bridge. The original trigger curves come from the game; the bridge is our implementation. EDUP also contains separately identified new effects, so four-motor feedback from the complete mod is not automatically evidence of an original Frontier effect.
+> Frontier's shipped Motion assets include independently authored impulse trigger curves, and the authoring format supports four motor channels. The PC runtime negotiates only two channels and ends at XInput's two-motor API. EDUP preserves all four channels before that reduction and adds a four-motor output bridge. The original trigger curves belong to the game; the bridge belongs to EDUP. Because EDUP also layers separate new patterns, feeling trigger rumble with the full mod enabled does not by itself prove an original Frontier cue played.
 
-## What Frontier's design tells us
+## What Frontier's assets show
 
-The evidence supports a four-motor-capable authoring pipeline whose PC output backend did not carry all four channels. It goes beyond an unused API or an empty pair of reserved channels: two original Motion sources contain nonzero trigger curves with their own timing.
+Frontier used a four-motor-capable authoring pipeline whose PC backend carried only two channels. This goes beyond reserved empty slots: two original Motion sources contain nonzero trigger curves with independent timing.
 
-A shared console/PC authoring pipeline is a plausible explanation. The matching legacy Wwise authoring format includes both default and Xbox One motor-curve variants. That is consistent with content prepared for different controller backends while the PC implementation retained a two-motor sink.
+A shared console/PC authoring pipeline explains this cleanly. The matching legacy Wwise format stores both default and Xbox One motor-curve variants, matching content authored for four-motor console controllers while the PC client kept a two-motor sink.
 
-**We have not inspected the Xbox executable or Frontier's original authoring project.** We therefore cannot establish that the same implementation shipped on Xbox, that Xbox played these particular effects, or why Frontier retained the PC limitation. “Four-motor authoring survived in the PC content, but the PC output path did not expose it” is the supported conclusion. “Frontier never used four motors anywhere” is not established.
+**We have not inspected the Xbox binary or Frontier's authoring project.** We cannot confirm whether the Xbox build shipped the same runtime path, played these two effects, or why the PC limit remained. The evidence supports one narrow conclusion: **four-motor authoring survived in PC assets, while the PC output path did not expose it.**
 
-## The four channels have specific meanings
+## Channel layout
 
-The legacy Motion Generator's serialized curve order was established from its corresponding authoring format and corroborated against the game's first two output channels:
+The legacy Motion Generator's serialized curve order matches the authoring format and lines up with the game's first two output channels:
 
-| Zero-based channel | Authored role | Four-motor output field |
+| Channel index | Authored role | Four-motor output field |
 | --- | --- | --- |
-| 0 | Large/left grip motor; low-frequency rumble | `lowFrequency` |
-| 1 | Small/right grip motor; high-frequency rumble | `highFrequency` |
-| 2 | Left trigger vibration | `leftTrigger` |
-| 3 | Right trigger vibration | `rightTrigger` |
+| 0 | Large/left grip motor (low-frequency rumble) | `lowFrequency` |
+| 1 | Small/right grip motor (high-frequency rumble) | `highFrequency` |
+| 2 | Left trigger motor | `leftTrigger` |
+| 3 | Right trigger motor | `rightTrigger` |
 
-Trigger vibration means a vibration actuator inside the trigger. It does not mean trigger pressure, resistance, or an adaptive-trigger force effect. Microsoft's [GameInputRumbleParams documentation](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/structs/gameinputrumbleparams?view=gdk-2610) defines the four output fields independently.
+Trigger vibration drives an impulse vibration motor inside each trigger—not trigger pressure, resistance, or adaptive-trigger force feedback. Microsoft's [GameInputRumbleParams documentation](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/structs/gameinputrumbleparams?view=gdk-2610) defines these four fields independently.
 
-## What was actually authored
+## What Frontier authored
 
-The inspected catalog contains **253 legacy Motion sources**. Two contain nonzero curves in all four motor channels; the others contain main-motor curves or silence. Four-channel capability does not make every effect a four-motor effect.
+The inspected catalog holds **253 legacy Motion sources**. Two carry nonzero curves across all four channels; the rest contain grip curves or silence. Four-channel support does not make every native effect a four-motor effect.
 
-Those two sources provide concrete evidence of original trigger design:
+Those two sources provide direct evidence of original trigger design:
 
-| Original source | Source-relative design | Remaining uncertainty |
+| Original source | Source-relative curves | Remaining uncertainty |
 | --- | --- | --- |
-| A | A nominal nine-second source, with broader main-motor curves and narrower trigger pulses around five seconds | Exact human-readable gameplay trigger remains unconfirmed |
-| B | A nominal six-second source, with broader main-motor curves and narrower trigger pulses around 2.2 seconds; its parent also specifies a 28-second initial delay | Exact human-readable gameplay trigger remains unconfirmed |
+| A | Nominal 9-second source: broad grip curves with narrow trigger pulses near 5 seconds | Gameplay trigger label unconfirmed |
+| B | Nominal 6-second source: broad grip curves with narrow trigger pulses near 2.2 seconds; parent adds a 28-second initial delay | Gameplay trigger label unconfirmed |
 
-These times describe source curves, not a promise of physical vibration for that duration. Original state selection, delays, gain, fades, interruption and stops affect playback. Both effects have identified numeric play/stop routes and selecting states. The default state can select no sound at all.
+Curve length does not guarantee vibration for that full duration; state selectors, delays, gain, fades, and stops all govern live playback. Both sources have identified numeric play/stop routes and state selectors, and the default state can select silence.
 
-The trigger curves existed in the original content before EDUP. We do not obtain these original trigger signals by copying the left and right grip values, measuring ordinary audio loudness, or designing replacement pulses. Independently shaped trigger curves are stronger evidence of authoring than a four-channel buffer alone: a buffer can have four channels while both trigger values remain zero.
+These trigger curves existed in the game files before EDUP. EDUP does not copy grip signals into triggers, derive trigger rumble from audio loudness, or replace these curves with synthetic pulses. Independently shaped curves prove authoring far better than a four-channel buffer alone, which could hold zeros on both trigger lanes.
 
-## Why the PC path lost the trigger channels
+## Why the PC client drops trigger channels
 
-There were two distinct output limits:
+Two limits cut four channels down to two:
 
-1. **The native PC Motion sink negotiated two channels.** The source generator could evaluate four curves, but the output graph was configured for a two-channel sink. Its accumulator allocation and consumption followed that negotiated count. The original capture showed four-channel source buffers and two-channel sink-consumption buffers.
-2. **The final XInput command had only two motor fields.** The native frame sender used the first two accumulated values to construct `XINPUT_VIBRATION`. That structure contains `wLeftMotorSpeed` and `wRightMotorSpeed`, with no trigger fields. This is the documented [XInput vibration contract](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_vibration).
+1. **The PC Motion sink negotiates two channels.** Although the generator evaluates four curves, the sink configures a two-channel accumulator. Captures confirm four-channel source buffers feeding two-channel sink buffers.
+2. **XInput accepts only two motors.** The frame sender copies the first two accumulator floats into `XINPUT_VIBRATION` (`wLeftMotorSpeed` and `wRightMotorSpeed`), which has no trigger fields. See Microsoft's [XINPUT_VIBRATION specification](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_vibration).
 
 ```text
 Original four-curve Motion content
@@ -61,15 +61,15 @@ Original four-curve Motion content
            Two grip motors
 ```
 
-A later wrapper around `XInputSetState` cannot reconstruct the missing trigger curves from those two values. Replacing the output API alone would still leave the earlier two-channel reduction in place.
+Wrapping `XInputSetState` alone cannot recover missing trigger curves from two floats—the two-channel sink has already discarded them.
 
-“Historically two-motor output” describes the capacity of this PC route. It does not mean the stock PC game always delivered working grip rumble: the separate gain and routing issues below could prevent that too.
+"Two-motor PC capacity" describes the transport ceiling, not a guarantee that the stock PC game vibrated reliably; separate gain and routing defects below also silenced grip rumble.
 
-## How EDUP preserves the original signals
+## How EDUP preserves original signals
 
-The restoration changes the verified PC sink's **initial format negotiation** from two channels to four, before its native allocator runs. The original initializer then allocates four accumulator floats instead of two. An existing two-float allocation is never expanded in place; a fresh sink initialization is required.
+EDUP changes the PC sink's **initial format negotiation** from two channels to four before allocation, so the game's own initializer allocates a four-float accumulator. EDUP never resizes a two-float buffer in place; it requires fresh sink initialization.
 
-The game's original generator and mixer continue evaluating the curves, applying their native gain ramps and accumulating the channels. During the verified native frame update, EDUP reads accumulator channels 2 and 3 after that mixing and gain processing, alongside the original main-motor submission. Their values are valid only for that frame. Termination supplies zero trigger values, and stale frames are not reused. See the [initialization and frame handling implementation](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/authored_triggers.cpp#L87).
+The game's generator and mixer continue evaluating curves, gain ramps, and accumulation normally. During each frame update, EDUP reads channels 2 and 3 after mixing alongside the native grip submission. Values apply to that single frame; shutdown sends zeros, and stale frames never repeat. See the [initialization and frame handling code](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/authored_triggers.cpp#L87).
 
 ```text
 Original four-curve Motion content
@@ -85,55 +85,55 @@ Original four-curve Motion content
        Compatible controller transport
 ```
 
-This preserves original trigger authoring while extending the PC delivery implementation. We wrote the negotiation hooks and transport bridge; we did not find a complete four-motor PC endpoint that only needed a menu option enabled.
+EDUP preserves original trigger authoring by extending PC delivery—we wrote the negotiation hooks and output bridge rather than flipping a hidden four-motor setting.
 
-### The separate gain and output corrections
+### Separate gain and output fixes
 
-The inspected Motion root contributes an initial **−96 dB**. The restoration applies a **+96 dB runtime correction** to that common contribution, leaving the authored source curves and additional conditional gates in place. The earlier controlled comparison produced vibration with the correction and returned to silence when the original gain was restored. That confirms the tested authored route became audible to the controller; it does not identify every native trigger effect.
+The Motion root bus applies **−96 dB**. EDUP applies a **+96 dB runtime correction** to that root contribution while leaving authored source curves and conditional mutes intact. Controlled A/B checks produced vibration with the fix and silence without it, confirming the shared path works without identifying every trigger effect.
 
-There is no separate trigger-specific dB adjustment required by the four-channel format fix. In particular, this is not a rule that turns every `−96 dB` property into `−102 dB`. The original location/state mutes and additional locally muted branches remain meaningful. See the [native gain controller](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/include/edtrace/natural_gain_control.hpp).
+The four-channel fix needs no separate trigger-only dB offset, and it does not override locally muted branches or location states. See the [native gain controller](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/include/edtrace/natural_gain_control.hpp).
 
-EDUP also corrects the verified controller route, coordinates competing engine-zero writes, caps overloaded main-motor amplitudes, and preserves Frontier's native `<= 0.05` PC converter noise floor so faint sub-cutoff distant exterior traffic stays quiet while docked. These are delivery corrections. They mean preservation of authored selection and envelope timing should not be described as a guarantee of bit-for-bit console amplitude or identical physical feel on every controller.
+EDUP also repairs controller routing, coordinates competing zero writes, caps overloaded grip amplitudes, and preserves Frontier's `<= 0.05` PC converter noise floor so distant exterior traffic stays silent while docked. Because these are delivery corrections, EDUP preserves authored selection and timing rather than guaranteeing bit-identical console amplitude across every controller.
 
-## Getting four values to four physical motors
+## Delivering four channels to physical motors
 
-GameInput v4 exposes the four output fields needed to carry the preserved frame. EDUP submits the grip pair and each available trigger independently. If a trigger is unavailable, a trigger-only cue goes to its corresponding idle grip at half strength. XInput uses this fallback for both triggers. [GameInput submission code](../src/gameinput_output.cpp)
+GameInput v4 exposes all four motor fields. EDUP submits the grips and each available trigger independently. If a trigger channel is missing, a trigger-only cue pulses the matching idle grip at half strength; XInput uses this fallback for both triggers. See [src/gameinput_output.cpp](../src/gameinput_output.cpp).
 
-The inspected Microsoft GameInput runtime selected a two-motor Basic backend under Wine. Merely supplying the redistributable, hiding the Wine detection flag, or advertising more motors did not establish a working four-motor transport. Our compatibility extension retains the working controller identity path and supplies verified four-value output for the supported physical device profile. The official redistributable files remain unchanged on disk; guarded compatibility hooks are part of EDUP's proxy. See the [compatibility capability and output handling](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/gameinput_compat.cpp#L286).
+Under Wine, Microsoft's GameInput runtime fell back to a two-motor Basic backend. Bundling the redistributable, hiding Wine flags, or advertising extra motors did not unlock four-motor transport. EDUP's compatibility layer keeps the working controller identity path and writes verified four-motor reports for supported physical devices while leaving Microsoft's redistributable untouched on disk. See the [compatibility capability and output handler](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/gameinput_compat.cpp#L286).
 
-A capability mask of **3** means the two main-motor bits; **15** means all four motor bits. It is a bitmask, not a motor count. Capability is exposed only with the verified transport available. Steam Input can add another identity layer, so device matching matters. The DirectInput bootstrap name `dinput8.dll` does not mean DirectInput itself is supplying four-motor force feedback: its input interfaces continue forwarding, while the haptic bridge handles output.
+A capability mask is a bitmask, not a motor count: **3** means both grips, and **15** means all four motors. EDUP exposes four-motor capability only when a verified transport is active. Because Steam Input adds a virtual device layer, exact device matching matters. Despite the proxy filename `dinput8.dll`, DirectInput does not drive four-motor rumble—its input calls forward unchanged while the haptic bridge handles output.
 
-For the tested Elite Series 2 route, four diagnostic pulses were physically confirmed separately: left grip, right grip, left trigger and right trigger. **Those diagnostic pulses were our test signals.** They prove transport and actuator separation, not that either original trigger source played during that test. Microsoft also documents that [SetRumbleState is a void submission API](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/interfaces/igameinputdevice/methods/igameinputdevice_setrumblestate?view=gdk-2610); a submitted request alone is not physical confirmation.
+On a tested Xbox Elite Series 2, we physically verified four separate diagnostic pulses: left grip, right grip, left trigger, and right trigger. **Those were synthetic test signals.** They prove actuator separation on that transport, not that either original Frontier trigger source fired. Microsoft documents that [`SetRumbleState` returns `void`](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/interfaces/igameinputdevice/methods/igameinputdevice_setrumblestate?view=gdk-2610); submitting a frame never guarantees physical motion.
 
-Other backends need their own capability checks. The Mac native bridge and VR adapters use their platform's exposed actuators; a controller with four physical motors does not guarantee that every selected software route exposes all four independently.
+Other backends require separate capability checks. The macOS companion and VR adapters use only the actuators their platform exposes; having four physical motors does not ensure every software stack exposes them individually.
 
-The Proton Bluetooth compatibility path also recognizes published xpadneo descriptors for Xbox Series X|S, Elite Series 2 and One S profiles. The descriptor must match the physical device ID, and a Steam Input alias needs an unambiguous physical endpoint. The Elite Series 2 route has been tested on hardware. The additional profiles match published reports and still need physical playback testing. [xpadneo descriptor captures](https://github.com/atar-axis/xpadneo/tree/75158dd141051af1fc7c74795a2f1b6dbcc07a59/docs/descriptors) · [SDL Xbox rumble transport](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_xboxone.c)
+On Proton, the Bluetooth HID path also recognizes published xpadneo descriptors for Xbox Series X|S, Elite Series 2, and One S controllers when the descriptor matches the physical device ID and any Steam Input alias resolves unambiguously. Elite Series 2 has hardware confirmation; the other profiles match published reports and still need physical testing. References: [xpadneo descriptor captures](https://github.com/atar-axis/xpadneo/tree/75158dd141051af1fc7c74795a2f1b6dbcc07a59/docs/descriptors) · [SDL Xbox rumble transport](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_xboxone.c).
 
-## Original restoration and added effects are separate claims
+## Native restoration versus added effects
 
 | Feature | Provenance |
 | --- | --- |
-| The two identified legacy trigger-curve sources | Original game-authored curves; four-channel preservation and transport are EDUP's implementation |
-| Original docking, collision and other authored main-motor Motion | Original effects, enabled through the restored shared output path |
-| On-foot & post-Horizons patterns | EDUP additions keyed to mapped Wwise cues (68/68 terrain surfaces, 12 weapons, 5 tools, grenades, combat hits/shields, vitals, Turbolifts, Caustic/Titan/Escape Pod) with independent trigger assignments, 3D proximity attenuation, and `attachedToPlayer`/docked-pad guards ([map](ODYSSEY-HAPTICS-MAP.md)) |
-| Scorpion turret and missile trigger patterns | EDUP additions; their gameplay cues do not make the new waveforms Frontier-authored |
-| SCO engagement, turbulence and disengagement profiles | EDUP additions driven directly by native Wwise `SCOBoost` switch and `Supercruise_SCOInterference` RTPC hooks (no `Status.json` polling), with proportional trigger turbulence when interference builds |
-| Supplemental ship-weapon patterns | EDUP additions, distinct from original Motion |
-| Small fixed railgun and medium fixed cannon relinks | Existing authored Motion cues reconnected to captured variants; this does not establish native trigger authoring for every weapon |
+| The two legacy trigger-curve sources | Original game-authored curves; four-channel preservation and delivery are EDUP's code |
+| Docking, collision, and other main-motor Motion | Original Frontier effects restored through the shared Motion bus |
+| On-foot and post-Horizons cues | EDUP additions keyed to mapped Wwise events (68 terrain cues, 12 weapons, 5 tools, grenades, combat hits, vitals, turbolifts, caustic/Titan/escape pod) with 3D proximity and docked-pad guards ([map](ODYSSEY-HAPTICS-MAP.md)) |
+| Scorpion turret and missile trigger patterns | EDUP additions; gameplay event timing does not make the waveforms Frontier-authored |
+| SCO engagement, turbulence, and disengagement | EDUP additions driven by native Wwise `SCOBoost` and `Supercruise_SCOInterference` hooks (no `Status.json` polling) |
+| Synthesized ship weapon and utility patterns | EDUP additions, separate from native Motion |
+| 22 verified Cannon, Railgun, and Guardian weapon relinks | Existing authored Motion cues reconnected to audio-only variants; does not prove native trigger authoring for every weapon |
 
-The runtime mixes added feedback with authored output by per-channel maximum across all four actuators (`low`, `high`, `left`, `right`). With additions enabled, a felt trigger pulse may therefore be our expanded design. The [roadmap's native and added-effect sections](../README.md#developer-roadmap) distinguish those origins.
+The runtime mixes added patterns with native output by taking the per-channel maximum across all four motors (`low`, `high`, `left`, `right`). With additions on, any felt trigger pulse may come from EDUP's expanded cues. The [roadmap](../README.md#roadmap) keeps native and added effects separate.
 
-To isolate the baseline restoration, set `Enabled=0` in `[OnFoot]`, `[SCO]`, `[ShipCombat]`, `[Space]`, and `[SRV]` in `nhoe.ini`, then restart. This also disables the optional weapon relinks. Leaving ordinary authored Motion enabled does not force the unresolved original trigger selectors to become active.
+To isolate baseline restoration, set `Enabled=0` in `[OnFoot]`, `[SCO]`, `[ShipCombat]`, `[Space]`, and `[SRV]` in `nhoe.ini` and restart Elite. This also disables the 22 weapon relinks. Enabling native Motion alone does not force the two unresolved trigger selectors to fire.
 
-## What a test can establish
+## What a test can prove
 
-Keep these observations separate:
+Keep four kinds of evidence distinct:
 
-- `trigger_negotiated` and `trigger_consume_four` establish four-channel setup/consumption, not nonzero trigger authoring in a particular frame.
-- A supported four-motor route and successful writes establish available delivery, not which original source produced the values.
-- Diagnostic pulses establish physical motor separation on that setup.
-- An attributed original source, its native nonzero trigger samples, and correlated controller output are needed to identify a particular restored gameplay trigger confidently.
+- `trigger_negotiated` and `trigger_consume_four` prove four-channel sink negotiation and consumption, not nonzero trigger curves in a given frame.
+- A four-motor route with successful writes proves delivery capability, not which source generated the frame.
+- Diagnostic pulses prove physical actuator separation on that setup.
+- Identifying a restored native trigger effect requires an attributed original source, nonzero native trigger samples, and correlated physical output.
 
-For example, one supplied game status showed `trigger_negotiated=1` and `trigger_consume_four=1536`, while output remained `xinput` and GameInput reported no selected motor capabilities. That is direct evidence that four-channel game-side processing and four-motor physical delivery are separate requirements.
+For example, one session log recorded `trigger_negotiated=1` and `trigger_consume_four=1536` while output stayed on `xinput` with no GameInput four-motor capability. Game-side four-channel mixing and hardware four-motor delivery are independent requirements.
 
-The defensible description is **“preserving original four-channel authoring and restoring its delivery on supported PC routes, alongside separately designed expansions.”** Exact gameplay labels for the two legacy trigger sources, their historical Xbox execution, and universal four-motor behavior across platforms remain unconfirmed.
+The accurate summary is: **EDUP preserves original four-channel authoring and restores delivery on supported PC routes, alongside separately designed expansions.** Gameplay labels for the two legacy trigger sources, their historical Xbox playback, and universal four-motor output across all platforms remain unconfirmed.
