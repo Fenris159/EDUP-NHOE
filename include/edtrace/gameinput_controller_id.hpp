@@ -4,18 +4,21 @@
 #include <GameInput.h>
 #include <algorithm>
 #include <array>
+#include <cstdint>
 
 namespace edtrace {
 
 // Output-capable game controller kinds only; keyboard, mouse, touch, sensors,
 // raw reports, and system buttons are explicitly excluded.
+// Cast each enumerator to uint32_t before OR-ing so older MinGW-w64 headers
+// (where DEFINE_ENUM_FLAG_OPERATORS is non-constexpr) compile cleanly.
 inline constexpr GameInput::v4::GameInputKind kGameInputControllerKinds =
     static_cast<GameInput::v4::GameInputKind>(
-        GameInput::v4::GameInputKindGamepad |
-        GameInput::v4::GameInputKindFlightStick |
-        GameInput::v4::GameInputKindRacingWheel |
-        GameInput::v4::GameInputKindArcadeStick |
-        GameInput::v4::GameInputKindController);
+        static_cast<std::uint32_t>(GameInput::v4::GameInputKindGamepad) |
+        static_cast<std::uint32_t>(GameInput::v4::GameInputKindFlightStick) |
+        static_cast<std::uint32_t>(GameInput::v4::GameInputKindRacingWheel) |
+        static_cast<std::uint32_t>(GameInput::v4::GameInputKindArcadeStick) |
+        static_cast<std::uint32_t>(GameInput::v4::GameInputKindController));
 
 // A PnP path crosses the installer/game process boundary, unlike the app-local ID.
 inline std::string GameInputDeviceIdWithPrefix(GameInput::v4::IGameInputDevice& device, std::string_view prefix) {
