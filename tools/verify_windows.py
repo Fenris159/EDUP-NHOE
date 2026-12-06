@@ -96,6 +96,8 @@ def main():
         run("native_impact_recording", build / "onfoot_event_trace_verification.exe", [windows(trace)], result=True)
         run("gameinput_adapter", build / "gameinput_adapter_verification.exe", result=True)
         run("gameinput_saved_controller", build / "gameinput_adapter_verification.exe", ["saved"], result=True)
+        run("gameinput_saved_invalid", build / "gameinput_adapter_verification.exe", ["saved-invalid"], result=True)
+        run("gameinput_saved_linux", build / "gameinput_adapter_verification.exe", ["saved-linux"], result=True)
         run("mac_output_relay", build / "mac_output_verification.exe", result=True)
         if prefix:
             native = owned / "Mac user's $() `literal` 漢字"

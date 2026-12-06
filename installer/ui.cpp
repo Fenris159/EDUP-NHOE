@@ -548,8 +548,17 @@ void controller_section(App& app) {
             auto found = controllers(file, hash);
             return [found = std::move(found)](App& a) mutable {
                 a.controllers = std::move(found);
-                a.status_line = a.controllers.empty() ? "No selectable vibration controllers found." :
-                    "Select your controller and test its vibration.";
+                if (a.controllers.empty()) {
+                    a.status_line = "No selectable vibration controllers found.";
+                } else {
+#ifdef _WIN32
+                    a.status_line = "Test vibration directly in Automatic mode, or select a specific controller below.";
+#else
+                    a.status_line = a.controllers.size() == 1
+                        ? "Test vibration directly in Automatic mode, or select a specific controller below."
+                        : "Multiple controllers found. Select a specific controller below to test vibration.";
+#endif
+                }
             };
         });
     };
@@ -583,15 +592,22 @@ void controller_section(App& app) {
         ImGui::EndCombo();
     }
     const bool available = find_choice() != app.controllers.end();
+#ifdef _WIN32
+    const bool can_test = available || (app.controller_id == "auto" && !app.controllers.empty());
+#else
+    const bool can_test = available || (app.controller_id == "auto" && app.controllers.size() == 1);
+#endif
     if (ImGui::Button("Refresh")) refresh();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!available);
+    ImGui::BeginDisabled(!can_test);
     if (ImGui::Button("Test vibration")) {
         app.run("Sending a short vibration pulse…",
                 [file = app.package, hash = app.package_hash, id = app.controller_id]() -> Finish {
-            const auto motors = test_controller(file, hash, id);
-            return [id, motors](App& a) {
-                for (auto& choice : a.controllers) if (choice.id == id) choice.motors = motors;
+            auto result = test_controller(file, hash, id);
+            return [result = std::move(result)](App& a) {
+                for (auto& choice : a.controllers) {
+                    if (choice.id == result.id) choice.motors = result.motors;
+                }
                 a.status_line = "Test pulse sent. Check which controller vibrated.";
             };
         });
@@ -624,7 +640,14 @@ void controller_section(App& app) {
     if (!app.details.live) wrapped("Select your game folder in Installation to save a controller.");
     else if (!app.details.controller) wrapped("Save your selection here, then install from the Installation tab.");
     else wrapped("Save updates nhoe.ini for the selected game folder.");
-#ifndef _WIN32
+    ImGui::Spacing();
+#ifdef _WIN32
+    muted_wrapped("Leave Automatic selected for single-controller setups and Steam Input. Save a specific "
+                  "controller mainly when multiple gamepads are connected; if Steam Input hides a saved "
+                  "controller and exposes only its virtual gamepad, the mod routes to it automatically.");
+#else
+    muted_wrapped("Automatic follows XInput slot 0. Save a physical controller to drive it directly through "
+                  "SDL2 alongside Steam Input.");
     ImGui::Spacing();
     controller_guide_link(app);
 #endif

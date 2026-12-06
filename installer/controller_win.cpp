@@ -92,6 +92,11 @@ void CALLBACK connected(gi::GameInputCallbackToken, void* context, gi::GameInput
     snapshot.changed.notify_one();
 }
 
+struct Row {
+    gi::IGameInputDevice* device;
+    edtrace::ControllerChoice choice;
+};
+
 template<class Visit>
 void with_controllers(const fs::path& package, std::string_view checksum, Visit visit) {
     const auto factory = gameinput_factory(package, checksum);
@@ -119,10 +124,6 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
     input->UnregisterCallback(token);
     if (snapshot.failed) throw std::runtime_error("Could not read the list of connected controllers.");
 
-    struct Row {
-        gi::IGameInputDevice* device;
-        edtrace::ControllerChoice choice;
-    };
     std::vector<Row> rows;
     for (const auto& device : snapshot.devices) {
         if (!device->IsConnected()) continue;
@@ -134,33 +135,65 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
         rows.push_back({device.get(), {std::move(id), *label ? label : "Game controller",
                          static_cast<unsigned>(device->GetSupportedRumbleMotors()) & 15u}});
     }
+    std::vector<Row> selectable;
     for (const auto& row : rows) {
         if ((row.choice.motors & 3u) && std::count_if(rows.begin(), rows.end(), [&](const Row& other) {
             return row.choice.id == other.choice.id;
-        }) == 1) visit(*row.device, row.choice);
+        }) == 1) selectable.push_back(row);
     }
+    visit(selectable);
 }
 }
 
 std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum) {
     std::vector<edtrace::ControllerChoice> result;
-    with_controllers(package, checksum, [&](auto&, const auto& choice) { result.push_back(choice); });
+    with_controllers(package, checksum, [&](const std::vector<Row>& rows) {
+        result.reserve(rows.size());
+        for (const auto& row : rows) result.push_back(row.choice);
+    });
     return result;
 }
-unsigned test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
+ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
     require_game_stopped();
-    unsigned sent = 0;
-    with_controllers(package, checksum, [&](auto& device, const auto& choice) {
-        if (choice.id != id || !device.IsConnected()) return;
-        const gi::GameInputRumbleParams pulse{0.45f, 0.45f, choice.motors & 4u ? 0.6f : 0.f,
-            choice.motors & 8u ? 0.6f : 0.f};
-        device.SetRumbleState(&pulse);
+    ControllerTestResult result;
+    with_controllers(package, checksum, [&](const std::vector<Row>& rows) {
+        const Row* target = nullptr;
+        if (id == "auto") {
+            unsigned connected_count = 0, slot0_count = 0;
+            const Row* sole = nullptr;
+            const Row* slot0 = nullptr;
+            for (const auto& row : rows) {
+                if (!row.device->IsConnected()) continue;
+                ++connected_count;
+                sole = &row;
+                std::uint32_t index = 99;
+                if (row.device->GetXInputDeviceIndex(&index) && index == 0) {
+                    ++slot0_count;
+                    slot0 = &row;
+                }
+            }
+            if (slot0_count == 1) target = slot0;
+            else if (connected_count == 0) throw std::runtime_error("No connected controller found. Refresh the list.");
+            else if (connected_count == 1) target = sole;
+            else throw std::runtime_error("Multiple controllers found. Select one from the list to test vibration.");
+        } else {
+            for (const auto& row : rows) {
+                if (row.choice.id == id && row.device->IsConnected()) {
+                    target = &row;
+                    break;
+                }
+            }
+        }
+        if (!target) return;
+        const gi::GameInputRumbleParams pulse{0.45f, 0.45f, target->choice.motors & 4u ? 0.6f : 0.f,
+            target->choice.motors & 8u ? 0.6f : 0.f};
+        target->device->SetRumbleState(&pulse);
         Sleep(450);
         const gi::GameInputRumbleParams stop{};
-        device.SetRumbleState(&stop);
-        sent = choice.motors;
+        target->device->SetRumbleState(&stop);
+        result = {target->choice.id, target->choice.motors};
     });
-    if (!sent) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");
-    return sent;
+    if (!result.motors) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");
+    return result;
 }
 }

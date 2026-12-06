@@ -31,7 +31,8 @@ struct GameInputRoutingSnapshot {
   std::array<GameInputDeviceRoute, device_capacity> devices{};
   bool initialized = false, overflowed = false;
   unsigned matches = 0;
-  bool explicit_choice = false, linux_output = false, linux_direct_hid = false;
+  bool explicit_choice = false, steam_virtual_fallback = false;
+  bool linux_output = false, linux_direct_hid = false;
   unsigned linux_motors = 0, linux_backend_error = 0;
   DWORD linux_error = ERROR_SUCCESS;
 };

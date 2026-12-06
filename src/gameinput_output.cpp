@@ -34,7 +34,11 @@ unsigned connected_slots = 1;
 MotorBackend native_output = nullptr;
 unsigned matches = 0;
 std::string selection = "auto";
-bool explicit_choice = false, linux_output = false;
+bool explicit_choice = false, steam_virtual_fallback = false;
+#ifndef ED_CROSSOVER_COMPAT
+bool windows_choice = false;
+#endif
+bool linux_output = false;
 bool linux_direct_hid = false;
 #ifndef ED_CROSSOVER_COMPAT
 SRWLOCK linux_lock = SRWLOCK_INIT;
@@ -54,6 +58,7 @@ std::uint64_t trigger_submissions = 0;
 void DetachSelected(gi::IGameInputDevice*& prev, bool& zero_native) noexcept {
   prev = selected;
   selected = nullptr;
+  steam_virtual_fallback = false;
   zero_native = false;
   if (!prev) return;
   std::uint32_t index = 99;
@@ -72,17 +77,45 @@ void FinalizeStopSelected(gi::IGameInputDevice* prev, bool zero_native) noexcept
   }
   prev->Release();
 }
-gi::IGameInputDevice* Unique() noexcept {
+struct UniqueMatch {
+  gi::IGameInputDevice* device = nullptr;
+  bool steam_virtual = false;
+};
+UniqueMatch Unique() noexcept {
   matches = 0;
-  if (overflowed) return nullptr;
+  if (overflowed) return {};
   if (explicit_choice) {
     gi::IGameInputDevice* candidate = nullptr;
+#ifndef ED_CROSSOVER_COMPAT
+    unsigned connected_count = 0;
+    gi::IGameInputDevice* sole_device = nullptr;
+#endif
     for (const auto& entry : devices) {
-      if (!entry.device || entry.id != selection || !entry.device->IsConnected()) continue;
+      if (!entry.device || !entry.device->IsConnected()) continue;
+#ifndef ED_CROSSOVER_COMPAT
+      ++connected_count;
+      sole_device = entry.device;
+#endif
+      if (entry.id != selection) continue;
       ++matches;
       if (entry.device->GetSupportedRumbleMotors() & 3u) candidate = entry.device;
     }
-    return matches == 1 ? candidate : nullptr;
+    if (matches == 1) return {candidate, false};
+    if (matches > 1) return {};
+#ifndef ED_CROSSOVER_COMPAT
+    // On Windows, Steam Input can hide a saved physical controller from the game
+    // and present only Valve's virtual gamepad (28de:11ff) on XInput slot 0.
+    if (!linux_output && windows_choice && connected_count == 1 && connected_slots == 1u && sole_device) {
+      std::uint32_t index = 99;
+      if (sole_device->GetVendorId() == 0x28de && sole_device->GetProductId() == 0x11ff &&
+          sole_device->GetXInputDeviceIndex(&index) && index == 0 &&
+          (sole_device->GetSupportedRumbleMotors() & 3u) == 3u) {
+        matches = 1;
+        return {sole_device, true};
+      }
+    }
+#endif
+    return {};
   }
   // Use the matching controller when the independently verified Xbox HID
   // transport is active. The compatibility policy owns any secondary-slot
@@ -92,13 +125,13 @@ gi::IGameInputDevice* Unique() noexcept {
       auto* device = entry.device;
       if (device == compat && device->IsConnected() && (device->GetSupportedRumbleMotors() & 15) == 15) {
         matches = 1;
-        return device;
+        return {device, false};
       }
     }
   }
   // An enumerated controller is only an ordinary output target when it
   // belongs to Elite's live primary XInput slot.
-  if (!(connected_slots & 1u)) return nullptr;
+  if (!(connected_slots & 1u)) return {};
   gi::IGameInputDevice* candidate = nullptr;
   for (const auto& entry : devices) {
     auto* device = entry.device;
@@ -109,7 +142,7 @@ gi::IGameInputDevice* Unique() noexcept {
     if ((device->GetSupportedRumbleMotors() & 3u) == 3u) candidate = device;
   }
   // A motor capability difference cannot resolve two devices claiming one slot.
-  return matches == 1 ? candidate : nullptr;
+  return {matches == 1 ? candidate : nullptr, false};
 }
 void CALLBACK Device(gi::GameInputCallbackToken, void*, gi::GameInputDeviceEvent event, gi::IGameInputDevice* device) noexcept {
   gi::IGameInputDevice* released = nullptr;
@@ -162,7 +195,9 @@ void GameInputOutputConfigure(std::string_view id, const std::wstring& directory
   // Configuration precedes callback registration and is fixed for this session.
   selection = id;
   explicit_choice = id != "auto";
+  steam_virtual_fallback = false;
 #ifndef ED_CROSSOVER_COMPAT
+  windows_choice = id.substr(0, kWindowsControllerPrefix.size()) == kWindowsControllerPrefix && IsControllerId(id);
   linux_output = id.substr(0, kLinuxControllerPrefix.size()) == kLinuxControllerPrefix && IsControllerId(id);
   if (linux_output) linux_directory = directory;
 #else
@@ -243,8 +278,8 @@ bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept 
   enabled = requested && initialized.load(std::memory_order_acquire) && !stopped;
   foreground = focused;
   connected_slots = slots;
-  auto* candidate = enabled ? Unique() : nullptr;
-  if (!foreground) candidate = nullptr;
+  const auto match = enabled ? Unique() : UniqueMatch{};
+  auto* candidate = foreground ? match.device : nullptr;
   if (!enabled) matches = 0;
   if (candidate != selected) {
     DetachSelected(prev_selected, prev_zero_native);
@@ -258,6 +293,7 @@ bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept 
       candidate->AddRef(); selected = candidate;
     }
   }
+  steam_virtual_fallback = selected != nullptr && match.steam_virtual;
   const bool active = selected != nullptr || (linux_motors && requested && focused);
   ReleaseSRWLockExclusive(&cache_lock);
   FinalizeStopSelected(prev_selected, prev_zero_native);
@@ -292,25 +328,29 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
       if (prev_selected) ++stops;
       result = GameInputSubmission::Quiet;
     }
-    else if (selected && Unique() == selected) {
-      const auto motors = selected->GetSupportedRumbleMotors();
-      const bool left_supported = (motors & gi::GameInputRumbleLeftTrigger) != 0;
-      const bool right_supported = (motors & gi::GameInputRumbleRightTrigger) != 0;
-      const gi::GameInputRumbleParams value{
-        !(motors & gi::GameInputRumbleLowFrequency) ? 0.f :
-            vibration.wLeftMotorSpeed || left_supported ? vibration.wLeftMotorSpeed / 65535.0f : HapticTriggerFallback(left),
-        !(motors & gi::GameInputRumbleHighFrequency) ? 0.f :
-            vibration.wRightMotorSpeed || right_supported ? vibration.wRightMotorSpeed / 65535.0f : HapticTriggerFallback(right),
-        left_supported ? HapticUnit(left) : 0.0f,
-        right_supported ? HapticUnit(right) : 0.0f,
-      };
-      if (value.leftTrigger || value.rightTrigger) ++trigger_submissions;
-      selected->SetRumbleState(&value); ++submissions;
-      if (!value.lowFrequency && !value.highFrequency && !value.leftTrigger && !value.rightTrigger) ++stops;
-      result = GameInputSubmission::Submitted;
-    } else {
-      DetachSelected(prev_selected, prev_zero_native);
-      if (prev_selected) ++stops;
+    else if (selected) {
+      const auto match = Unique();
+      if (match.device == selected) {
+        steam_virtual_fallback = match.steam_virtual;
+        const auto motors = selected->GetSupportedRumbleMotors();
+        const bool left_supported = (motors & gi::GameInputRumbleLeftTrigger) != 0;
+        const bool right_supported = (motors & gi::GameInputRumbleRightTrigger) != 0;
+        const gi::GameInputRumbleParams value{
+          !(motors & gi::GameInputRumbleLowFrequency) ? 0.f :
+              vibration.wLeftMotorSpeed || left_supported ? vibration.wLeftMotorSpeed / 65535.0f : HapticTriggerFallback(left),
+          !(motors & gi::GameInputRumbleHighFrequency) ? 0.f :
+              vibration.wRightMotorSpeed || right_supported ? vibration.wRightMotorSpeed / 65535.0f : HapticTriggerFallback(right),
+          left_supported ? HapticUnit(left) : 0.0f,
+          right_supported ? HapticUnit(right) : 0.0f,
+        };
+        if (value.leftTrigger || value.rightTrigger) ++trigger_submissions;
+        selected->SetRumbleState(&value); ++submissions;
+        if (!value.lowFrequency && !value.highFrequency && !value.leftTrigger && !value.rightTrigger) ++stops;
+        result = GameInputSubmission::Submitted;
+      } else {
+        DetachSelected(prev_selected, prev_zero_native);
+        if (prev_selected) ++stops;
+      }
     }
   }
   ReleaseSRWLockExclusive(&cache_lock);
@@ -360,7 +400,7 @@ void GameInputOutputStop() noexcept {
   } else {
     error.store(ERROR_OPERATION_ABORTED, std::memory_order_release);
   }
-  initialized.store(false, std::memory_order_release); matches = 0;
+  initialized.store(false, std::memory_order_release); matches = 0; steam_virtual_fallback = false;
   ReleaseSRWLockExclusive(&cache_lock);
   for (auto& entry : released) if (entry.device) entry.device->Release();
   if (released_input) released_input->Release();
@@ -378,6 +418,7 @@ GameInputRoutingSnapshot GameInputOutputGetRoutingSnapshot() noexcept {
   result.overflowed = overflowed;
   result.matches = matches;
   result.explicit_choice = explicit_choice;
+  result.steam_virtual_fallback = steam_virtual_fallback;
   result.linux_output = linux_output;
   result.linux_direct_hid = linux_direct_hid;
   result.linux_motors = linux_motors;

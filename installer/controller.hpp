@@ -4,6 +4,10 @@
 #include "edtrace/controller_choice.hpp"
 
 namespace nhoe {
+struct ControllerTestResult {
+    std::string id;
+    unsigned motors = 0;
+};
 std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum);
-unsigned test_controller(const fs::path& package, std::string_view checksum, std::string_view id);
+ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id);
 }

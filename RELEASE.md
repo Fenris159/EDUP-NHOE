@@ -1,11 +1,7 @@
-## EDUP-NHOE 0.13.0-preview.3
+## EDUP-NHOE 0.13.0-preview.4
 
-- Add a **Controller** tab in the desktop installer to list, vibrate-test, and save a specific physical gamepad (`[Controller] DeviceId`) on Windows and Linux/Proton, plus an in-app Linux setup guide for Xbox Elite Series 2 Bluetooth HID permissions and Steam Input paddles.
-- Explain the Linux **SteamVR companion** and per-user **OpenXR haptics** options directly in the desktop installer UI.
-- Guard SteamVR auto-launch and the SteamVR companion against OpenComposite and other non-SteamVR OpenVR runtimes on Windows and Linux without probing `VR_IsHmdPresent`.
-- Fix runtime haptics edge cases: silence Wwise slot 1 on focus loss, keep an unavailable saved controller quiet, handle low 0–100 RTPC percentages accurately, and isolate NPC or failed stop events.
-- Fix startup/shutdown races and lock-ordering hazards across the core runtime, Linux controller relay, macOS companion, OpenXR layer, and Meta VR adapter.
-- Harden the desktop installer and Linux packaging: drain background jobs on exit, cache per-frame filesystem checks, run Linux file pickers asynchronously, fix Windows DPI rescaling and VDF quoted keys, pin the AppImage runtime to an immutable release, and fix AUR version sorting and license metadata.
-- Rewrite the repository README and tighten all installation, testing, and technical guides.
+- **Fix Windows saved-controller silence under Steam Input:** If you saved a physical controller in the installer and Steam Input hides it from Elite Dangerous—leaving only Valve's Steam Virtual Gamepad (`28de:11ff`) on XInput slot 0—the runtime now routes vibration to that virtual gamepad automatically (logged as `reason=saved-controller-steam-virtual` in `controller-routing.log`). Multi-controller setups and exact saved hardware matches keep strict device isolation.
+- **Test vibration in Automatic mode:** You can now click **Test vibration** in the installer's **Controller** tab without switching away from **Automatic (primary gamepad)**, alongside a clearer note explaining when to stay on Automatic versus saving a specific controller.
+- **Upgrade support:** The installer recognizes unchanged VR support files from manual `0.13.0-preview.3` installs.
 
 Use the Windows EXE, Linux AppImage, or Debian `.deb` package. Arch Linux users can build the included `edup-nhoe-bin` AUR recipe. Manual ZIPs are available for Windows, Linux/Proton, and Mac/CrossOver. Existing Windows and Linux installer users can click **Check GitHub for updates**. Physical VR headset and macOS four-motor playback still need hardware confirmation.
