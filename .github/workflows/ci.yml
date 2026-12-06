@@ -1,7 +1,10 @@
 name: Build and synthetic checks
 on:
   push:
+    branches:
+      - '**'
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -164,7 +167,7 @@ jobs:
           dpkg-deb --extract dist/edup-nhoe-installer_*_amd64.deb build/installed-deb
           python3 verification/installer.py build/installed-deb/usr/bin/edup-nhoe-installer --bundled
       - name: Attest packages built from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'dist/*'

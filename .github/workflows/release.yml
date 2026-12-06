@@ -1,0 +1,184 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Verify main CI, attestations, and RELEASE.md without creating a tag or GitHub release'
+        required: false
+        type: boolean
+        default: false
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: read
+  checks: read
+  attestations: read
+jobs:
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Validate release version, ref, and notes
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(PYTHONPATH=tools python3 -c 'from package_preview import VERSION; print(VERSION)')
+          tag="v${version}"
+
+          if [ -f RELEASE.md ]; then
+            notes_file="RELEASE.md"
+          elif [ -f release.md ]; then
+            notes_file="release.md"
+          else
+            echo "::error::Missing RELEASE.md at repository root."
+            exit 1
+          fi
+
+          if [ ! -s "$notes_file" ]; then
+            echo "::error::${notes_file} is empty."
+            exit 1
+          fi
+
+          if ! grep -Fq "$version" "$notes_file"; then
+            echo "::error::${notes_file} does not mention version ${version}. Update it before releasing."
+            exit 1
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Manual releases must be run from the main branch (got ${GITHUB_REF})."
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match tools/package_preview.py VERSION (${tag})."
+              exit 1
+            fi
+          fi
+
+          main_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Release commit (${GITHUB_SHA}) must match public main (${main_sha})."
+            exit 1
+          fi
+
+          if [ "$DRY_RUN" != "true" ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::GitHub release ${tag} already exists."
+            exit 1
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
+      - name: Find passing main CI build and download release-assets
+        id: ci
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          run_json=$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow ci.yml \
+            --branch main \
+            --commit "$GITHUB_SHA" \
+            --limit 10 \
+            --json databaseId,event,status,conclusion,url,createdAt)
+
+          run_id=$(printf '%s' "$run_json" | python3 -c '
+          import json, sys
+          runs = [r for r in json.load(sys.stdin) if r.get("event") in ("push", "workflow_dispatch")]
+          runs.sort(key=lambda r: r.get("createdAt", ""), reverse=True)
+          print(runs[0]["databaseId"] if runs else "")
+          ')
+
+          if [ -z "$run_id" ]; then
+            echo "::error::No Build and synthetic checks (ci.yml) run found on main for ${GITHUB_SHA}."
+            exit 1
+          fi
+
+          run_url=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          status=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json status --jq .status)
+          if [ "$status" != "completed" ]; then
+            echo "Waiting for main CI run ${run_id} (${run_url}) to finish..."
+            gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
+          fi
+
+          conclusion=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::Main CI run ${run_id} did not succeed (conclusion=${conclusion})."
+            exit 1
+          fi
+
+          stage="${RUNNER_TEMP}/release-${VERSION}"
+          rm -rf "$stage"
+          mkdir -p "${stage}/dl" "${stage}/assets"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name release-assets --dir "${stage}/dl"
+          tar -xzf "${stage}/dl/release-assets.tar.gz" -C "${stage}/assets"
+
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          echo "run_url=${run_url}" >> "$GITHUB_OUTPUT"
+          echo "assets_dir=${stage}/assets" >> "$GITHUB_OUTPUT"
+      - name: Ensure lightweight release tag exists on origin
+        if: env.DRY_RUN != 'true' && github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if remote_obj=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + ":" + .object.sha' 2>/dev/null); then
+            if [ "$remote_obj" != "commit:${GITHUB_SHA}" ]; then
+              echo "::error::Existing remote tag ${TAG} points to ${remote_obj}, expected lightweight tag commit:${GITHUB_SHA}."
+              exit 1
+            fi
+            git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${TAG}"
+          fi
+      - name: Verify attestations and publish release
+        env:
+          ASSETS_DIR: ${{ steps.ci.outputs.assets_dir }}
+          NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 tools/verify_release.py \
+              --directory "$ASSETS_DIR" \
+              --dry-run \
+              --notes-file "$NOTES_FILE"
+          else
+            python3 tools/verify_release.py \
+              --directory "$ASSETS_DIR" \
+              --publish \
+              --notes-file "$NOTES_FILE"
+          fi
+      - name: Write job summary
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
+          RUN_URL: ${{ steps.ci.outputs.run_url }}
+        run: |
+          {
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "## Dry-run release check passed (${VERSION})"
+            else
+              echo "## Published EDUP - NHOE ${VERSION}"
+              echo ""
+              echo "- **Release:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+            fi
+            echo "- **Tag:** \`${TAG}\`"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Source CI run:** ${RUN_URL}"
+            echo "- **Notes file:** \`${NOTES_FILE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

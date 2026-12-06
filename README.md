@@ -137,7 +137,7 @@ Native restoration and added effects have separate origins. Turning off added ef
 | [Installer guide](docs/INSTALLER-STRATEGY.md) | Detection, verified deployment, Steam Launch Options, Controller tab, and OpenXR setup. |
 | [Testing guide](docs/TESTING.md) | Step-by-step hardware checklist, logs, and weapon capture analysis. |
 | Manual install guides | Step-by-step ZIP setup for [Windows](docs/INSTALL-WINDOWS.txt), [Linux/Proton](docs/INSTALL-LINUX.txt), [Mac/CrossOver](docs/INSTALL-MAC.txt), and [OpenXR](docs/OPENXR.txt). |
-| [Building](BUILDING.md) | Toolchains, cross-compilation, packaging, and release publishing commands. |
+| [Building](BUILDING.md) | Toolchains, cross-compilation, packaging, and the GitHub Actions release workflow (`RELEASE.md`). |
 | [Contributing](CONTRIBUTING.md) | Haptic-only boundaries, testing standards, and feedback expectations. |
 
 ## Build and contribute
