@@ -5,12 +5,13 @@
 
 namespace nhoe {
 
-// Published Windows and Linux/Proton preview support files, from 0.10.1-preview.1
-// through 0.13.0-preview.1. Only these exact bytes may be adopted during a
-// manual-install upgrade when the new payload supplies a different file.
+// Published Windows and Linux/Proton preview support files from 0.10.1-preview.1
+// through 0.13.0-preview.2, plus known Linux test builds. Manual-install upgrades
+// can adopt these exact files when the new payload supplies a different version.
 inline constexpr std::pair<std::string_view, std::string_view> prior_release_support[] = {
     {"ed-vr-haptics/ed-vr-haptics", "38c43c49cfc5f556253f02d489623ff39161e184c29418fc957f7f621c96fad0"},
     {"ed-vr-haptics/ed-vr-haptics", "c11a8f2fd5e452ab33b36dbb3d569318e1424b3ef5ed3927748d72f931b005f0"},
+    {"ed-vr-haptics/ed-vr-haptics", "8eade5de763db7fed2f49bde276df3ac3375ce720474977de7fcb0d8bcf405a7"},
     {"ed-vr-haptics/ed-vr-haptics.exe", "6a1db7276dcc67d7593cb6ae085b9f3d2b7cbc6518899c24a11b84b4ea39f9d0"},
     {"ed-vr-haptics/ed-vr-haptics.exe", "ccffc8017c8103f35ecc7f7c8ec4a604e18535a0842bcfda9b3ed9e53d8e5220"},
     {"ed-vr-haptics/ed-vr-openxr.dll", "0e821ea9482d5a12058d11cd3c227ccaa4d6010558afea6eef32306fc2673636"},
@@ -20,6 +21,7 @@ inline constexpr std::pair<std::string_view, std::string_view> prior_release_sup
     {"ed-vr-haptics/launch-with-vr.sh", "02b0a366a1b1ea316bcdba44035c066b7de89429cce544cdf23b7ef11820eecc"},
     {"ed-vr-haptics/libed-vr-openxr.so", "231094798727f0df5d30e59e4337aa5aca7998aca11a12451415b999db2d6785"},
     {"ed-vr-haptics/libed-vr-openxr.so", "1e772cacda197694de5eaa82c9fff461eedb25a1e8d42cf417bc47f478949def"},
+    {"ed-vr-haptics/libed-vr-openxr.so", "f684161463c2a31962f9791537994df7884c651a47d734fbfeb34c14c3bb445d"},
     {"ed-vr-haptics/libopenvr_api.so", "cb68c5788b0ddab32c0402e58820956a489ef6cb99ecf2e1fa997533ead54475"},
     {"ed-vr-haptics/openvr_api.dll", "bab8ac6ef64e68a9ca53315b0014d131088584b2efdfa6db511d67ec03cfcb4a"},
     {"ed-vr-haptics/resources/actions.json", "90841870983439f7cea0f7a2c8dc7206700ffbc1e5adc7a564cf3edeee6c48f3"},

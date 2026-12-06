@@ -83,6 +83,9 @@ int main() {
   Check(turb_max.low > turb.low && turb_max.low <= 0.37f, "interference normalizes 0..100 domain safely");
   Check(std::fabs((turb_max.low / turb_max.high) - (turb_later.low / turb_later.high)) > 0.02f,
         "asymmetric turbulence modulates low and high motors out of phase");
+  // Once 0..100 scale is latched (> 1.5), a low percentage like 1.0 stays 1% (not 100%).
+  ScoInterference(sco, 1.0f, 3985);
+  Frame(sco.Sample(3990), 0, 0, "latched 0..100 interference treats 1.0 as 1% rather than 100%");
 
   // Disengage starts the 2.5 s smooth slowdown and clears turbulence.
   ScoSwitch(sco, ody::kSwScoDisengage, 4000);

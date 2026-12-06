@@ -6,3 +6,4 @@ Exec=edup-nhoe-installer
 Icon=org.fenris159.edup-nhoe-installer
 Terminal=false
 Categories=Game;
+StartupWMClass=edup-nhoe-installer

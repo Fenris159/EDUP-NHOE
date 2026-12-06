@@ -27,6 +27,15 @@ bool Near(float a, float b, float eps = 0.002f) {
   return std::fabs(a - b) <= eps;
 }
 
+void TestControllerDeviceIds() {
+  for (const auto& example : {std::pair{"Auto", "auto"}, std::pair{"WIN:0A", "win:0a"},
+                              std::pair{"LiNuX:A1b2", "linux:a1b2"}, std::pair{"win:zz", "invalid"}}) {
+    const auto ini = std::string("[Controller]\nDeviceId=") + example.first + "\n";
+    const auto settings = edtrace::ParseHapticsConfigIni(ini.data(), ini.size());
+    Check(std::strcmp(settings.controller_device.data(), example.second) == 0, "DeviceId resolves its canonical target");
+  }
+}
+
 void TestMissingAndLegacyDefaults() {
   const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
   Check(!empty.onfoot_enabled, "missing INI keeps OnFoot disabled");
@@ -415,6 +424,7 @@ void TestShipWeaponAndScoAspectScales() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestControllerDeviceIds();
   TestMissingAndLegacyDefaults();
   TestFullParsingEdgeCasesAndBoms();
   if (argc > 1 && argv[1] && argv[1][0]) TestShippedTemplateFile(argv[1]);

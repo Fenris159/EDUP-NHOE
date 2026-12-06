@@ -283,31 +283,52 @@ DWORD Start(const AuthoredTriggerFixtureTargets& targets, bool controlled) noexc
   const auto initialization = MH_Initialize();
   if (initialization != MH_OK && initialization != MH_ERROR_ALREADY_INITIALIZED)
     return Fail(ERROR_NOT_SUPPORTED);
+  std::array<void*, 5> created{};
+  std::size_t created_count = 0;
+  auto cleanup_created = [&]() noexcept {
+    for (std::size_t i = 0; i < created_count; ++i) MH_RemoveHook(created[i]);
+    created_count = 0;
+    installed_mask.store(0, std::memory_order_release);
+  };
   void* trampoline = nullptr;
   if (MH_CreateHook(reinterpret_cast<void*>(targets.common_init), Bits(&Initialize), &trampoline) != MH_OK)
     return Fail(ERROR_NOT_SUPPORTED);
+  created[created_count++] = reinterpret_cast<void*>(targets.common_init);
   original_init.store(Function<Init>(trampoline), std::memory_order_release);
   installed_mask.fetch_or(1, std::memory_order_relaxed);
-  if (MH_CreateHook(reinterpret_cast<void*>(targets.frame_update), Bits(&Update), &trampoline) != MH_OK)
+  if (MH_CreateHook(reinterpret_cast<void*>(targets.frame_update), Bits(&Update), &trampoline) != MH_OK) {
+    cleanup_created();
     return Fail(ERROR_NOT_SUPPORTED);
+  }
+  created[created_count++] = reinterpret_cast<void*>(targets.frame_update);
   original_frame.store(Function<Frame>(trampoline), std::memory_order_release);
   installed_mask.fetch_or(2, std::memory_order_relaxed);
-  if (MH_CreateHook(reinterpret_cast<void*>(targets.term), Bits(&Terminate), &trampoline) != MH_OK)
+  if (MH_CreateHook(reinterpret_cast<void*>(targets.term), Bits(&Terminate), &trampoline) != MH_OK) {
+    cleanup_created();
     return Fail(ERROR_NOT_SUPPORTED);
+  }
+  created[created_count++] = reinterpret_cast<void*>(targets.term);
   original_term.store(Function<Term>(trampoline), std::memory_order_release);
   installed_mask.fetch_or(4, std::memory_order_relaxed);
   if (targets.consume) {
-    if (MH_CreateHook(reinterpret_cast<void*>(targets.consume), Bits(&ObserveConsume), &trampoline) != MH_OK)
+    if (MH_CreateHook(reinterpret_cast<void*>(targets.consume), Bits(&ObserveConsume), &trampoline) != MH_OK) {
+      cleanup_created();
       return Fail(ERROR_NOT_SUPPORTED);
+    }
+    created[created_count++] = reinterpret_cast<void*>(targets.consume);
     original_consume.store(Function<Consume>(trampoline), std::memory_order_release);
     installed_mask.fetch_or(8, std::memory_order_relaxed);
-    if (MH_QueueEnableHook(reinterpret_cast<void*>(targets.consume)) != MH_OK) return Fail(ERROR_NOT_SUPPORTED);
+    if (MH_QueueEnableHook(reinterpret_cast<void*>(targets.consume)) != MH_OK) {
+      cleanup_created();
+      return Fail(ERROR_NOT_SUPPORTED);
+    }
   }
   bool execute_hooked = false;
   if (targets.motion_execute) {
     if (MH_CreateHook(reinterpret_cast<void*>(targets.motion_execute), Bits(&ScaleMotionExecute), &trampoline) == MH_OK) {
       original_execute.store(Function<Execute>(trampoline), std::memory_order_release);
       if (MH_QueueEnableHook(reinterpret_cast<void*>(targets.motion_execute)) == MH_OK) {
+        created[created_count++] = reinterpret_cast<void*>(targets.motion_execute);
         installed_mask.fetch_or(16, std::memory_order_relaxed);
         execute_hooked = true;
       } else {
@@ -322,6 +343,7 @@ DWORD Start(const AuthoredTriggerFixtureTargets& targets, bool controlled) noexc
     for (const auto address : {targets.common_init, targets.frame_update, targets.term})
       MH_QueueDisableHook(reinterpret_cast<void*>(address));
     MH_ApplyQueued();
+    cleanup_created();
   };
   for (const auto address : {targets.common_init, targets.frame_update, targets.term}) {
     if (MH_QueueEnableHook(reinterpret_cast<void*>(address)) != MH_OK) {

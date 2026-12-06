@@ -35,6 +35,7 @@ int wmain(int argc, wchar_t** argv) {
   Write(root / current / status);
   Write(root / live / status);
   Write(old_reused_pid / status);
+  Write(old_reused_pid / L"controller-routing.log");
   Write(old_reused_pid / L"macos-haptics-status.json");
   Write(old_reused_pid / L"macos-haptics-status-1.json");
   Write(old_reused_pid / (L"native-gain-" + pid + L".jsonl"));

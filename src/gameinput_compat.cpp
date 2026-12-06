@@ -21,7 +21,6 @@ using BasicFn = HRESULT (WINAPI*)(void*, void*);
 static_assert(sizeof(APP_LOCAL_DEVICE_ID) == 32 && sizeof(Params) == 16);
 static_assert(std::atomic<CapsFn>::is_always_lock_free && std::atomic<RumbleFn>::is_always_lock_free &&
               std::atomic<BasicFn>::is_always_lock_free);
-constexpr DWORD kVendor = kEliteSeries2Vendor, kProduct = kEliteSeries2Product;
 constexpr DWORD kSteamVendor = kSteamVirtualVendor, kSteamProduct = kSteamVirtualProduct;
 constexpr std::size_t kCapacity = 16, kBasicRva = 0x64d20;
 constexpr std::array<unsigned char, 32> kBasicSignature{{
@@ -45,7 +44,9 @@ bool overflowed = false, started = false, stopping = false;
 bool hooks_enabled = false;
 bool initial_failed = false;
 DWORD initial_failure_reason = ERROR_SUCCESS;
-ULONGLONG initial_fence_tick = 0;
+ULONGLONG initial_fence_tick = 0, native_fence_tick = 0;
+ULONGLONG last_hid_poll_tick = 0;
+std::uint64_t last_hid_poll_generation = 0;
 std::atomic<DWORD> attempted{0};
 DWORD error = ERROR_NOT_READY;
 gi::IGameInput* input = nullptr;
@@ -149,11 +150,11 @@ CompatSelection EvaluateSelection(const std::array<Device*, kCapacity>& snapshot
     view.product = device->GetProductId();
     view.native_motors = NativeMotors(device);
   }
-  const bool cached_exclusive = GameInputCompatHidExclusivePhysicalElite();
-  auto selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
+  const bool cached_exclusive = GameInputCompatHidExclusivePhysicalXbox();
+  auto selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
   if (allow_sync_probe && selection.index == static_cast<std::size_t>(-1) && selection.matches > 1 && !cached_exclusive) {
-    if (GameInputCompatHidProbeExclusiveElite()) {
-      selection = SelectEliteCompatDevice(views.data(), views.size(), overflow, true);
+    if (GameInputCompatHidProbeExclusiveXbox()) {
+      selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, true);
     }
   }
   return selection;
@@ -277,6 +278,7 @@ HRESULT WINAPI BasicOutput(void* self, void* pointer) noexcept {
       } else {
         error = static_cast<DWORD>(result);
         if (waiting == Phase::AwaitHidFence) AbortInitial(error);
+        else if (waiting == Phase::AwaitNativeFence) { phase = Phase::Native; SetEvent(fence_event); }
       }
       ReleaseSRWLockExclusive(&operation); SetLastError(outgoing); return result;
     }
@@ -375,7 +377,7 @@ void StopHid() noexcept {
   phase = Phase::ClosingHid;
   GameInputCompatHidStop();
   if (GameInputCompatHidGetStats().started) { error = ERROR_TIMEOUT; return; }
-  phase = Phase::AwaitNativeFence; NativeFence();
+  phase = Phase::AwaitNativeFence; native_fence_tick = GetTickCount64(); NativeFence();
 }
 void ReleaseSelected() noexcept {
   ClearHeld();
@@ -461,6 +463,12 @@ void GameInputCompatPoll() noexcept {
   if (!started || stopping) { ReleaseSRWLockExclusive(&operation); SetLastError(incoming); return; }
   if (phase == Phase::AwaitHidFence && GetTickCount64() - initial_fence_tick >= 1000)
     AbortInitial(ERROR_TIMEOUT);
+  if (phase == Phase::AwaitNativeFence &&
+      (GetTickCount64() - native_fence_tick >= 1000 || !selected || !selected->IsConnected())) {
+    phase = Phase::Native;
+    SetEvent(fence_event);
+    ReleaseSelected();
+  }
   if (phase == Phase::AbortingInitial) FinishInitialAbort();
   if (initial_failed) { ReleaseSRWLockExclusive(&operation); SetLastError(incoming); return; }
   Device* candidate = Unique();
@@ -472,7 +480,10 @@ void GameInputCompatPoll() noexcept {
   if (selected && (candidate != selected || !Identity(selected, nullptr, true) ||
       ((phase == Phase::Hid || phase == Phase::AwaitHidFence) && !GameInputCompatHidReady()))) {
     if (phase != Phase::Native) StopHid();
-    if (phase == Phase::Native) ReleaseSelected();
+    if (phase == Phase::Native) {
+      if (GameInputCompatHidGetStats().started) GameInputCompatHidStop();
+      ReleaseSelected();
+    }
   }
   if (candidate == selected) selection_generation = generation.load(std::memory_order_acquire);
   if (phase == Phase::Native && candidate) {
@@ -487,15 +498,35 @@ void GameInputCompatPoll() noexcept {
         selected_slot = selected->GetXInputDeviceIndex(&slot_index) ? slot_index : 0;
         selected_alias = selected_vendor == kSteamVendor && selected_product == kSteamProduct;
         selection_generation = generation.load(std::memory_order_acquire);
-        if (!GameInputCompatHidGetStats().started) GameInputCompatHidStart(kVendor, kProduct);
-        GameInputCompatHidPoll();
+        // Preserve the tested secondary-slot Elite route without sending to a
+        // different Xbox family behind a secondary virtual pad.
+        const DWORD physical_product = selected_alias ? (selected_slot ? kEliteSeries2Product : 0) : selected_product;
+        const auto current_generation = generation.load(std::memory_order_acquire);
+        const auto now = GetTickCount64();
+        if (!GameInputCompatHidGetStats().started) {
+          GameInputCompatHidStart(physical_product, selected_alias);
+          last_hid_poll_tick = now;
+          last_hid_poll_generation = current_generation;
+        } else if (current_generation != last_hid_poll_generation || now - last_hid_poll_tick >= 500) {
+          GameInputCompatHidPoll();
+          last_hid_poll_tick = now;
+          last_hid_poll_generation = current_generation;
+        }
         if (GameInputCompatHidReady()) {
-          ClearHeld(); phase = Phase::AwaitHidFence; initial_fence_tick = GetTickCount64(); NativeFence();
+          ClearHeld(); phase = Phase::AwaitHidFence; initial_fence_tick = now; NativeFence();
         }
         else error = GameInputCompatHidGetStats().error;
       }
     } else error = ERROR_NOT_FOUND;
-  } else if (phase == Phase::Hid || phase == Phase::AwaitHidFence) GameInputCompatHidPoll();
+  } else if (phase == Phase::Hid || phase == Phase::AwaitHidFence) {
+    const auto current_generation = generation.load(std::memory_order_acquire);
+    const auto now = GetTickCount64();
+    if (current_generation != last_hid_poll_generation || now - last_hid_poll_tick >= 500) {
+      GameInputCompatHidPoll();
+      last_hid_poll_tick = now;
+      last_hid_poll_generation = current_generation;
+    }
+  }
   RefreshHeld();
   if (candidate) candidate->Release();
   ReleaseSRWLockExclusive(&operation); SetLastError(incoming);

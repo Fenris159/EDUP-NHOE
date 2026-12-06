@@ -218,6 +218,7 @@ class OnFootHaptics {
   float ship_size_ = 0.0f;
   bool ship_shield_known_ = false;
   bool ship_shield_percent_scale_ = false;
+  std::array<bool, 15> rtpc_percent_scale_{};
   float ship_shield_strength_ = 1.0f;
   float drone_task_progress_ = 0.0f;
   float motherlode_scan_prop_ = 0.0f;

@@ -149,16 +149,20 @@ struct InstallOptions {
     bool replace_foreign = false;
     bool reset_config = false;
     bool repair = false;
+    std::optional<std::string> controller_device;
 };
 struct InstallStatus {
     std::string version;
     std::string proxy;
     bool foreign = false;
+    bool can_replace_foreign = false;
     bool damaged_proxy = false;
     bool legacy_config = false;
     bool receipt = false;
     bool recovery_pending = false;
 };
+std::optional<std::string> saved_controller(const fs::path& game);
+void save_controller(const fs::path& game, std::string_view id);
 InstallStatus install_status(const fs::path& game);
 std::optional<fs::path> managed_folder(const fs::path& selected);
 std::vector<std::string> verify_install(const fs::path& game);

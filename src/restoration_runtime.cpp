@@ -18,6 +18,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/motor_ownership.hpp"
 #include "edtrace/natural_probe.hpp"
 #include "edtrace/gameinput_output.hpp"
+#include "edtrace/gameinput_release.hpp"
 #include "edtrace/gameinput_compat.hpp"
 #include "edtrace/gameinput_compat_hid.hpp"
 #include "edtrace/authored_triggers.hpp"
@@ -33,13 +34,16 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include <bcrypt.h>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <cwchar>
+#include <utility>
 
 namespace edtrace { namespace {
 INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 HANDLE stop_event = nullptr, done_event = nullptr, error_event = nullptr;
+std::atomic<bool> events_ready{false};
 std::atomic<DWORD> shutdown_error{0};
 std::atomic<DWORD> start_error{ERROR_NOT_READY};
 std::atomic<bool> profile_match{false}, stopped{false};
@@ -57,8 +61,6 @@ std::atomic<DWORD> onfoot_trace_error{0};
 #ifdef ED_CROSSOVER_COMPAT
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
 #endif
-constexpr char gameinput_runtime_sha256[] = "156030ed7928791df36ab9033061a151be61251054c45cf3ae65cd460509b04e";
-constexpr char gameinput_helper_sha256[] = "d5d34853ccc9d9f8f19644cf71ffba625d0575bbb80ab19fbc2882b632aee174";
 using GetCapabilitiesFn = DWORD (WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
 
 template <typename T> T Symbol(HMODULE module, const char* name) noexcept {
@@ -196,22 +198,29 @@ void ApplyNativeConfig(const HapticsConfig& config) noexcept {
   SetNativeMotionCategoryScales(config.native);
 }
 void SaveStatus() noexcept {
+  if (log_directory.empty()) return;
   try {
     const auto s = RestorationGetStatus();
+    const auto routing = GameInputOutputGetRoutingSnapshot();
     const auto supplemental = GetOnFootRuntimeStats();
     const auto trace_stats = GetOnFootEventTraceStats();
 #ifdef ED_CROSSOVER_COMPAT
     const auto mac = MacOutputGetStats();
 #endif
+    const char* active_output = "xinput";
+    if (routing.linux_output && routing.linux_motors) {
+      active_output = routing.linux_direct_hid ? "linux-hid" : "linux-sdl";
+    } else if (s.gameinput_selected) {
+      active_output = s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput";
+    } else if (routing.explicit_choice) {
+      active_output = "saved-quiet";
+    }
+#ifdef ED_CROSSOVER_COMPAT
+    if (mac.active) active_output = "macos-corehaptics";
+    else if (mac.blocks_fallback) active_output = "macos-handoff";
+#endif
     const std::string text = std::string("{\"schema\":8,\"build\":\"" EDUP_BUILD_IDENTITY "\",\"host\":\"dinput8\",\"output\":\"") +
-#ifdef ED_CROSSOVER_COMPAT
-      (mac.active ? "macos-corehaptics" : mac.blocks_fallback ? "macos-handoff" :
-#endif
-      (s.gameinput_selected ? (s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput") : "xinput")
-#ifdef ED_CROSSOVER_COMPAT
-      )
-#endif
-      + "\",\"profile_match\":" + std::to_string(s.profile_match) +
+      active_output + "\",\"profile_match\":" + std::to_string(s.profile_match) +
       ",\"resolution_mode\":\"" + resolution_mode + "\"" +
       ",\"resolution_stage\":\"" + resolution_stage + "\"" +
       ",\"exact_hash_match\":" + std::to_string(exact_hash_match.load(std::memory_order_acquire)) +
@@ -314,14 +323,120 @@ void SaveStatus() noexcept {
 #endif
       + "}\n";
     HANDLE file = CreateFileW((log_directory + L"\\restoration-status.json").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file != INVALID_HANDLE_VALUE) { DWORD count = 0; WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &count, nullptr); CloseHandle(file); }
   } catch (...) { /* Diagnostic I/O cannot change forwarding. */ }
 }
+
+struct ControllerRoutingLog {
+  static constexpr unsigned limit = 256;
+  const std::uint64_t started = GetTickCount64();
+  const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_host_version") != nullptr;
+  std::string previous;
+  unsigned entries = 0;
+  bool unavailable = false;
+};
+
+const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputCompatHidStats& hid) noexcept {
+  if (compat.ready) return "ready";
+  if (compat.initial_failure) return "handoff-failed";
+  if (compat.pending_stop) return "stopping";
+  if (compat.waiting_native_zero) return "waiting-for-native-stop";
+  if (hid.error == ERROR_ACCESS_DENIED) return "permission-denied";
+  if (hid.error == ERROR_DUP_NAME || compat.matches > 1) return "ambiguous-device";
+  if (hid.error == ERROR_REVISION_MISMATCH) return "hid-profile-mismatch";
+  if (hid.error == ERROR_NOT_FOUND) return "no-matching-hid-endpoint";
+  if (hid.error == ERROR_WRITE_FAULT) return "hid-write-failed";
+  if (!compat.started) return "unavailable";
+  if (!compat.matches) return "no-supported-device-for-hid";
+  return hid.started ? "connecting" : "not-started";
+}
+
+void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool focused, bool output_ready) noexcept {
+  if (log.unavailable || log.entries == ControllerRoutingLog::limit || log_directory.empty()) return;
+  try {
+    const auto snapshot = GameInputOutputGetRoutingSnapshot();
+    const auto compat = GameInputCompatGetStats();
+    const auto hid = GameInputCompatHidGetStats();
+    const auto failure = start_error.load();
+    const auto initialization_error = gameinput_error.load();
+    DWORD selected_motors = 0;
+    std::string devices;
+    for (const auto& device : snapshot.devices) {
+      if (!device.connection) continue;
+      if (device.selected) selected_motors = device.motor_mask;
+      char details[128];
+      std::snprintf(details, sizeof(details), " pad={connection=%u vid:pid=%04x:%04x slot=%d motor_mask=%lu selected=%u}",
+                    device.connection, static_cast<unsigned>(device.vendor), static_cast<unsigned>(device.product),
+                    device.xinput_slot, static_cast<unsigned long>(device.motor_mask), device.selected ? 1u : 0u);
+      devices += details;
+    }
+    const char* route = "xinput-two-motor";
+    const char* reason = "no-selected-gameinput-device";
+    if (snapshot.linux_output && snapshot.linux_motors) {
+      route = snapshot.linux_direct_hid ? "linux-hid-four-motor" :
+          snapshot.linux_motors == 15 ? "linux-sdl-four-motor" : "linux-sdl-two-motor";
+      reason = "saved-controller-present";
+    } else if ((selected_motors & 15u) == 15u) {
+      route = compat.ready ? "hid-four-motor" : "gameinput-four-motor";
+      reason = compat.ready ? "verified-hid-endpoint" : "gameinput-reports-four-motors";
+    } else if (selected_motors & 3u) {
+      route = (selected_motors & 12u) ? "gameinput-three-motor" : "gameinput-two-motor";
+      reason = "gameinput-missing-trigger-capability";
+    } else if (snapshot.overflowed || snapshot.matches > 1) reason = "ambiguous-gameinput-device";
+    else if (snapshot.explicit_choice) {
+      route = "inactive";
+      reason = snapshot.linux_error ? "saved-controller-companion-launch-failed" :
+          snapshot.linux_backend_error == 2 ? "saved-controller-sdl-unavailable" :
+          snapshot.linux_backend_error == 1 ? "saved-controller-sdl-output-rejected" : "saved-controller-unavailable";
+    }
+    else if (std::strcmp(controller_output_mode, "xinput") == 0) reason = "configured-xinput";
+    else if (!snapshot.initialized) reason = "gameinput-unavailable";
+#ifdef ED_CROSSOVER_COMPAT
+    const auto mac = MacOutputGetStats();
+    if (mac.active) { route = "macos-four-motor"; reason = "native-companion-ready"; }
+    else if (mac.blocks_fallback) { route = "inactive"; reason = "native-companion-handoff"; }
+#endif
+    if (snapshot.explicit_choice && std::strcmp(route, "xinput-two-motor") == 0) route = "inactive";
+    if (stopped.load() || failure) { route = "inactive"; reason = failure ? "runtime-error" : "session-ended"; }
+    else if (!focused) { route = "inactive"; reason = "game-not-focused"; }
+    else if (!output_ready) { route = "inactive"; reason = "game-output-unavailable"; }
+    else if (!(slot_mask & 1u) && std::strcmp(route, "xinput-two-motor") == 0) {
+      route = "inactive"; reason = "no-connected-primary-xinput-slot";
+    }
+
+    std::string entry = std::string("stage=") + startup_stage + " wine=" + std::to_string(log.wine) + " mode=" + controller_output_mode +
+      " route=" + route + " reason=" + reason + " xinput_slot_mask=" + std::to_string(slot_mask) +
+      " runtime_error=" + std::to_string(failure) + " gameinput_attempted=" + std::to_string(gameinput_attempted) +
+      " gameinput_error=" + std::to_string(initialization_error) + " gameinput_matches=" + std::to_string(snapshot.matches) +
+      " linux_companion_error=" + std::to_string(snapshot.linux_error) +
+      " hid=" + HidRoutingState(compat, hid) + " compat_error=" + std::to_string(compat.error) +
+      " compat_matches=" + std::to_string(compat.matches) + " compat_slot=" + std::to_string(compat.slot) +
+      " steam_alias=" + std::to_string(compat.steam_virtual_alias) + " native_motor_mask=" + std::to_string(compat.native_motors) +
+      " handoff_error=" + std::to_string(compat.initial_failure_reason) + " hid_error=" + std::to_string(hid.error) +
+      " hid_physical_product=" + std::to_string(hid.physical_product) +
+      " hid_write_error=" + std::to_string(hid.last_write_error) + devices;
+    if (entry == log.previous) return;
+    std::string text;
+    if (!log.entries) text = "EDUP-NHOE controller routing build=" EDUP_BUILD_IDENTITY "\n";
+    text += "ms=" + std::to_string(GetTickCount64() - log.started) + " " + entry + "\n";
+    if (log.entries + 1 == ControllerRoutingLog::limit) text += "Controller routing log limit reached\n";
+    const HANDLE file = CreateFileW((log_directory + L"\\controller-routing.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
+                                    nullptr, log.entries ? OPEN_EXISTING : CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { log.unavailable = true; return; }
+    DWORD written = 0;
+    log.unavailable = !WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) || written != text.size();
+    CloseHandle(file);
+    log.previous = std::move(entry);
+    ++log.entries;
+  } catch (...) { log.unavailable = true; }
+}
+
 DWORD WINAPI Run(void*) noexcept {
   DWORD result = ERROR_SUCCESS;
   std::wstring onfoot_marker;
   CaptureRequest capture_claim;
+  ControllerRoutingLog controller_log;
   try {
     std::array<wchar_t, 32768> temporary{};
     const DWORD count = GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
@@ -331,8 +446,9 @@ DWORD WINAPI Run(void*) noexcept {
     FILETIME time{}; GetSystemTimeAsFileTime(&time);
     const auto stamp = (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     const auto session = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(stamp);
-    log_directory = parent + L"\\" + session;
-    if (!CreateDirectoryW(log_directory.c_str(), nullptr)) throw GetLastError();
+    const auto candidate_directory = parent + L"\\" + session;
+    if (!CreateDirectoryW(candidate_directory.c_str(), nullptr)) throw GetLastError();
+    log_directory = candidate_directory;
     PruneDiagnosticSessions(parent, session);
     const auto executable = Path(nullptr);
     const std::string exe_sha256 = Hash(executable);
@@ -365,18 +481,23 @@ DWORD WINAPI Run(void*) noexcept {
       Sleep(20);
     }
     ApplyNativeConfig(config);
+    const std::string_view controller_id(config.controller_device.data());
+    const bool explicit_controller = controller_id != "auto";
+    const bool windows_controller = controller_id.substr(0, kWindowsControllerPrefix.size()) == kWindowsControllerPrefix;
+    GameInputOutputConfigure(controller_id, directory);
     std::array<wchar_t,16> output_mode{};
     for (std::size_t i = 0; i + 1 < output_mode.size() && config.controller_output[i]; ++i) {
       output_mode[i] = static_cast<wchar_t>(static_cast<unsigned char>(config.controller_output[i]));
     }
 #ifdef ED_CROSSOVER_COMPAT
     const auto preference = ParseMacOutputPreference(output_mode.data());
-    const bool use_gameinput = preference.gameinput;
+    const bool use_gameinput = explicit_controller ? windows_controller : preference.gameinput;
     controller_output_mode = preference.name;
 #else
-    const bool use_gameinput = _wcsicmp(output_mode.data(),L"xinput") != 0;
+    const bool use_gameinput = explicit_controller ? windows_controller : _wcsicmp(output_mode.data(),L"xinput") != 0;
     controller_output_mode = use_gameinput ? "auto" : "xinput";
 #endif
+    if (explicit_controller) controller_output_mode = "saved";
     if (!use_gameinput) gameinput_error.store(ERROR_NOT_SUPPORTED);
     startup_stage = "xinput_backend";
     std::array<wchar_t, 32768> system{};
@@ -494,7 +615,7 @@ DWORD WINAPI Run(void*) noexcept {
 #ifdef ED_CROSSOVER_COMPAT
     startup_stage = "macos_bridge";
     SaveStatus();
-    MacOutputStart(directory,log_directory,preference.native);
+    if (!explicit_controller) MacOutputStart(directory,log_directory,preference.native);
 #endif
     startup_stage = "natural_gain";
     if (!MotorHeadroomReady()) throw MotorHeadroomGetStats().installation_error;
@@ -508,17 +629,21 @@ DWORD WINAPI Run(void*) noexcept {
       XINPUT_CAPABILITIES capability{};
       const auto gain = NaturalRestorationGetStatus();
       if (gain.error) throw gain.error;
-      bool slot0_connected = false;
       unsigned connected_slots = 0;
+      unsigned slot_mask = 0;
       for (DWORD slot = 0; slot < 4; ++slot) {
         if (capabilities(slot, 0, &capability) == ERROR_SUCCESS) {
           ++connected_slots;
-          if (slot == 0) slot0_connected = true;
+          slot_mask |= 1u << slot;
         }
       }
-      const bool connected = slot0_connected || (connected_slots > 0 && GameInputCompatGetStats().ready);
       DWORD foreground_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
       const bool focused = foreground_pid == GetCurrentProcessId();
+      const bool output_bound = XInputOutputRefresh();
+      bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
+#ifndef ED_CROSSOVER_COMPAT
+      connected = GameInputOutputPoll(gain.enabled && output_bound, focused, slot_mask) || connected;
+#endif
       bool output_connected = connected;
       bool haptic_focused = focused;
 #ifdef ED_VR_HAPTICS_MIRROR
@@ -529,17 +654,15 @@ DWORD WINAPI Run(void*) noexcept {
       output_connected = VrOutputPoll(gain.enabled,focused) || connected;
       haptic_focused = focused || VrOutputGetStats().focused;
 #endif
-      const bool output_bound = XInputOutputRefresh();
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
-      AuthoredTriggersSetReady(gain.enabled && output_connected && haptic_focused && output_bound);
-      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound,output_connected,focused,connected_slots==1);
-#else
-      GameInputOutputPoll(gain.enabled && connected && output_bound, focused);
-      AuthoredTriggersSetReady(gain.enabled && output_connected && haptic_focused && output_bound);
-      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, focused);
 #endif
-      const bool feedback_ready = gain.enabled && output_connected && haptic_focused && output_bound;
+      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, focused,
+                           connected_slots == 1, explicit_controller);
+      const bool route_ready = XInputOutputGetStats().ready;
+      AuthoredTriggersSetReady(route_ready);
+      if (!control_ticks) SaveControllerRouting(controller_log, slot_mask, focused, gain.enabled && output_bound);
+      const bool feedback_ready = route_ready;
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
                          sco_allowed && feedback_ready);
@@ -586,7 +709,7 @@ DWORD WINAPI Run(void*) noexcept {
             status_changed = true;
           }
           if (trigger_capture_active &&
-              (!request_active || trigger_capture.time_limit_reached ||
+              (!request_active || trigger_capture.limit_reached || trigger_capture.time_limit_reached ||
                trigger_capture.logging_error || trigger_capture.stopped)) {
             if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
             trigger_capture_active = false;
@@ -671,6 +794,7 @@ DWORD WINAPI Run(void*) noexcept {
   if (!NaturalRestorationGetStatus().owns_change) XInputOutputEndShutdown();
 #endif
   stopped.store(true, std::memory_order_release); SaveStatus();
+  SaveControllerRouting(controller_log, 0, false, false);
   bool failed = start_error.load() != ERROR_SUCCESS || shutdown_error.load() != ERROR_SUCCESS;
 #ifdef ED_CROSSOVER_COMPAT
   failed = failed || output_restore_error.load() != ERROR_SUCCESS ||
@@ -685,10 +809,23 @@ BOOL CALLBACK Start(PINIT_ONCE, PVOID context, PVOID*) noexcept {
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                          reinterpret_cast<LPCWSTR>(self), &pinned)) { start_error.store(GetLastError()); return TRUE; }
   wchar_t name[100]{};
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Stop"); stop_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Done"); done_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Error"); error_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  if (!stop_event || !done_event || !error_event) { start_error.store(GetLastError()); return TRUE; }
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Stop");
+  HANDLE local_stop = CreateEventW(nullptr, TRUE, FALSE, name);
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Done");
+  HANDLE local_done = CreateEventW(nullptr, TRUE, FALSE, name);
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Error");
+  HANDLE local_error = CreateEventW(nullptr, TRUE, FALSE, name);
+  if (!local_stop || !local_done || !local_error) {
+    start_error.store(GetLastError());
+    if (local_stop) CloseHandle(local_stop);
+    if (local_done) CloseHandle(local_done);
+    if (local_error) CloseHandle(local_error);
+    return TRUE;
+  }
+  stop_event = local_stop;
+  done_event = local_done;
+  error_event = local_error;
+  events_ready.store(true, std::memory_order_release);
   HANDLE thread = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr);
   if (thread) CloseHandle(thread);
   else { start_error.store(GetLastError()); SetEvent(error_event); SetEvent(done_event); }
@@ -701,7 +838,8 @@ void RequestRestorationStart(HMODULE self) noexcept {
   const auto incoming = GetLastError(); InitOnceExecuteOnce(&once, Start, self, nullptr); SetLastError(incoming);
 }
 DWORD RestorationStop(DWORD timeout_ms) noexcept {
-  if (!stop_event || !done_event) return ERROR_NOT_READY;
+  if (!events_ready.load(std::memory_order_acquire) || !stop_event || !done_event || !error_event)
+    return ERROR_NOT_READY;
   SetEvent(stop_event);
   const HANDLE events[]{done_event,error_event};
   const DWORD wait = WaitForMultipleObjects(2,events,FALSE,timeout_ms);

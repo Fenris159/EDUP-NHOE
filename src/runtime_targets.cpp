@@ -270,7 +270,7 @@ bool FindExportRva(const PeLayout& pe, TargetMemoryReader reader, void* ctx,
       return false;
     }
     const std::uintptr_t rva = ReadU32(fn_buf.data());
-    if (rva >= pe.export_dir.rva && rva < pe.export_dir.rva + pe.export_dir.size) return false;
+    if (rva >= pe.export_dir.rva && rva - pe.export_dir.rva < pe.export_dir.size) return false;
     if (!pe.InCode(rva, 16)) return false;
     func_rva = rva;
     return true;
@@ -1972,7 +1972,7 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
                             if (std::memcmp(data + i, kXInputStr, kXInputStrLen) != 0) return;
                             const std::uintptr_t rva = chunk_rva + i;
                             if (pe.import_dir.rva && rva >= pe.import_dir.rva &&
-                                rva < pe.import_dir.rva + pe.import_dir.size) {
+                                rva - pe.import_dir.rva < pe.import_dir.size) {
                               return;
                             }
                             if (xinput_str_rvas.size() < 16) xinput_str_rvas.push_back(rva);

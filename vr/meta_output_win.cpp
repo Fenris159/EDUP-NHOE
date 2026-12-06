@@ -32,8 +32,12 @@ struct Lifetime { Session session=nullptr; bool destroyed=false; };
 SRWLOCK session_lock=SRWLOCK_INIT;
 std::array<Lifetime,64> lifetimes{};
 Session session=nullptr;
-bool render_known=false,was_owned=false,stopped=false,shutdown_seen=false;
-std::uint64_t rendered=0,next_scan=0,retry_after=0;
+std::atomic<Session> active_session{nullptr};
+std::atomic<bool> render_known{false};
+std::atomic<std::uint64_t> rendered{0};
+bool was_owned=false,emitting=false,stopped=false,shutdown_seen=false;
+unsigned contention_misses=0;
+std::uint64_t next_scan=0,retry_after=0;
 GetStatus get_status=nullptr;
 SetVibration set_vibration=nullptr;
 std::array<Frame,3> original_frames{};
@@ -64,29 +68,49 @@ Lifetime* Find(Session value,bool allocate) noexcept {
 void Relinquish(bool release=true) noexcept {
   // An inactive adapter cannot continually zero the selected adapter's motors.
   if(was_owned&&session&&set_vibration) {
-    const auto left=set_vibration(session,kLeftTouch,0,0);
-    const auto right=set_vibration(session,kRightTouch,0,0);
-    if(left>=0&&right>=0) VrOutputAcknowledgeStop(static_cast<DWORD>(VrBackend::Meta));
-    else error.store(ERROR_WRITE_FAULT);
-    stops.fetch_add(1,std::memory_order_relaxed);
+    if(emitting) {
+      const auto left=set_vibration(session,kLeftTouch,0,0);
+      const auto right=set_vibration(session,kRightTouch,0,0);
+      if(left>=0&&right>=0) {
+        emitting=false;
+        VrOutputAcknowledgeStop(static_cast<DWORD>(VrBackend::Meta));
+      } else error.store(ERROR_WRITE_FAULT);
+      stops.fetch_add(1,std::memory_order_relaxed);
+    } else {
+      VrOutputAcknowledgeStop(static_cast<DWORD>(VrBackend::Meta));
+    }
   }
-  was_owned=false; owned.store(false,std::memory_order_release);
+  was_owned=false; emitting=false; contention_misses=0; owned.store(false,std::memory_order_release);
   if(release) { VrBridgeFrame frame{}; VrOutputReadFrame(static_cast<DWORD>(VrBackend::Meta),FALSE,&frame); }
 }
 void Observe(Session value,bool created) noexcept {
   if(!value||!observing.load(std::memory_order_acquire)) return;
+  if(!created&&active_session.load(std::memory_order_acquire)==value) {
+    rendered.store(Now(),std::memory_order_release);
+    render_known.store(true,std::memory_order_release);
+    return;
+  }
   AcquireSRWLockExclusive(&session_lock);
   if(!observing.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&session_lock); return; }
   if(shutdown_seen&&!created) { ReleaseSRWLockExclusive(&session_lock); return; }
   auto* lifetime=Find(value,true);
-  if(!lifetime) { Relinquish(); error.store(ERROR_BUFFER_OVERFLOW); observing.store(false); }
-  else if(created||!lifetime->destroyed) {
+  if(!lifetime) {
+    active_session.store(nullptr,std::memory_order_release);
+    render_known.store(false,std::memory_order_release);
+    Relinquish(); error.store(ERROR_BUFFER_OVERFLOW); observing.store(false);
+  } else if(created||!lifetime->destroyed) {
     if(created) { lifetime->destroyed=false; shutdown_seen=false; }
     if(session!=value) {
-      Relinquish(); session=value; retry_after=0; render_known=false;
+      active_session.store(nullptr,std::memory_order_release);
+      render_known.store(false,std::memory_order_release);
+      Relinquish(); session=value; retry_after=0;
+      active_session.store(value,std::memory_order_release);
       has_session.store(true); sessions.fetch_add(1);
     }
-    if(!created) { rendered=Now(); render_known=true; }
+    if(!created) {
+      rendered.store(Now(),std::memory_order_release);
+      render_known.store(true,std::memory_order_release);
+    }
   }
   ReleaseSRWLockExclusive(&session_lock);
 }
@@ -114,7 +138,9 @@ void __cdecl Destroyed(Session value) noexcept {
     if(auto* lifetime=Find(value,true)) lifetime->destroyed=true;
     else { error.store(ERROR_BUFFER_OVERFLOW); observing.store(false); }
     if(session==value) {
-      Relinquish(); session=nullptr; render_known=false;
+      active_session.store(nullptr,std::memory_order_release);
+      render_known.store(false,std::memory_order_release);
+      Relinquish(); session=nullptr;
       has_session.store(false); focused.store(false);
     }
   }
@@ -124,9 +150,11 @@ void __cdecl Destroyed(Session value) noexcept {
 void __cdecl ShutdownRuntime() noexcept {
   const DWORD incoming=GetLastError();
   AcquireSRWLockExclusive(&session_lock);
+  active_session.store(nullptr,std::memory_order_release);
+  render_known.store(false,std::memory_order_release);
   Relinquish();
   for(auto& lifetime:lifetimes) if(lifetime.session) lifetime.destroyed=true;
-  shutdown_seen=true; session=nullptr; render_known=false;
+  shutdown_seen=true; session=nullptr;
   has_session.store(false); focused.store(false);
   ReleaseSRWLockExclusive(&session_lock);
   SetLastError(incoming); original_shutdown();
@@ -186,14 +214,22 @@ void MetaOutputPoll() noexcept {
     if(snapshot!=INVALID_HANDLE_VALUE) {
       MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry); unsigned count=0;
       if(Module32FirstW(snapshot,&entry)) do {
-        if(Install(entry.hModule)) break;
+        HMODULE held=nullptr;
+        if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                              reinterpret_cast<LPCWSTR>(entry.hModule),&held)) {
+          const bool ok=Install(held);
+          FreeLibrary(held);
+          if(ok) break;
+        }
       } while(++count<1024&&Module32NextW(snapshot,&entry));
       CloseHandle(snapshot);
     }
   }
   AcquireSRWLockExclusive(&session_lock);
   bool ready=false;
-  if(observing.load(std::memory_order_acquire)&&session&&render_known&&now>=rendered&&now-rendered<kRenderLease&&now>=retry_after) {
+  const bool have_render=render_known.load(std::memory_order_acquire);
+  const auto render_tick=rendered.load(std::memory_order_acquire);
+  if(observing.load(std::memory_order_acquire)&&session&&have_render&&now>=render_tick&&now-render_tick<kRenderLease&&now>=retry_after) {
     Status status{};
     const auto result=get_status(session,&status);
     ready=result>=0&&status.visible&&status.input_focus&&!status.display_lost&&!status.quit;
@@ -202,24 +238,38 @@ void MetaOutputPoll() noexcept {
   VrBridgeFrame frame{};
   const bool selected=VrOutputReadFrame(static_cast<DWORD>(VrBackend::Meta),ready?TRUE:FALSE,&frame)!=FALSE;
   if(selected&&ready&&session) {
+    contention_misses=0;
     const auto hands=vrbridge::MapHands(frame.frame,.6f);
-    const auto frequency=[](vrbridge::HandPulse pulse) { return pulse.amplitude<=0?0.0f:pulse.frequency_hz>=120?1.0f:.5f; };
-    const auto left=set_vibration(session,kLeftTouch,frequency(hands.left),hands.left.amplitude);
-    const auto right=set_vibration(session,kRightTouch,frequency(hands.right),hands.right.amplitude);
-    was_owned=true; owned.store(true,std::memory_order_release); submissions.fetch_add(1);
-    if(left<0||right<0) { Relinquish(); retry_after=now+2000; error.store(ERROR_WRITE_FAULT); }
-    else {
-      if(hands.left.amplitude==0&&hands.right.amplitude==0) VrOutputAcknowledgeStop(static_cast<DWORD>(VrBackend::Meta));
+    const bool zero=hands.left.amplitude==0&&hands.right.amplitude==0;
+    if(zero&&!emitting) {
+      was_owned=true; owned.store(true,std::memory_order_release);
       error.store(ERROR_SUCCESS);
+    } else {
+      const auto frequency=[](vrbridge::HandPulse pulse) { return pulse.amplitude<=0?0.0f:pulse.frequency_hz>=120?1.0f:.5f; };
+      const auto left=set_vibration(session,kLeftTouch,frequency(hands.left),hands.left.amplitude);
+      const auto right=set_vibration(session,kRightTouch,frequency(hands.right),hands.right.amplitude);
+      was_owned=true; owned.store(true,std::memory_order_release); submissions.fetch_add(1);
+      if(left<0||right<0) { emitting=true; Relinquish(); retry_after=now+2000; error.store(ERROR_WRITE_FAULT); }
+      else {
+        emitting=!zero;
+        if(zero) VrOutputAcknowledgeStop(static_cast<DWORD>(VrBackend::Meta));
+        error.store(ERROR_SUCCESS);
+      }
     }
+  } else if(ready&&was_owned&&frame.generation==0&&++contention_misses<=3) {
+    // Transient lock contention inside VrOutputReadFrame: preserve ownership
+    // briefly rather than canceling live Meta haptics.
   } else Relinquish(!ready);
   ReleaseSRWLockExclusive(&session_lock); SetLastError(incoming);
 }
 void MetaOutputStop() noexcept {
   const DWORD incoming=GetLastError();
   AcquireSRWLockExclusive(&session_lock);
-  stopped=true; observing.store(false,std::memory_order_release); Relinquish();
-  focused.store(false); session=nullptr; render_known=false; has_session.store(false);
+  stopped=true; observing.store(false,std::memory_order_release);
+  active_session.store(nullptr,std::memory_order_release);
+  render_known.store(false,std::memory_order_release);
+  Relinquish();
+  focused.store(false); session=nullptr; has_session.store(false);
   ReleaseSRWLockExclusive(&session_lock); SetLastError(incoming);
 }
 MetaOutputStats MetaOutputGetStats() noexcept {

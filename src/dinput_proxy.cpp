@@ -64,9 +64,24 @@ BOOL CALLBACK Initialize(PINIT_ONCE, PVOID, PVOID*) noexcept {
       // Only that case needs a private byte-identical system-DLL copy.
       const DWORD count = GetTempPathW(static_cast<DWORD>(path.size()), path.data());
       if (!count || count >= path.size()) { backend_error = ERROR_BAD_PATHNAME; return TRUE; }
+      const std::wstring temp_root(path.data(), count);
+      // Best-effort cleanup of stale copies from exited processes.
+      WIN32_FIND_DATAW found{};
+      const HANDLE search = FindFirstFileW((temp_root + L"EDRumbleDInput-*").c_str(), &found);
+      if (search != INVALID_HANDLE_VALUE) {
+        do {
+          if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+              !(found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            const auto old_dir = temp_root + found.cFileName;
+            if (DeleteFileW((old_dir + L"\\ed_real_dinput8.dll").c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)
+              RemoveDirectoryW(old_dir.c_str());
+          }
+        } while (FindNextFileW(search, &found));
+        FindClose(search);
+      }
       FILETIME time{}; GetSystemTimeAsFileTime(&time);
       const auto stamp = (static_cast<ULONGLONG>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-      const auto folder = std::wstring(path.data(), count) + L"EDRumbleDInput-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(stamp);
+      const auto folder = temp_root + L"EDRumbleDInput-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(stamp);
       if (!CreateDirectoryW(folder.c_str(), nullptr)) { backend_error = GetLastError(); return TRUE; }
       const auto copy = folder + L"\\ed_real_dinput8.dll";
       if (!CopyFileW(filename.c_str(), copy.c_str(), TRUE)) { backend_error = GetLastError(); return TRUE; }

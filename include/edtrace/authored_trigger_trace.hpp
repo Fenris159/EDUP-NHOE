@@ -14,6 +14,7 @@ struct AuthoredTriggerTraceStats {
   bool started = false;
   bool stopped = false;
   bool controlled_fixture = false;
+  bool limit_reached = false;
   bool time_limit_reached = false;
   std::uint64_t post_events = 0;
   std::uint64_t state_requests = 0;

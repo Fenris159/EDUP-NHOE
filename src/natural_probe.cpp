@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <locale>
 #include <sstream>
 #include <limits>
 
@@ -77,11 +78,17 @@ bool Property(std::uintptr_t bundle, std::size_t stride, float& value) noexcept 
   if (!Read(bundle, count)) return false;
   for (unsigned i = 0; i < count; ++i) {
     BYTE id = 0; if (!Read(bundle + 1 + i, id)) return false;
-    if (id == 0) return Read(bundle + ((count + 4) & ~3U) + stride * i, value) && std::isfinite(value);
+    if (id == 0) {
+      float candidate = 0;
+      if (!Read(bundle + ((count + 4) & ~3U) + stride * i, candidate) || !std::isfinite(candidate)) return false;
+      value = candidate;
+      return true;
+    }
   }
   return true;
 }
-bool State(void*, MotionGainState& state) noexcept {
+bool StateOnce(MotionGainState& state) noexcept {
+  state = {};
   const auto node = Lookup(373542019U, 0x28, 0x30);
   if (!node) return false;
   root_seen.store(true, std::memory_order_release);
@@ -116,6 +123,13 @@ bool State(void*, MotionGainState& state) noexcept {
   state.unmodulated_root = neutral;
   std::uintptr_t stable_sis = 0;
   return Read(node + 0x68, stable_sis) && stable_sis == sis && Lookup(373542019U, 0x28, 0x30) == node;
+}
+bool State(void*, MotionGainState& state) noexcept {
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    if (StateOnce(state)) return true;
+  }
+  state = {};
+  return false;
 }
 bool CollisionFree(void*) noexcept {
   // Event IDs must not resolve before this bank loads. Other action IDs were
@@ -178,10 +192,13 @@ DWORD WINAPI Run(void*) noexcept {
       restoration_owned.store(control.owns_change(), std::memory_order_release);
       MotionGainState state{}; const bool known = State(nullptr, state);
       std::ostringstream out;
+      out.imbue(std::locale::classic());
       out << "{\"type\":\"native_gain\",\"action\":\"" << action << "\",\"phase\":" << static_cast<int>(control.phase())
           << ",\"control_error\":" << static_cast<int>(control.error()) << ",\"playing_id\":" << control.playing_id()
-          << ",\"snapshot_known\":" << (known ? "true" : "false") << ",\"authored_db\":" << state.authored
-          << ",\"global_sis_delta_db\":" << state.global_delta << ",\"owns_change\":" << (control.owns_change() ? "true" : "false") << "}\n";
+          << ",\"snapshot_known\":" << (known ? "true" : "false")
+          << ",\"authored_db\":" << (known && std::isfinite(state.authored) ? state.authored : 0.0f)
+          << ",\"global_sis_delta_db\":" << (known && std::isfinite(state.global_delta) ? state.global_delta : 0.0f)
+          << ",\"owns_change\":" << (control.owns_change() ? "true" : "false") << "}\n";
       const auto text = out.str(); DWORD written = 0;
       if (!WriteFile(log, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) || written != text.size()) error.store(ERROR_WRITE_FAULT);
       if (!FlushFileBuffers(log)) error.store(GetLastError());

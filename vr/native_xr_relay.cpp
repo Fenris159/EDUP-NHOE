@@ -89,7 +89,11 @@ struct Relay {
   void Stop() noexcept {
     std::lock_guard<std::mutex> lock(lifecycle);
     ready.store(false,std::memory_order_release); epoch.fetch_add(1,std::memory_order_acq_rel);
-    running.store(false,std::memory_order_release); changed.notify_all();
+    {
+      std::lock_guard<std::mutex> wait_lock(wait_mutex);
+      running.store(false,std::memory_order_release);
+    }
+    changed.notify_all();
     if(worker.joinable()) worker.join();
     Invalidate();
   }

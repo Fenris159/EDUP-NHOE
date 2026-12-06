@@ -110,20 +110,21 @@ void identify_game(Image& image, PeInfo& result) {
         if (section.name != ".rsrc" || section.raw_size > 16 * 1024 * 1024) {
             continue;
         }
-        auto resource = image.bytes(section.raw_offset, section.raw_size);
+        const auto resource = image.bytes(section.raw_offset, section.raw_size);
         if (resource.empty()) {
             continue;
         }
         // Version resources include UTF-16 product/file labels and a fixed file version.
-        for (auto& c : resource) {
+        auto lowered = resource;
+        for (auto& c : lowered) {
             if (c >= 'A' && c <= 'Z') {
                 c = static_cast<char>(c + ('a' - 'A'));
             }
         }
-        const auto version_info = resource.find(wide_ascii("vs_version_info"));
-        result.elite = resource.find(wide_ascii("elitedangerous64.exe")) != resource.npos ||
-                       resource.find(wide_ascii("elite dangerous")) != resource.npos;
-        if (version_info != resource.npos) {
+        const auto version_info = lowered.find(wide_ascii("vs_version_info"));
+        result.elite = lowered.find(wide_ascii("elitedangerous64.exe")) != lowered.npos ||
+                       lowered.find(wide_ascii("elite dangerous")) != lowered.npos;
+        if (version_info != lowered.npos) {
             auto offset = (version_info + wide_ascii("vs_version_info").size() + 2 + 3) & ~std::size_t(3);
             if (Image::number(resource, offset) == 0xfeef04bd) {
                 result.major = Image::number(resource, offset + 16) >> 16;

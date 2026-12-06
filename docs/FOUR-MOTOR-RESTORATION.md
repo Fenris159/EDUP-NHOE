@@ -97,7 +97,7 @@ EDUP also corrects the verified controller route, coordinates competing engine-z
 
 ## Getting four values to four physical motors
 
-GameInput v4 exposes the four output fields needed to carry the preserved frame. EDUP submits the main-motor pair and the two native trigger amplitudes separately. It supplies trigger fields only when the selected route supports both trigger motors; an XInput fallback carries the grip pair. See the [GameInput submission code](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/gameinput_output.cpp#L122).
+GameInput v4 exposes the four output fields needed to carry the preserved frame. EDUP submits the grip pair and each available trigger independently. If a trigger is unavailable, a trigger-only cue goes to its corresponding idle grip at half strength. XInput uses this fallback for both triggers. [GameInput submission code](../src/gameinput_output.cpp)
 
 The inspected Microsoft GameInput runtime selected a two-motor Basic backend under Wine. Merely supplying the redistributable, hiding the Wine detection flag, or advertising more motors did not establish a working four-motor transport. Our compatibility extension retains the working controller identity path and supplies verified four-value output for the supported physical device profile. The official redistributable files remain unchanged on disk; guarded compatibility hooks are part of EDUP's proxy. See the [compatibility capability and output handling](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/src/gameinput_compat.cpp#L286).
 
@@ -106,6 +106,8 @@ A capability mask of **3** means the two main-motor bits; **15** means all four 
 For the tested Elite Series 2 route, four diagnostic pulses were physically confirmed separately: left grip, right grip, left trigger and right trigger. **Those diagnostic pulses were our test signals.** They prove transport and actuator separation, not that either original trigger source played during that test. Microsoft also documents that [SetRumbleState is a void submission API](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/interfaces/igameinputdevice/methods/igameinputdevice_setrumblestate?view=gdk-2610); a submitted request alone is not physical confirmation.
 
 Other backends need their own capability checks. The Mac native bridge and VR adapters use their platform's exposed actuators; a controller with four physical motors does not guarantee that every selected software route exposes all four independently.
+
+The Proton Bluetooth compatibility path also recognizes published xpadneo descriptors for Xbox Series X|S, Elite Series 2 and One S profiles. The descriptor must match the physical device ID, and a Steam Input alias needs an unambiguous physical endpoint. The Elite Series 2 route has been tested on hardware. The additional profiles match published reports and still need physical playback testing. [xpadneo descriptor captures](https://github.com/atar-axis/xpadneo/tree/75158dd141051af1fc7c74795a2f1b6dbcc07a59/docs/descriptors) · [SDL Xbox rumble transport](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_xboxone.c)
 
 ## Original restoration and added effects are separate claims
 

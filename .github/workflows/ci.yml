@@ -42,6 +42,7 @@ jobs:
       - run: python3 verification/openxr_native_verify.py
       - run: python3 verification/package_preview.py
       - run: python3 verification/weapon_capture_report.py
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
       - run: cmake -S vr -B build/vr-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/vr-linux --parallel 2
       - run: ctest --test-dir build/vr-linux --output-on-failure
@@ -63,6 +64,7 @@ jobs:
           cmake --build build/vr-windows --parallel 2 --target
           ed_vr_haptics dinput_vr_proxy dinput_vr_chain_proxy ed_vr_openxr
           vr_mirror_verification vr_publisher_verification vr_broker_verification
+          vr_runtime_client_fixture vr_auto_launch_verification mock_openvr_api_fixture
       - run: xvfb-run -a python3 tools/verify_windows.py --build build/windows --vr-build build/vr-windows
       - name: Verify the Windows installer on an isolated Wine prefix
         run: |
@@ -99,9 +101,14 @@ jobs:
           python3 verification/installer.py build/installer-linux/edup-nhoe-installer
       - name: Build and test Linux VR outputs on the release baseline
         run: |
-          cmake -S vr -B build/vr-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/vr-linux --parallel 2
-          ctest --test-dir build/vr-linux --output-on-failure
+          docker build --tag edup-nhoe-steam-runtime --file cmake/steam-runtime.Dockerfile cmake
+          docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:$PWD" --workdir "$PWD" \
+            edup-nhoe-steam-runtime sh -ec '
+              cmake -S vr -B build/vr-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+              cmake --build build/vr-linux --parallel 2
+              cd build/vr-linux
+              ctest --output-on-failure
+            '
           tar -czf build/linux-runtime.tar.gz -C build \
             vr-linux/ed-vr-haptics vr-linux/ed-vr-haptics.provenance.json \
             vr-linux/libed-vr-openxr.so vr-linux/libed-vr-openxr.so.provenance.json

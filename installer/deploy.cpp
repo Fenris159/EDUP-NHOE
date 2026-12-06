@@ -1,4 +1,5 @@
 #include "installer.hpp"
+#include "edtrace/controller_choice.hpp"
 #include "prior_releases.hpp"
 
 #include <algorithm>
@@ -222,7 +223,8 @@ void run_transaction(const fs::path& game, const std::vector<Change>& changes) {
                 if (fs::create_directories(target.parent_path())) {
                     sync_directory(target.parent_path().parent_path());
                 }
-                atomic_write(target, staged, executable_destination(change.name), false, change.name == receipt_name);
+                atomic_write(target, staged, executable_destination(change.name), change.name == config_name,
+                             change.name == receipt_name);
             } else {
                 remove_file(target);
             }
@@ -265,6 +267,8 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
         if (info.nhoe && !result.receipt) {
             result.proxy = info.chain ? "chain" : "standalone";
         }
+        result.can_replace_foreign = result.foreign && !result.receipt && result.proxy != "chain" &&
+                                     !path_exists(contained(game, foreign_backup));
     }
     return result;
 }
@@ -374,6 +378,127 @@ std::vector<std::string> verify_install(const fs::path& game) {
     return problems;
 }
 
+namespace {
+std::string_view trim_config(std::string_view value) {
+    const auto first = value.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) return {};
+    return value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+}
+
+struct ControllerSetting {
+    std::optional<std::string> id;
+    std::vector<std::pair<std::size_t, std::size_t>> values;
+    std::optional<std::size_t> section_end;
+};
+
+ControllerSetting find_controller_setting(std::string_view ini) {
+    ControllerSetting result;
+    bool controller = false;
+    std::size_t offset = ini.substr(0, 3) == "\xef\xbb\xbf" ? 3 : 0;
+    while (offset < ini.size()) {
+        const auto newline = ini.find('\n', offset);
+        const auto end = newline == std::string_view::npos ? ini.size() : newline;
+        const auto line = ini.substr(offset, end - offset);
+        const auto content = trim_config(line.substr(0, line.find_first_of(";#")));
+        if (!content.empty() && content.front() == '[') {
+            const auto close = content.find(']');
+            if (close != std::string_view::npos)
+                controller = lower(std::string(trim_config(content.substr(1, close - 1)))) == "controller";
+        } else if (controller) {
+            const auto equal = content.find('=');
+            if (equal != std::string_view::npos &&
+                lower(std::string(trim_config(content.substr(0, equal)))) == "deviceid") {
+                const auto tail = content.substr(equal + 1);
+                const auto value = trim_config(tail);
+                result.id = std::string(value);
+                const auto location = value.empty() ? tail.data() + tail.size() : value.data();
+                result.values.emplace_back(static_cast<std::size_t>(location - ini.data()), value.size());
+            }
+        }
+        offset = end < ini.size() ? end + 1 : end;
+        if (controller) result.section_end = offset;
+    }
+    return result;
+}
+
+bool utf16_config(std::string_view ini) {
+    return ini.substr(0, 2) == "\xff\xfe";
+}
+
+std::string config_ascii(std::string_view ini) {
+    if (!utf16_config(ini)) return std::string(ini);
+    std::string ascii;
+    ascii.reserve((ini.size() - 2) / 2);
+    for (std::size_t i = 2; i + 1 < ini.size(); i += 2) {
+        const auto low = static_cast<unsigned char>(ini[i]);
+        ascii += ini[i + 1] == 0 && low < 128 ? static_cast<char>(low) : ' ';
+    }
+    return ascii;
+}
+
+std::string update_controller_setting(std::string ini, std::string_view id) {
+    if (!edtrace::IsControllerId(id)) throw std::runtime_error("Choose a valid controller.");
+    const bool utf16 = utf16_config(ini);
+    const auto ascii = config_ascii(ini);
+    const auto setting = find_controller_setting(ascii);
+    const auto replace = [&](std::size_t offset, std::size_t size, std::string_view value) {
+        if (!utf16) {
+            ini.replace(offset, size, value);
+        } else {
+            std::string wide;
+            wide.reserve(value.size() * 2);
+            for (const auto c : value) { wide += c; wide += '\0'; }
+            ini.replace(2 + offset * 2, size * 2, wide);
+        }
+    };
+    if (!setting.values.empty()) {
+        for (auto item = setting.values.rbegin(); item != setting.values.rend(); ++item)
+            replace(item->first, item->second, id);
+    } else {
+        const auto newline = ascii.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+        const auto at = setting.section_end.value_or(ascii.size());
+        std::string addition;
+        if (at && ascii[at - 1] != '\n') addition += newline;
+        if (!setting.section_end) addition += std::string("[Controller]") + newline;
+        addition += "DeviceId=";
+        addition += id;
+        addition += newline;
+        replace(at, 0, addition);
+    }
+    return ini;
+}
+}
+
+std::optional<std::string> saved_controller(const fs::path& game) {
+    const auto ini = read_if_exists(contained(game, config_name), 1024 * 1024);
+    if (!ini) return std::nullopt;
+    auto id = find_controller_setting(config_ascii(*ini)).id.value_or("auto");
+    std::transform(id.begin(), id.end(), id.begin(), edtrace::ControllerLower);
+    return id;
+}
+
+void save_controller(const fs::path& game, std::string_view id) {
+    require_game_stopped();
+    validate_game(game);
+    const Lock lock(target_lock(game));
+    recover_locked(game);
+    const auto path = contained(game, config_name);
+    const auto original = read(path, 1024 * 1024);
+    const auto edited = update_controller_setting(original, id);
+    if (edited == original) return;
+    auto receipt = load_receipt(game);
+    std::vector<Change> changes;
+    changes.push_back({std::string(config_name), edited, digest(original)});
+    if (!receipt.empty() && receipt.at("files").contains(config_name.data())) {
+        auto& entry = receipt.at("files").at(config_name.data());
+        if (entry.at("owned") == true && entry.at("hash") == digest(original)) {
+            entry["hash"] = digest(edited);
+            plan_change(changes, game, receipt_name, receipt.dump(2) + "\n");
+        }
+    }
+    run_transaction(game, changes);
+}
+
 void install(const fs::path& game, const Payload& payload, InstallOptions options) {
     require_game_stopped();
     validate_game(game);
@@ -426,8 +551,8 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
 
     auto paths = payload_destinations();
     if (payload.files.count(legacy_config_name.data())) {
-        if (options.reset_config) {
-            throw std::runtime_error("Use the current package to reset nhoe.ini.");
+        if (options.reset_config || options.controller_device) {
+            throw std::runtime_error("Use the current package to configure nhoe.ini.");
         }
         const auto legacy_config = std::find(paths.begin(), paths.end(), config_name);
         *legacy_config = legacy_config_name;
@@ -441,6 +566,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             read_if_exists(contained(game, legacy_config_name), 1024 * 1024) : std::nullopt;
         const auto& bytes = migrated ? *migrated : packaged;
         const auto expected = digest(bytes);
+        const bool select_controller = name == config_name && options.controller_device.has_value();
         const bool previously_seen = current.receipt && existing.at("files").contains(name);
         const bool previously_owned = previously_seen && existing.at("files").at(name).at("owned").get<bool>();
         const bool config = user_config(name);
@@ -448,6 +574,15 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             receipt["files"][name] = {{"hash", previously_owned ?
                 existing.at("files").at(name).at("hash").get<std::string>() : *current_hash_value},
                 {"owned", previously_owned}};
+            if (select_controller) {
+                const auto original = read(target, 1024 * 1024);
+                const auto edited = update_controller_setting(original, *options.controller_device);
+                if (edited != original) {
+                    if (previously_owned && receipt["files"][name]["hash"] == *current_hash_value)
+                        receipt["files"][name]["hash"] = digest(edited);
+                    plan_change(changes, game, name, edited);
+                }
+            }
             continue;
         }
 
@@ -478,7 +613,12 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             throw std::runtime_error("A managed file has changed. Verify and repair it before updating: " + name);
         }
         receipt["files"][name] = {{"hash", expected}, {"owned", owned}};
-        if ((owned || migrated) && (current_hash_value != expected || executable_destination(name))) {
+        if (select_controller) {
+            const auto edited = update_controller_setting(bytes, *options.controller_device);
+            const auto edited_hash = digest(edited);
+            receipt["files"][name]["hash"] = edited_hash;
+            if (current_hash_value != edited_hash) plan_change(changes, game, name, edited);
+        } else if ((owned || migrated) && (current_hash_value != expected || executable_destination(name))) {
             plan_change(changes, game, name, bytes);
         }
     }

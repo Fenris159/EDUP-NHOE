@@ -1,30 +1,30 @@
 #include "edtrace/gameinput_compat_hid.hpp"
 #include "edtrace/gameinput_compat_policy.hpp"
+#include "edtrace/xbox_rumble_queue.hpp"
 #include <bcrypt.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace edtrace { namespace {
-constexpr DWORD vendor_id = 0x045e, product_id = 0x0b22;
-constexpr std::array<unsigned char, 32> descriptor_sha{{
-  0x54,0x3e,0xe3,0x8c,0x91,0x05,0x6a,0x03,0xde,0xc4,0x54,0xf9,0x7a,0x63,0x02,0x1c,
-  0x6d,0x3b,0xb9,0x04,0x71,0x8d,0xef,0xdd,0x9c,0x98,0xb5,0x9e,0xd0,0x6d,0xa5,0xdc}};
-constexpr std::array<unsigned char, 9> zero_report{{3,15,0,0,0,0,0,0,0}};
+constexpr std::string_view bluetooth_xbox_id_prefix = "0005:0000045E:0000";
+constexpr auto zero_report = kXboxRumbleStop;
 SRWLOCK lifecycle = SRWLOCK_INIT, state_lock = SRWLOCK_INIT;
 GameInputCompatHidStats stats{};
 HANDLE worker = nullptr, wake = nullptr, device = INVALID_HANDLE_VALUE;
 std::atomic<bool> running{false}, stop_requested{false}, poll_requested{false}, ready{false};
-std::atomic<bool> exclusive_physical_elite{false};
-bool pending = false, zero_pending = false;
-std::array<unsigned char, 9> pending_report{};
+std::atomic<bool> exclusive_physical_xbox{false};
+XboxRumbleQueue reports;
 std::string pinned_address;
+DWORD requested_product = 0, pinned_product = 0;
+bool require_exclusive = false;
 std::wstring opened_name;
 
-struct Endpoint { std::wstring name; std::string address; };
+struct Endpoint { std::wstring name; std::string address; DWORD product = 0; };
 bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>& bytes, DWORD limit) {
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_EXISTING, 0, nullptr);
@@ -67,14 +67,18 @@ bool Identity(const std::wstring& name, Endpoint& endpoint) {
   if (!ReadFileBytes(L"Z:\\sys\\class\\hidraw\\" + name + L"\\device\\uevent", data, 4096)) return false;
   const std::string text(data.begin(), data.end());
   std::string driver, hid, address;
-  if (!Field(text, "DRIVER", driver) || driver != "xpadneo" ||
-      !Field(text, "HID_ID", hid) || hid != "0005:0000045E:00000B22" ||
+  if (!Field(text, "DRIVER", driver) || driver != "xpadneo" || !Field(text, "HID_ID", hid) ||
+      hid.size() != bluetooth_xbox_id_prefix.size() + 4 || hid.compare(0, bluetooth_xbox_id_prefix.size(), bluetooth_xbox_id_prefix) ||
       !Field(text, "HID_UNIQ", address) || !NormalizeAddress(address)) return false;
-  endpoint = {name, address}; return true;
+  DWORD product = 0;
+  const auto end = hid.data() + hid.size();
+  const auto parsed = std::from_chars(hid.data() + bluetooth_xbox_id_prefix.size(), end, product, 16);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !IsXboxBluetoothProduct(product)) return false;
+  endpoint = {name, address, product}; return true;
 }
-bool Descriptor(const std::wstring& name) {
+bool Descriptor(const Endpoint& endpoint) {
   std::vector<unsigned char> data;
-  if (!ReadFileBytes(L"Z:\\sys\\class\\hidraw\\" + name + L"\\device\\report_descriptor", data, 464) || data.size() != 464) return false;
+  if (!ReadFileBytes(L"Z:\\sys\\class\\hidraw\\" + endpoint.name + L"\\device\\report_descriptor", data, 2048)) return false;
   BCRYPT_ALG_HANDLE algorithm = nullptr;
   if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
   std::array<unsigned char, 32> hash{};
@@ -90,25 +94,25 @@ bool Descriptor(const std::wstring& name) {
   if (status >= 0) status = BCryptFinishHash(handle, hash.data(), static_cast<ULONG>(hash.size()), 0);
   if (handle) BCryptDestroyHash(handle);
   BCryptCloseAlgorithmProvider(algorithm, 0);
-  return status >= 0 && hash == descriptor_sha;
+  return status >= 0 && MatchesXboxBluetoothDescriptor(endpoint.product, data.size(), hash);
 }
 void PublishError(DWORD error) noexcept {
   AcquireSRWLockExclusive(&state_lock); stats.error = error; stats.ready = false;
-  pending = false; zero_pending = false; ReleaseSRWLockExclusive(&state_lock);
+  reports.Clear(); ReleaseSRWLockExclusive(&state_lock);
   ready.store(false, std::memory_order_release);
-  exclusive_physical_elite.store(false, std::memory_order_release);
+  exclusive_physical_xbox.store(false, std::memory_order_release);
 }
-bool HasCompetingPhysicalGamepad() {
+bool HasCompetingPhysicalGamepad(std::string_view address) {
   WIN32_FIND_DATAW found{};
-  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\input\\js*", &found);
-  // Fail closed when joystick enumeration is unavailable: an incomplete view
+  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\input\\event*", &found);
+  // Fail closed when evdev enumeration is unavailable: an incomplete view
   // must never be treated as proof that no competing physical controller exists.
   if (search == INVALID_HANDLE_VALUE) return true;
   bool competing = false;
   do {
     std::vector<unsigned char> data;
     if (!ReadFileBytes(L"Z:\\sys\\class\\input\\" + std::wstring(found.cFileName) + L"\\device\\uevent", data, 4096) ||
-        IsCompetingPhysicalGamepadUevent(reinterpret_cast<const char*>(data.data()), data.size())) {
+        IsCompetingPhysicalGamepadUevent(reinterpret_cast<const char*>(data.data()), data.size(), address)) {
       competing = true;
       break;
     }
@@ -118,7 +122,7 @@ bool HasCompetingPhysicalGamepad() {
   if (!competing && end_error != ERROR_NO_MORE_FILES) return true;
   return competing;
 }
-bool ProbeExclusiveEliteSync() {
+bool ProbeExclusiveXboxSync() {
   WIN32_FIND_DATAW found{};
   HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\hidraw\\hidraw*", &found);
   if (search == INVALID_HANDLE_VALUE) return false;
@@ -129,8 +133,8 @@ bool ProbeExclusiveEliteSync() {
   } while (FindNextFileW(search, &found));
   FindClose(search);
   if (endpoints.size() != 1) return false;
-  if (!Descriptor(endpoints.front().name)) return false;
-  return !HasCompetingPhysicalGamepad();
+  if (!Descriptor(endpoints.front())) return false;
+  return !HasCompetingPhysicalGamepad(endpoints.front().address);
 }
 bool WriteReport(const std::array<unsigned char, 9>& report) noexcept {
   DWORD written = 0; SetLastError(ERROR_SUCCESS);
@@ -156,17 +160,20 @@ DWORD Discover() {
   std::vector<Endpoint> endpoints;
   do {
     Endpoint endpoint;
-    if (Identity(found.cFileName, endpoint)) endpoints.push_back(endpoint);
+    if (Identity(found.cFileName, endpoint) && (!requested_product || endpoint.product == requested_product))
+      endpoints.push_back(endpoint);
   } while (FindNextFileW(search, &found));
   FindClose(search);
   if (endpoints.empty()) return ERROR_NOT_FOUND;
   if (endpoints.size() != 1) return ERROR_DUP_NAME;
   const auto& candidate = endpoints.front();
-  if (!pinned_address.empty() && pinned_address != candidate.address) return ERROR_DEVICE_NOT_CONNECTED;
-  if (!Descriptor(candidate.name)) {
+  if (!pinned_address.empty() && (pinned_address != candidate.address || pinned_product != candidate.product))
+    return ERROR_DEVICE_NOT_CONNECTED;
+  if (!Descriptor(candidate)) {
     AcquireSRWLockExclusive(&state_lock); ++stats.descriptor_failures; ReleaseSRWLockExclusive(&state_lock);
     return ERROR_REVISION_MISMATCH;
   }
+  if (require_exclusive && HasCompetingPhysicalGamepad(candidate.address)) return ERROR_DUP_NAME;
   if (device != INVALID_HANDLE_VALUE && opened_name == candidate.name) return ERROR_SUCCESS;
   CloseDevice(true);
   const std::wstring path = L"Z:\\dev\\" + candidate.name;
@@ -175,14 +182,15 @@ DWORD Discover() {
   if (opened == INVALID_HANDLE_VALUE) return GetLastError();
   Endpoint after;
   if (GetFileType(opened) != FILE_TYPE_CHAR || !Identity(candidate.name, after) ||
-      after.address != candidate.address || !Descriptor(candidate.name)) {
+      after.address != candidate.address || after.product != candidate.product || !Descriptor(after)) {
     CloseHandle(opened);
     AcquireSRWLockExclusive(&state_lock); ++stats.identity_failures; ReleaseSRWLockExclusive(&state_lock);
     return ERROR_REVISION_MISMATCH;
   }
   device = opened; opened_name = candidate.name;
-  if (pinned_address.empty()) pinned_address = candidate.address;
+  if (pinned_address.empty()) { pinned_address = candidate.address; pinned_product = candidate.product; }
   AcquireSRWLockExclusive(&state_lock);
+  stats.physical_product = candidate.product;
   std::copy(candidate.address.begin(), candidate.address.end(), stats.controller_address.begin());
   const auto count = std::min(path.size(), stats.device_path.size() - 1);
   std::copy_n(path.begin(), count, stats.device_path.begin()); stats.device_path[count] = L'\0';
@@ -194,11 +202,11 @@ void Refresh() noexcept {
   bool exclusive = false;
   try {
     error = Discover();
-    if (!error) exclusive = !HasCompetingPhysicalGamepad();
+    if (!error) exclusive = require_exclusive;
   } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
   if (error) { CloseDevice(true); PublishError(error); }
   else {
-    exclusive_physical_elite.store(exclusive, std::memory_order_release);
+    exclusive_physical_xbox.store(exclusive, std::memory_order_release);
     AcquireSRWLockExclusive(&state_lock); stats.error = ERROR_SUCCESS; stats.ready = true;
     ReleaseSRWLockExclusive(&state_lock); ready.store(true, std::memory_order_release);
   }
@@ -214,41 +222,48 @@ std::array<unsigned char, 9> Encode(float low, float high, float left, float rig
   return report;
 }
 DWORD WINAPI Run(void*) noexcept {
+  std::uint32_t delay = 250;
   for (;;) {
-    WaitForSingleObject(wake, 250);
+    WaitForSingleObject(wake, delay);
+    delay = 250;
     if (stop_requested.load(std::memory_order_acquire)) break;
     if (poll_requested.exchange(false, std::memory_order_acq_rel)) Refresh();
-    std::array<unsigned char, 9> report{}; bool have = false, have_zero = false;
+    XboxRumbleReport report{};
     AcquireSRWLockExclusive(&state_lock);
-    have_zero = zero_pending; zero_pending = false;
-    if (pending) { report = pending_report; pending = false; have = true; }
+    const bool have = reports.Take(GetTickCount64(), report, delay);
     ReleaseSRWLockExclusive(&state_lock);
-    if ((!have && !have_zero) || !ready.load(std::memory_order_acquire)) continue;
+    if (!have || !ready.load(std::memory_order_acquire)) continue;
     Endpoint identity;
     bool valid = false;
-    try { valid = Identity(opened_name, identity) && identity.address == pinned_address; } catch (...) { valid = false; }
+    try { valid = Identity(opened_name, identity) && identity.address == pinned_address &&
+                  identity.product == pinned_product; } catch (...) { valid = false; }
     if (!valid) {
       AcquireSRWLockExclusive(&state_lock); ++stats.identity_failures; ReleaseSRWLockExclusive(&state_lock);
       CloseDevice(true); PublishError(ERROR_DEVICE_NOT_CONNECTED); continue;
     }
     if (stop_requested.load(std::memory_order_acquire)) break;
-    if (have_zero && !WriteReport(zero_report)) { CloseDevice(true); PublishError(ERROR_WRITE_FAULT); continue; }
-    if (stop_requested.load(std::memory_order_acquire)) break;
-    if (have && !WriteReport(report)) { CloseDevice(true); PublishError(ERROR_WRITE_FAULT); }
+    if (!WriteReport(report)) { CloseDevice(true); PublishError(ERROR_WRITE_FAULT); }
   }
   CloseDevice(true); return 0;
 }
 }  // namespace
 
-DWORD GameInputCompatHidStart(DWORD vendor, DWORD product) noexcept {
+DWORD GameInputCompatHidStart(DWORD product, bool virtual_pad) noexcept {
   AcquireSRWLockExclusive(&lifecycle);
-  if (vendor != vendor_id || product != product_id) { ReleaseSRWLockExclusive(&lifecycle); return ERROR_NOT_SUPPORTED; }
+  if ((!product && !virtual_pad) || (product && !IsXboxBluetoothProduct(product))) {
+    ReleaseSRWLockExclusive(&lifecycle); return ERROR_NOT_SUPPORTED;
+  }
   if (running.load(std::memory_order_acquire)) {
-    AcquireSRWLockShared(&state_lock); const DWORD error = stats.error; ReleaseSRWLockShared(&state_lock);
+    AcquireSRWLockShared(&state_lock);
+    const DWORD error = product == requested_product && virtual_pad == require_exclusive ? stats.error : ERROR_BUSY;
+    ReleaseSRWLockShared(&state_lock);
     ReleaseSRWLockExclusive(&lifecycle); return error;
   }
   stop_requested.store(false, std::memory_order_release); poll_requested.store(false, std::memory_order_release);
-  pinned_address.clear(); Refresh();
+  requested_product = product; require_exclusive = virtual_pad;
+  pinned_address.clear(); pinned_product = 0;
+  AcquireSRWLockExclusive(&state_lock); stats.physical_product = 0; ReleaseSRWLockExclusive(&state_lock);
+  Refresh();
   wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   DWORD error = wake ? ERROR_SUCCESS : GetLastError();
   if (wake) { worker = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr); if (!worker) error = GetLastError(); }
@@ -267,13 +282,13 @@ void GameInputCompatHidPoll() noexcept {
   ReleaseSRWLockShared(&lifecycle);
 }
 bool GameInputCompatHidReady() noexcept { return running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire); }
-bool GameInputCompatHidExclusivePhysicalElite() noexcept {
+bool GameInputCompatHidExclusivePhysicalXbox() noexcept {
   return running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) &&
-         exclusive_physical_elite.load(std::memory_order_acquire);
+         exclusive_physical_xbox.load(std::memory_order_acquire);
 }
-bool GameInputCompatHidProbeExclusiveElite() noexcept {
-  if (running.load(std::memory_order_acquire)) return GameInputCompatHidExclusivePhysicalElite();
-  try { return ProbeExclusiveEliteSync(); } catch (...) { return false; }
+bool GameInputCompatHidProbeExclusiveXbox() noexcept {
+  if (running.load(std::memory_order_acquire)) return GameInputCompatHidExclusivePhysicalXbox();
+  try { return ProbeExclusiveXboxSync(); } catch (...) { return false; }
 }
 bool GameInputCompatHidSubmit(float low, float high, float left, float right) noexcept {
   unsigned invalid = 0; const auto report = Encode(low, high, left, right, invalid);
@@ -281,8 +296,7 @@ bool GameInputCompatHidSubmit(float low, float high, float left, float right) no
   bool accepted = false;
   AcquireSRWLockExclusive(&state_lock);
   if (running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) && !stop_requested.load(std::memory_order_acquire)) {
-    if (report == zero_report) { zero_pending = true; pending = false; }
-    else { pending_report = report; pending = true; }
+    reports.Push(report);
     ++stats.queued; stats.invalid_channels += invalid; accepted = true;
   }
   ReleaseSRWLockExclusive(&state_lock);
@@ -300,7 +314,7 @@ void GameInputCompatHidStop() noexcept {
       // Never close handles that may still be in use or claim ownership has
       // ended. The pinned caller may retry Stop; process exit is final cleanup.
       AcquireSRWLockExclusive(&state_lock); stats.error = ERROR_TIMEOUT; stats.ready = false;
-      pending = false; zero_pending = false; ReleaseSRWLockExclusive(&state_lock);
+      reports.Clear(); ReleaseSRWLockExclusive(&state_lock);
       ReleaseSRWLockExclusive(&lifecycle); return;
     }
     CloseHandle(worker); worker = nullptr;
@@ -308,7 +322,7 @@ void GameInputCompatHidStop() noexcept {
   else CloseDevice(true);
   if (wake) { CloseHandle(wake); wake = nullptr; }
   running.store(false, std::memory_order_release);
-  AcquireSRWLockExclusive(&state_lock); stats.started = false; stats.ready = false; pending = false; zero_pending = false; ReleaseSRWLockExclusive(&state_lock);
+  AcquireSRWLockExclusive(&state_lock); stats.started = false; stats.ready = false; reports.Clear(); ReleaseSRWLockExclusive(&state_lock);
   ReleaseSRWLockExclusive(&lifecycle);
 }
 GameInputCompatHidStats GameInputCompatHidGetStats() noexcept {

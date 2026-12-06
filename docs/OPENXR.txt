@@ -14,7 +14,7 @@ containing EliteDangerous64.exe. Run these lines (no administrator rights):
 
   $layer = (Resolve-Path -LiteralPath '.\ed-vr-haptics\ed-vr-openxr.json').Path
   $key = 'HKCU:\Software\Khronos\OpenXR\1\ApiLayers\Implicit'
-  if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key | Out-Null }
+  if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
   New-ItemProperty -LiteralPath $key -Name $layer -PropertyType DWord -Value 0 -Force | Out-Null
 
 The named value should be absent before first registration. If it already

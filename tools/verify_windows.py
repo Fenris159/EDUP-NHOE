@@ -22,6 +22,26 @@ def build_identity(header):
     return match[1]
 
 
+def verify_steamvr_start(prefix, env, vr, owned):
+    runtime = owned / "openvr-runtime"
+    bin_dir = runtime / "bin"
+    server = bin_dir / "win64/vrserver.exe"
+    server.parent.mkdir(parents=True)
+    client = vr / "verification/vr-runtime/vrclient_x64.dll"
+    shutil.copyfile(client, bin_dir / client.name)
+    marker = runtime / "runtime-loaded.txt"
+    runtime_env = dict(env, VR_OVERRIDE=windows(runtime), VR_CONFIG_PATH=windows(runtime),
+                       VR_LOG_PATH=windows(runtime))
+    command = prefix + [str(vr / "ed-vr-haptics.exe"), "--seconds", "1"]
+    result = subprocess.run(command, cwd=runtime, env=runtime_env, capture_output=True, text=True, timeout=30)
+    if result.returncode != 1 or marker.exists() or "OpenVR is not configured for SteamVR" not in result.stderr:
+        raise RuntimeError(f"The companion failed to reject a non-SteamVR runtime: {result.stderr}")
+    server.touch()
+    result = subprocess.run(command, cwd=runtime, env=runtime_env, capture_output=True, text=True, timeout=30)
+    if result.returncode != 1 or not marker.is_file() or "Interface Not Found (105)" not in result.stderr:
+        raise RuntimeError(f"The companion failed to initialize the configured SteamVR runtime: {result.stderr}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
@@ -56,6 +76,10 @@ def main():
                 statuses = list(output.with_name(output.name + ".tmp").glob("EDRumbleRestoration/*/restoration-status.json"))
                 if len(statuses) != 1 or json.loads(statuses[0].read_text()).get("build") != status_build:
                     raise RuntimeError(f"{name} runtime status did not identify build {status_build}")
+                routing = statuses[0].with_name("controller-routing.log").read_text().splitlines()
+                if (len(routing) != 2 or routing[0] != f"EDUP-NHOE controller routing build={status_build}" or
+                        " route=inactive reason=runtime-error " not in routing[1] or " runtime_error=1306 " not in routing[1]):
+                    raise RuntimeError(f"{name} did not log the rejected runtime startup")
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
@@ -71,6 +95,7 @@ def main():
         trace.mkdir()
         run("native_impact_recording", build / "onfoot_event_trace_verification.exe", [windows(trace)], result=True)
         run("gameinput_adapter", build / "gameinput_adapter_verification.exe", result=True)
+        run("gameinput_saved_controller", build / "gameinput_adapter_verification.exe", ["saved"], result=True)
         run("mac_output_relay", build / "mac_output_verification.exe", result=True)
         if prefix:
             native = owned / "Mac user's $() `literal` 漢字"
@@ -133,6 +158,11 @@ def main():
                 [windows(vr_chain / "dinput8.dll"), "chain"], result=True, status_build=vr_identity)
             run("vr_mirror", vr / "vr_mirror_verification.exe", [backend, "verified"], result=True)
             run("vr_broker", vr / "vr_broker_verification.exe")
+            run("vr_auto_launch_no_hmd_probe", vr / "vr_auto_launch_verification.exe",
+                [windows(vr / "verification/vr-auto-launch/openvr_api.dll")], result=True)
+            verify_steamvr_start(prefix, env, vr, owned)
+            runs.append({"name": "steamvr_runtime_preflight", "returncode": 0})
+            print("PASS steamvr_runtime_preflight", flush=True)
     report = {"passed": True, "scope": "Owned API/controller fixtures only; no game, headset or motor output.", "runs": runs}
     (build / "owned-verification.json").write_text(json.dumps(report, indent=2) + "\n")
     print("PASS", len(runs), "synthetic boundary checks")

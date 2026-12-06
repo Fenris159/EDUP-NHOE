@@ -37,8 +37,9 @@ public:
             }
             VdfEntry entry;
             entry.begin = cursor_;
+            const bool key_quoted = text_[cursor_] == '"';
             entry.key = token();
-            if (entry.key.empty() || entry.key.front() == '#') {
+            if (!key_quoted && (entry.key.empty() || entry.key.front() == '#')) {
                 invalid();
             }
             skip();

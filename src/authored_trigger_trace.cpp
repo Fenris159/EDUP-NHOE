@@ -10,6 +10,7 @@
 #include <cstring>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 
@@ -77,7 +78,7 @@ std::atomic<U64> post_count{0}, state_count{0}, apply_count{0}, init_count{0}, u
 std::atomic<U64> execute_count{0}, unknown_audio{0};
 std::atomic<U64> written{0}, queue_drops{0}, storage_drops{0};
 std::atomic<DWORD> installation_error{0}, logging_error{0}, hook_mask{0};
-std::atomic<bool> capture_open{false}, started{false}, stopped{false};
+std::atomic<bool> capture_open{false}, started{false}, stopped{false}, limit_reached{false};
 std::atomic<PostFn> original_post{nullptr};
 std::atomic<StateFn> original_state{nullptr};
 std::atomic<ApplyFn> original_apply{nullptr};
@@ -354,6 +355,7 @@ void AudioJson(std::ostringstream& out, const AudioObservation& audio) {
 }
 std::string Json(const Record& record) {
   std::ostringstream out;
+  out.imbue(std::locale::classic());
   const char* kind = record.kind == Kind::Post ? "authored_post_event" : record.kind == Kind::StateRequest ?
                      "authored_state_request" : record.kind == Kind::StateManager ? "authored_state_manager" :
                      record.kind == Kind::SourceExecute ? "authored_trigger_source_execute" : "authored_source_init";
@@ -384,6 +386,7 @@ std::string Json(const Record& record) {
 }
 bool WriteLine(const std::string& text, bool footer = false) noexcept {
   if (!footer && (bytes_written >= kMaxBytes || text.size() + 2 > kMaxBytes - bytes_written)) {
+    limit_reached.store(true, std::memory_order_release);
     capture_open.store(false, std::memory_order_release); return false;
   }
   const char newline = '\n'; DWORD count = 0;
@@ -396,6 +399,7 @@ bool WriteLine(const std::string& text, bool footer = false) noexcept {
 DWORD WINAPI Writer(void*) noexcept {
   try {
     std::ostringstream header;
+    header.imbue(std::locale::classic());
     header << "{\"type\":\"authored_trigger_session\",\"schema\":1,\"mode\":\"observation_only\",\"pid\":" << GetCurrentProcessId()
            << ",\"qpc_frequency\":" << qpc_frequency.QuadPart
            << ",\"time_anchor_qpc\":" << anchor_qpc_before.QuadPart + (anchor_qpc_after.QuadPart - anchor_qpc_before.QuadPart) / 2
@@ -421,7 +425,9 @@ DWORD WINAPI Writer(void*) noexcept {
     }
     const auto stats = GetAuthoredTriggerTraceStats();
     std::ostringstream footer;
+    footer.imbue(std::locale::classic());
     footer << "{\"type\":\"authored_trigger_summary\",\"capture_closed\":true,\"hook_mask\":" << stats.hook_mask
+           << ",\"limit_reached\":" << (stats.limit_reached ? "true" : "false")
            << ",\"time_limit_reached\":" << (stats.time_limit_reached ? "true" : "false")
            << ",\"installation_error\":" << stats.installation_error << ",\"logging_error\":" << stats.logging_error
            << ",\"post_events\":" << stats.post_events << ",\"state_requests\":" << stats.state_requests
@@ -604,6 +610,7 @@ AuthoredTriggerTraceStats GetAuthoredTriggerTraceStats() noexcept {
   result.installation_error = installation_error.load(std::memory_order_acquire); result.logging_error = logging_error.load(std::memory_order_acquire);
   result.hook_mask = hook_mask.load(std::memory_order_acquire); result.started = started.load(std::memory_order_acquire); result.stopped = stopped.load(std::memory_order_acquire);
   result.controlled_fixture = controlled_fixture.load(std::memory_order_acquire);
+  result.limit_reached = limit_reached.load(std::memory_order_acquire);
   result.time_limit_reached = observation_window.TimeLimitReached();
   result.post_events = post_count.load(std::memory_order_relaxed); result.state_requests = state_count.load(std::memory_order_relaxed);
   result.state_manager_calls = apply_count.load(std::memory_order_relaxed); result.source_initializations = init_count.load(std::memory_order_relaxed);

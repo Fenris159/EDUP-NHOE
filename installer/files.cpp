@@ -133,8 +133,22 @@ bool running_pid(const fs::path& path) {
     std::ifstream stream(path);
     std::string pid;
     stream >> pid;
-    return !pid.empty() && pid != "0" && pid.find_first_not_of("0123456789") == std::string::npos &&
-           fs::exists(fs::path("/proc") / pid);
+    if (pid.empty() || pid == "0" || pid.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    const auto proc = fs::path("/proc") / pid;
+    std::error_code error;
+    if (!fs::is_directory(proc, error)) {
+        return false;
+    }
+    std::ifstream comm(proc / "comm");
+    std::string name;
+    if (std::getline(comm, name) && (name == "steam" || name == "steamwebhelper")) {
+        return true;
+    }
+    const auto executable = fs::read_symlink(proc / "exe", error);
+    const auto exe_name = executable.filename().string();
+    return !error && (exe_name == "steam" || exe_name == "steamwebhelper");
 }
 
 template<class Predicate>
@@ -160,19 +174,23 @@ std::string find_process(Predicate matches, bool inspect_wine_command = false) {
         }
         std::ifstream command_line(entry.path() / "cmdline", std::ios::binary);
         std::string arg;
-        if (std::getline(command_line, arg, '\0')) {
-            const auto basename = [](const std::string& argument) {
-                const auto slash = argument.find_last_of("/\\");
-                return argument.substr(slash == argument.npos ? 0 : slash + 1);
-            };
-            auto base = basename(arg);
-            if (base == "wine" || base == "wine64" || base == "wine-preloader" || base == "wine64-preloader") {
-                if (std::getline(command_line, arg, '\0')) {
-                    base = basename(arg);
-                }
+        const auto extract_exe = [](const std::string& argument) {
+            auto token = argument;
+            const auto exe = lower(token).find(".exe");
+            if (exe != token.npos &&
+                (exe + 4 == token.size() || token[exe + 4] == ' ' || token[exe + 4] == '\t' || token[exe + 4] == '"')) {
+                token.resize(exe + 4);
             }
+            const auto slash = token.find_last_of("/\\");
+            return token.substr(slash == token.npos ? 0 : slash + 1);
+        };
+        for (unsigned index = 0; index < 8 && std::getline(command_line, arg, '\0'); ++index) {
+            auto base = extract_exe(arg);
             if (matches(base)) {
                 return base;
+            }
+            if (base != "wine" && base != "wine64" && base != "wine-preloader" && base != "wine64-preloader") {
+                break;
             }
         }
     }
