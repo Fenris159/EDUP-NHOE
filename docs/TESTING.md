@@ -34,7 +34,7 @@ Test one action at a time and report what you physically felt. Distinguish accep
 
 ## Diagnostics and logs
 
-Each launch keeps the current session and the four newest inactive sessions under `%TEMP%\EDRumbleRestoration` (inside Elite's Proton or CrossOver prefix on Linux/Mac).
+Each launch creates a timestamped session folder (`YYYY-MM-DD_HH-MM-SS_pid<PID>`, local time) and keeps the current session plus the four newest inactive sessions under `%TEMP%\EDRumbleRestoration` (inside Elite's Proton or CrossOver prefix on Linux/Mac).
 
 - **`restoration-status.json`:** The `build` field identifies the running proxy. On Mac, it also tracks `macos_trigger_frames` and `macos_relaunches`.
 - **`controller-routing.log`:** Attach this file for controller routing issues. It records GameInput pads, XInput slots, motor capability masks (`3` = both grips, `7` or `11` = grips + one trigger, `15` = all four motors), selected output, HID errors, and `hid_physical_product` for verified Bluetooth endpoints. Connection numbers stay local to the session, and the log omits input activity, Bluetooth addresses, and serial numbers.

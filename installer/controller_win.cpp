@@ -1,9 +1,17 @@
+#ifndef DIRECTINPUT_VERSION
+#define DIRECTINPUT_VERSION 0x0800
+#endif
+
 #include "controller.hpp"
+#include "edtrace/dinput_ffb.hpp"
+#include "edtrace/ffb_mapping.hpp"
 #include "edtrace/gameinput_controller_id.hpp"
 #include "edtrace/gameinput_release.hpp"
 
 #include <windows.h>
+#include <dinput.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -19,7 +27,203 @@ struct ComRelease {
 };
 using Device = std::unique_ptr<gi::IGameInputDevice, ComRelease>;
 using Input = std::unique_ptr<gi::IGameInput, ComRelease>;
+using FfbEffect = std::unique_ptr<gi::IGameInputForceFeedbackEffect, ComRelease>;
 using Factory = HRESULT (WINAPI*)(REFIID, void**);
+
+constexpr GUID kIidDirectInput8W = {0xBF798031, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+constexpr GUID kGuidSine         = {0x13541C23, 0x8E33, 0x11D0, {0x9A, 0xD0, 0x00, 0xA0, 0xC9, 0xA0, 0x6E, 0x35}};
+constexpr GUID kGuidXAxis        = {0xA36D02E0, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidYAxis        = {0xA36D02E1, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidZAxis        = {0xA36D02E2, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidRxAxis       = {0xA36D02F4, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidRyAxis       = {0xA36D02F5, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidRzAxis       = {0xA36D02E3, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kGuidSlider       = {0xA36D02E4, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+
+constexpr DWORD kOptionalAxis = DIDFT_AXIS | DIDFT_ANYINSTANCE | DIDFT_OPTIONAL;
+DIOBJECTDATAFORMAT kFfbObjects[8] = {
+    {&kGuidXAxis,  0,  kOptionalAxis, 0},
+    {&kGuidYAxis,  4,  kOptionalAxis, 0},
+    {&kGuidZAxis,  8,  kOptionalAxis, 0},
+    {&kGuidRxAxis, 12, kOptionalAxis, 0},
+    {&kGuidRyAxis, 16, kOptionalAxis, 0},
+    {&kGuidRzAxis, 20, kOptionalAxis, 0},
+    {&kGuidSlider, 24, kOptionalAxis, 0},
+    {&kGuidSlider, 28, kOptionalAxis, 0},
+};
+const DIDATAFORMAT kFfbDataFormat = {
+    sizeof(DIDATAFORMAT),
+    sizeof(DIOBJECTDATAFORMAT),
+    DIDF_ABSAXIS,
+    32,
+    8,
+    kFfbObjects,
+};
+
+struct ModuleRelease {
+    void operator()(HMODULE mod) const { if (mod) FreeLibrary(mod); }
+};
+using ScopedModule = std::unique_ptr<std::remove_pointer_t<HMODULE>, ModuleRelease>;
+using DirectInput = std::unique_ptr<IDirectInput8W, ComRelease>;
+using DirectInputDevice = std::unique_ptr<IDirectInputDevice8W, ComRelease>;
+using DirectInputEffect = std::unique_ptr<IDirectInputEffect, ComRelease>;
+
+struct LoadedDirectInput {
+    ScopedModule module;
+    DirectInput api;
+};
+
+LoadedDirectInput load_directinput() {
+    std::array<wchar_t, 32768> system_dir{};
+    const UINT n = GetSystemDirectoryW(system_dir.data(), static_cast<UINT>(system_dir.size()));
+    if (!n || n >= system_dir.size()) throw std::runtime_error("Windows system directory unavailable.");
+    const std::wstring path = std::wstring(system_dir.data(), n) + L"\\dinput8.dll";
+    ScopedModule module(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (!module) throw std::runtime_error("Windows could not load DirectInput 8.");
+    const auto raw = GetProcAddress(module.get(), "DirectInput8Create");
+    if (!raw) throw std::runtime_error("DirectInput8Create was not found in system dinput8.dll.");
+    edtrace::DInput8CreateFn create = nullptr;
+    std::memcpy(&create, &raw, sizeof(create));
+    void* value = nullptr;
+    const HRESULT hr = create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, kIidDirectInput8W, &value, nullptr);
+    DirectInput api(static_cast<IDirectInput8W*>(value));
+    if (FAILED(hr) || !api) throw std::runtime_error("Windows could not initialize DirectInput 8.");
+    return {std::move(module), std::move(api)};
+}
+
+std::string wide_to_utf8(const wchar_t* text) {
+    if (!text || !*text) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<std::size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+BOOL CALLBACK enum_dinput_ffb_cb(LPCDIDEVICEINSTANCEW inst, LPVOID context) {
+    if (!inst || !context) return DIENUM_STOP;
+    auto* list = static_cast<std::vector<edtrace::ControllerChoice>*>(context);
+    auto id = edtrace::EncodeDirectInputFfbId(inst->guidInstance);
+    if (id.empty()) return DIENUM_CONTINUE;
+    auto name = wide_to_utf8(inst->tszProductName);
+    if (name.empty()) name = wide_to_utf8(inst->tszInstanceName);
+    if (name.empty()) name = "Force Feedback controller";
+    try {
+        list->push_back({std::move(id), std::move(name), edtrace::kControllerMotorFfb});
+    } catch (...) {
+        return DIENUM_STOP;
+    }
+    return DIENUM_CONTINUE;
+}
+
+std::vector<edtrace::ControllerChoice> enumerate_dinput_ffb() {
+    std::vector<edtrace::ControllerChoice> result;
+    try {
+        auto di = load_directinput();
+        di.api->EnumDevices(DI8DEVCLASS_GAMECTRL, enum_dinput_ffb_cb, &result,
+                            DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
+    } catch (...) {
+        return {};
+    }
+    return result;
+}
+
+HWND installer_foreground_window() {
+    const DWORD self_pid = GetCurrentProcessId();
+    const HWND fg = GetForegroundWindow();
+    if (!fg) return nullptr;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid != self_pid) return nullptr;
+    const HWND root = GetAncestor(fg, GA_ROOT);
+    return root ? root : fg;
+}
+
+struct AxisCollector {
+    DWORD x_type = 0, y_type = 0;
+    bool has_x = false, has_y = false;
+    std::array<DWORD, 2> fallback{};
+    unsigned fallback_count = 0;
+};
+
+BOOL CALLBACK enum_actuator_axes(LPCDIDEVICEOBJECTINSTANCEW obj, LPVOID context) {
+    if (!obj || !context) return DIENUM_STOP;
+    auto* collector = static_cast<AxisCollector*>(context);
+    if (!(obj->dwFlags & DIDOI_FFACTUATOR) && !(obj->dwType & DIDFT_FFACTUATOR)) return DIENUM_CONTINUE;
+    if (std::memcmp(&obj->guidType, &kGuidXAxis, sizeof(GUID)) == 0 && !collector->has_x) {
+        collector->x_type = obj->dwType;
+        collector->has_x = true;
+    } else if (std::memcmp(&obj->guidType, &kGuidYAxis, sizeof(GUID)) == 0 && !collector->has_y) {
+        collector->y_type = obj->dwType;
+        collector->has_y = true;
+    } else if (collector->fallback_count < collector->fallback.size()) {
+        collector->fallback[collector->fallback_count++] = obj->dwType;
+    }
+    return (collector->has_x && collector->has_y) ? DIENUM_STOP : DIENUM_CONTINUE;
+}
+
+ControllerTestResult test_dinput_ffb(std::string_view id) {
+    GUID guid{};
+    if (!edtrace::DecodeDirectInputFfbId(id, guid))
+        throw std::runtime_error("Choose a valid Force Feedback controller.");
+    const HWND hwnd = installer_foreground_window();
+    if (!hwnd) throw std::runtime_error("Bring the installer window to the foreground before testing Force Feedback.");
+    auto di = load_directinput();
+    IDirectInputDevice8W* raw_dev = nullptr;
+    if (FAILED(di.api->CreateDevice(guid, &raw_dev, nullptr)) || !raw_dev)
+        throw std::runtime_error("The selected Force Feedback controller is unavailable. Refresh the list.");
+    DirectInputDevice dev(raw_dev);
+    if (FAILED(dev->SetDataFormat(&kFfbDataFormat)))
+        throw std::runtime_error("Could not configure Force Feedback data format on this controller.");
+    AxisCollector collector{};
+    if (FAILED(dev->EnumObjects(enum_actuator_axes, &collector, DIDFT_AXIS | DIDFT_FFACTUATOR)))
+        throw std::runtime_error("Could not inspect Force Feedback axes on this controller.");
+    std::array<DWORD, 2> axes{};
+    unsigned axis_count = 0;
+    if (collector.has_x) axes[axis_count++] = collector.x_type;
+    if (collector.has_y) axes[axis_count++] = collector.y_type;
+    for (unsigned i = 0; i < collector.fallback_count && axis_count < 2; ++i) axes[axis_count++] = collector.fallback[i];
+    if (!axis_count)
+        throw std::runtime_error("This DirectInput device does not expose any Force Feedback actuator axes.");
+    if (FAILED(dev->SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_FOREGROUND)))
+        throw std::runtime_error("Could not obtain exclusive foreground Force Feedback access. Keep the installer focused.");
+    const HRESULT acq = dev->Acquire();
+    if (FAILED(acq)) {
+        if (acq == DIERR_OTHERAPPHASPRIO)
+            throw std::runtime_error("Another application has exclusive control of this Force Feedback controller.");
+        throw std::runtime_error("Could not acquire this Force Feedback controller.");
+    }
+    LONG directions[2] = {axis_count >= 2 ? 1 : 0, axis_count >= 2 ? 1 : 0};
+    // Conservative 25% torque cap (2500 / 10000) at 20 Hz for 350 ms.
+    DIPERIODIC periodic{edtrace::FfbDirectInputMagnitude(0.25f), 0, 0, edtrace::FfbDirectInputPeriodUs(20.0f)};
+    DIEFFECT eff{};
+    eff.dwSize = sizeof(DIEFFECT);
+    eff.dwFlags = DIEFF_OBJECTIDS | DIEFF_CARTESIAN;
+    eff.dwDuration = 350000;
+    eff.dwGain = DI_FFNOMINALMAX;
+    eff.dwTriggerButton = DIEB_NOTRIGGER;
+    eff.cAxes = axis_count;
+    eff.rgdwAxes = axes.data();
+    eff.rglDirection = directions;
+    eff.cbTypeSpecificParams = sizeof(DIPERIODIC);
+    eff.lpvTypeSpecificParams = &periodic;
+    IDirectInputEffect* raw_effect = nullptr;
+    if (FAILED(dev->CreateEffect(kGuidSine, &eff, &raw_effect, nullptr)) || !raw_effect) {
+        dev->Unacquire();
+        throw std::runtime_error("This controller rejected a periodic sine Force Feedback effect.");
+    }
+    DirectInputEffect effect(raw_effect);
+    const HRESULT started = effect->Start(1, 0);
+    if (FAILED(started)) {
+        dev->Unacquire();
+        throw std::runtime_error("Could not start the Force Feedback test pulse.");
+    }
+    Sleep(350);
+    effect->Stop();
+    effect.reset();
+    dev->Unacquire();
+    return {std::string(id), edtrace::kControllerMotorFfb};
+}
 
 // Keep the verified runtime loaded for the life of the installer. Its provider
 // may still have background threads after the IGameInput session ends.
@@ -92,9 +296,33 @@ void CALLBACK connected(gi::GameInputCallbackToken, void* context, gi::GameInput
     snapshot.changed.notify_one();
 }
 
+struct FfbMotorPick {
+    bool supported = false;
+    std::uint32_t motor_index = 0;
+    std::uint32_t axis_mask = 0;
+    gi::GameInputForceFeedbackEffectKind kind = gi::GameInputForceFeedbackSineWave;
+};
+
+FfbMotorPick inspect_gameinput_ffb(gi::IGameInputDevice& device) {
+    const auto count = device.GetForceFeedbackMotorCount();
+    if (!count) return {};
+    std::array<gi::GameInputForceFeedbackMotorInfo, 8> infos{};
+    const auto limit = std::min<std::uint32_t>(count, static_cast<std::uint32_t>(infos.size()));
+    const auto reported = std::min(limit, device.GetForceFeedbackMotorInfo(limit, infos.data()));
+    for (std::uint32_t i = 0; i < reported; ++i) {
+        const auto axes = static_cast<std::uint32_t>(infos[i].supportedAxes);
+        if (!axes) continue;
+        if (infos[i].isSineWaveEffectSupported) return {true, i, axes, gi::GameInputForceFeedbackSineWave};
+        if (infos[i].isTriangleWaveEffectSupported) return {true, i, axes, gi::GameInputForceFeedbackTriangleWave};
+        if (infos[i].isSquareWaveEffectSupported) return {true, i, axes, gi::GameInputForceFeedbackSquareWave};
+    }
+    return {};
+}
+
 struct Row {
-    gi::IGameInputDevice* device;
+    gi::IGameInputDevice* device = nullptr;
     edtrace::ControllerChoice choice;
+    FfbMotorPick ffb{};
 };
 
 template<class Visit>
@@ -107,7 +335,7 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
 
     Snapshot snapshot;
     gi::GameInputCallbackToken token{};
-    if (FAILED(input->RegisterDeviceCallback(nullptr, gi::GameInputKindGamepad, &snapshot, connected, &token)))
+    if (FAILED(input->RegisterDeviceCallback(nullptr, edtrace::kGameInputControllerKinds, &snapshot, connected, &token)))
         throw std::runtime_error("Windows could not enumerate game controllers.");
     // v4 has no end-of-enumeration callback. Allow a cold provider to start,
     // then wait for the initial callbacks to settle, within a fixed bound.
@@ -127,17 +355,26 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
     std::vector<Row> rows;
     for (const auto& device : snapshot.devices) {
         if (!device->IsConnected()) continue;
-        auto id = edtrace::GameInputControllerId(*device);
-        if (id.empty()) continue;
         char label[256]{};
         device->GetDisplayName(sizeof(label), label);
         label[sizeof(label) - 1] = '\0';
-        rows.push_back({device.get(), {std::move(id), *label ? label : "Game controller",
-                         static_cast<unsigned>(device->GetSupportedRumbleMotors()) & 15u}});
+        const std::string display = *label ? label : "Game controller";
+        const auto rumble_id = edtrace::GameInputControllerId(*device);
+        const auto rumble_motors = static_cast<unsigned>(device->GetSupportedRumbleMotors()) & 15u;
+        if (!rumble_id.empty() && (rumble_motors & 3u)) {
+            rows.push_back({device.get(), {rumble_id, display, rumble_motors}, {}});
+        }
+        const auto ffb = inspect_gameinput_ffb(*device);
+        if (ffb.supported) {
+            const auto ffb_id = edtrace::GameInputFfbControllerId(*device);
+            if (!ffb_id.empty()) {
+                rows.push_back({device.get(), {ffb_id, display, edtrace::kControllerMotorFfb}, ffb});
+            }
+        }
     }
     std::vector<Row> selectable;
     for (const auto& row : rows) {
-        if ((row.choice.motors & 3u) && std::count_if(rows.begin(), rows.end(), [&](const Row& other) {
+        if (std::count_if(rows.begin(), rows.end(), [&](const Row& other) {
             return row.choice.id == other.choice.id;
         }) == 1) selectable.push_back(row);
     }
@@ -147,14 +384,28 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
 
 std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum) {
     std::vector<edtrace::ControllerChoice> result;
-    with_controllers(package, checksum, [&](const std::vector<Row>& rows) {
-        result.reserve(rows.size());
-        for (const auto& row : rows) result.push_back(row.choice);
-    });
+    std::exception_ptr gi_failure;
+    try {
+        with_controllers(package, checksum, [&](const std::vector<Row>& rows) {
+            result.reserve(rows.size());
+            for (const auto& row : rows) result.push_back(row.choice);
+        });
+    } catch (...) {
+        gi_failure = std::current_exception();
+    }
+    auto di_devices = enumerate_dinput_ffb();
+    for (auto& choice : di_devices) {
+        result.push_back(std::move(choice));
+    }
+    if (result.empty() && gi_failure) std::rethrow_exception(gi_failure);
     return result;
 }
+
 ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
     require_game_stopped();
+    if (edtrace::IsDirectInputFfbId(id)) {
+        return test_dinput_ffb(id);
+    }
     ControllerTestResult result;
     with_controllers(package, checksum, [&](const std::vector<Row>& rows) {
         const Row* target = nullptr;
@@ -163,7 +414,7 @@ ControllerTestResult test_controller(const fs::path& package, std::string_view c
             const Row* sole = nullptr;
             const Row* slot0 = nullptr;
             for (const auto& row : rows) {
-                if (!row.device->IsConnected()) continue;
+                if (!row.device->IsConnected() || !edtrace::IsGameInputRumbleId(row.choice.id)) continue;
                 ++connected_count;
                 sole = &row;
                 std::uint32_t index = 99;
@@ -185,6 +436,37 @@ ControllerTestResult test_controller(const fs::path& package, std::string_view c
             }
         }
         if (!target) return;
+        if (edtrace::IsGameInputFfbId(target->choice.id)) {
+            if (!target->device->IsForceFeedbackMotorPoweredOn(target->ffb.motor_index))
+                throw std::runtime_error("The Force Feedback motor is powered off.");
+            gi::GameInputForceFeedbackParams params{};
+            params.kind = target->ffb.kind;
+            gi::GameInputForceFeedbackPeriodicParams periodic{};
+            periodic.envelope.sustainDuration = 350000;
+            periodic.envelope.attackGain = 1.0f;
+            periodic.envelope.sustainGain = 1.0f;
+            periodic.envelope.releaseGain = 1.0f;
+            periodic.envelope.playCount = 1;
+            // Conservative 25% torque cap at 20 Hz for 350 ms.
+            const auto axes = edtrace::MapFfbAxes(target->ffb.axis_mask, 0.25f);
+            periodic.magnitude = {axes.linear_x, axes.linear_y, axes.linear_z,
+                                  axes.angular_x, axes.angular_y, axes.angular_z, axes.normal};
+            periodic.frequency = 20.0f;
+            switch (params.kind) {
+                case gi::GameInputForceFeedbackTriangleWave: params.data.triangleWave = periodic; break;
+                case gi::GameInputForceFeedbackSquareWave: params.data.squareWave = periodic; break;
+                default: params.data.sineWave = periodic; break;
+            }
+            gi::IGameInputForceFeedbackEffect* raw_effect = nullptr;
+            if (FAILED(target->device->CreateForceFeedbackEffect(target->ffb.motor_index, &params, &raw_effect)) || !raw_effect)
+                throw std::runtime_error("This controller rejected a periodic Force Feedback effect.");
+            FfbEffect effect(raw_effect);
+            effect->SetState(gi::GameInputFeedbackRunning);
+            Sleep(350);
+            effect->SetState(gi::GameInputFeedbackStopped);
+            result = {target->choice.id, edtrace::kControllerMotorFfb};
+            return;
+        }
         const gi::GameInputRumbleParams pulse{0.45f, 0.45f, target->choice.motors & 4u ? 0.6f : 0.f,
             target->choice.motors & 8u ? 0.6f : 0.f};
         target->device->SetRumbleState(&pulse);

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0-preview.5
+
+- Fix silent gamepad rumble in VR when Elite Dangerous's desktop mirror window is unfocused: keep GameInput, Xbox HID compatibility, Linux relay, and XInput fallback rumble active while an active VR session (`OpenXR`, `SteamVR`, or legacy `Meta`) is focused, and stop immediately when both desktop and VR focus are lost.
+- Fix saved Windows controllers going silent after reconnecting on a different USB port or switching between USB cable and Xbox Wireless Adapter: add a unique same-`VID:PID` fallback (`reason=saved-controller-vid-pid-fallback` / `saved-ffb-vid-pid-fallback`) while keeping multi-pad setups with identical hardware strictly isolated.
+- Add broadened Windows controller and Force Feedback support for flight sticks, racing wheels, arcade sticks, and generic controllers:
+  - Expand GameInput output routing beyond gamepads (ignoring non-output button boxes, MFDs, pedals, and vJoy devices so sim pits with >16 HID devices never overflow the controller table).
+  - Add GameInput Force Feedback (`giffb:`) and DirectInput 8 Force Feedback (`diffb:`) backends using periodic sine modulation with a conservative 30% default torque cap, 2-axis Euclidean normalization, centering-spring preservation (never calling `DISFFC_RESET` or `DIES_SOLO`), motor power/kill-switch checks, 150 ms source-lease cutoff, finite 500 ms hardware-enforced effect durations, and automatic single-effect fallback.
+  - Add a live hot-reloaded `[ForceFeedback]` section (`Strength`, `LowFrequencyHz`, `HighFrequencyHz`, and parallel `MirrorDeviceId`) to `nhoe.ini`, and list/test rumble non-gamepad devices and GameInput/DirectInput Force Feedback controllers in the Windows desktop installer.
+- Switch diagnostic log session folder names under `%TEMP%\EDRumbleRestoration` to human-readable local timestamps (`YYYY-MM-DD_HH-MM-SS_pid<PID>`) while preserving mixed legacy/timestamped retention pruning.
+
 ## 0.13.0-preview.4
 
 - Fix silent haptics on Windows when a user saves a physical controller in the installer and launches Elite Dangerous with Steam Input enabled: if Steam Input hides the saved physical controller and exposes only Valve's virtual gamepad (`28de:11ff`) on XInput slot 0, the runtime routes vibration to that virtual pad automatically and logs `reason=saved-controller-steam-virtual` in `controller-routing.log`. Multi-controller setups and invalid/Linux IDs still stay strictly isolated.

@@ -2,11 +2,12 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <array>
+#include <cwchar>
 #include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
-#include <array>
 
 namespace edtrace {
 namespace {
@@ -28,10 +29,84 @@ bool ReadNumber(std::wstring_view text, ULONGLONG& number) {
   return number != 0;
 }
 
+bool ReadFixedDigits(std::wstring_view text, WORD& value) {
+  if (text.empty()) return false;
+  ULONGLONG parsed = 0;
+  for (const auto character : text) {
+    if (character < L'0' || character > L'9') return false;
+    parsed = parsed * 10 + static_cast<unsigned>(character - L'0');
+  }
+  if (parsed > std::numeric_limits<WORD>::max()) return false;
+  value = static_cast<WORD>(parsed);
+  return true;
+}
+
+bool ParseTimestampedSession(std::wstring_view name, DWORD& pid, ULONGLONG& started, ULONGLONG& sequence) {
+  // Format: YYYY-MM-DD_HH-MM-SS_pid<PID>[_<SEQ>]
+  if (name.size() < 24 || name[4] != L'-' || name[7] != L'-' || name[10] != L'_' ||
+      name[13] != L'-' || name[16] != L'-' || name.substr(19, 4) != L"_pid")
+    return false;
+  SYSTEMTIME local{};
+  if (!ReadFixedDigits(name.substr(0, 4), local.wYear) ||
+      !ReadFixedDigits(name.substr(5, 2), local.wMonth) ||
+      !ReadFixedDigits(name.substr(8, 2), local.wDay) ||
+      !ReadFixedDigits(name.substr(11, 2), local.wHour) ||
+      !ReadFixedDigits(name.substr(14, 2), local.wMinute) ||
+      !ReadFixedDigits(name.substr(17, 2), local.wSecond))
+    return false;
+  if (local.wYear < 1601 || local.wYear > 9999 || local.wMonth < 1 || local.wMonth > 12 ||
+      local.wDay < 1 || local.wDay > 31 || local.wHour > 23 || local.wMinute > 59 || local.wSecond > 59)
+    return false;
+  FILETIME local_ft{};
+  if (!SystemTimeToFileTime(&local, &local_ft)) return false;
+
+  const auto tail = name.substr(23);
+  const auto suffix = tail.find(L'_');
+  const auto pid_part = suffix == tail.npos ? tail : tail.substr(0, suffix);
+  ULONGLONG parsed_pid = 0;
+  if (pid_part.empty() || pid_part[0] == L'0' || !ReadNumber(pid_part, parsed_pid) ||
+      parsed_pid > std::numeric_limits<DWORD>::max())
+    return false;
+
+  ULONGLONG parsed_seq = 0;
+  if (suffix != tail.npos) {
+    const auto seq_part = tail.substr(suffix + 1);
+    if (seq_part.empty() || seq_part[0] == L'0' || !ReadNumber(seq_part, parsed_seq) || parsed_seq < 2)
+      return false;
+  }
+
+  FILETIME utc_ft{};
+  SYSTEMTIME utc{};
+  if (!(TzSpecificLocalTimeToSystemTime(nullptr, &local, &utc) && SystemTimeToFileTime(&utc, &utc_ft)) &&
+      !LocalFileTimeToFileTime(&local_ft, &utc_ft)) {
+    utc_ft = local_ft;
+  }
+  const ULONGLONG ticks = (static_cast<ULONGLONG>(utc_ft.dwHighDateTime) << 32) | utc_ft.dwLowDateTime;
+  if (!ticks) return false;
+  pid = static_cast<DWORD>(parsed_pid);
+  started = ticks;
+  sequence = parsed_seq;
+  return true;
+}
+
+bool ParseSessionName(std::wstring_view name, DWORD& pid, ULONGLONG& started, ULONGLONG& sequence) {
+  if (ParseTimestampedSession(name, pid, started, sequence)) return true;
+  const auto divider = name.find(L'-');
+  ULONGLONG parsed_pid = 0, parsed_started = 0;
+  if (divider == name.npos || !ReadNumber(name.substr(0, divider), parsed_pid) ||
+      parsed_pid > std::numeric_limits<DWORD>::max() || !ReadNumber(name.substr(divider + 1), parsed_started))
+    return false;
+  pid = static_cast<DWORD>(parsed_pid);
+  started = parsed_started;
+  sequence = 0;
+  return true;
+}
+
 struct Session {
   std::wstring name;
   DWORD pid;
   ULONGLONG started;
+  ULONGLONG sequence;
   Handle directory;
 };
 
@@ -169,6 +244,21 @@ void RemoveSession(const std::wstring& path, Session& session) {
 }
 }  // namespace
 
+std::wstring FormatDiagnosticSessionName(DWORD pid, const SYSTEMTIME& local_time, unsigned sequence) {
+  wchar_t prefix[32]{};
+  std::swprintf(prefix, sizeof(prefix) / sizeof(prefix[0]),
+                L"%04u-%02u-%02u_%02u-%02u-%02u_pid",
+                static_cast<unsigned>(local_time.wYear),
+                static_cast<unsigned>(local_time.wMonth),
+                static_cast<unsigned>(local_time.wDay),
+                static_cast<unsigned>(local_time.wHour),
+                static_cast<unsigned>(local_time.wMinute),
+                static_cast<unsigned>(local_time.wSecond));
+  std::wstring name = std::wstring(prefix) + std::to_wstring(pid);
+  if (sequence >= 2) name += L"_" + std::to_wstring(sequence);
+  return name;
+}
+
 void PruneDiagnosticSessions(const std::wstring& root, std::wstring_view current_session) noexcept {
   try {
     const auto directory = OpenDirectory(root);
@@ -188,19 +278,20 @@ void PruneDiagnosticSessions(const std::wstring& root, std::wstring_view current
         if ((entry.dwFileAttributes & special_entry) != FILE_ATTRIBUTE_DIRECTORY) continue;
         const std::wstring_view name(entry.cFileName);
         if (name == current_session) continue;
-        const auto divider = name.find(L'-');
-        ULONGLONG pid, started;
-        if (divider == name.npos || !ReadNumber(name.substr(0, divider), pid) ||
-            pid > std::numeric_limits<DWORD>::max() || !ReadNumber(name.substr(divider + 1), started)) continue;
+        DWORD pid = 0;
+        ULONGLONG started = 0, sequence = 0;
+        if (!ParseSessionName(name, pid, started, sequence)) continue;
         const auto path = root + L"\\" + std::wstring(name);
-        Session session{std::wstring(name), static_cast<DWORD>(pid), started, OpenDirectory(path,true)};
+        Session session{std::wstring(name), pid, started, sequence, OpenDirectory(path,true)};
         if (session.directory && HasSessionLog(session.directory.get(), session.pid) && IsInactive(session, path))
           sessions.push_back(std::move(session));
       } while (FindNextFileW(search.get(), &entry));
       if (GetLastError() != ERROR_NO_MORE_FILES) return;
     }
     std::sort(sessions.begin(), sessions.end(), [](const Session& a, const Session& b) {
-      return a.started != b.started ? a.started > b.started : a.name > b.name;
+      if (a.started != b.started) return a.started > b.started;
+      if (a.sequence != b.sequence) return a.sequence > b.sequence;
+      return a.name > b.name;
     });
     for (std::size_t i = retained_inactive_sessions; i < sessions.size(); ++i) {
       RemoveSession(root + L"\\" + sessions[i].name, sessions[i]);

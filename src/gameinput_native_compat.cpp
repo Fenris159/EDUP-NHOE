@@ -5,6 +5,7 @@
 // native GameInput/XInput path. No Linux endpoint discovery or capability
 // interception is installed in this profile.
 namespace edtrace {
+void GameInputCompatSetVrFocusQuery(GameInputFocusQuery) noexcept {}
 DWORD GameInputCompatStart(HMODULE, void*) noexcept { return ERROR_NOT_SUPPORTED; }
 void GameInputCompatPoll() noexcept {}
 void GameInputCompatStop() noexcept {}

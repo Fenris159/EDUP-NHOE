@@ -294,6 +294,31 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
       const auto id = IsControllerId(value) ? value : std::string_view("invalid");
       std::transform(id.begin(), id.end(), config.controller_device.begin(), ControllerLower);
     }
+    return;
+  }
+  if (EqualsIgnoreCase(section, "ForceFeedback")) {
+    if (EqualsIgnoreCase(key, "Strength")) {
+      ParsePercent(value, 100, config.ffb.strength);
+    } else if (EqualsIgnoreCase(key, "LowFrequencyHz")) {
+      long parsed = 0;
+      if (ParseInt(value, parsed)) {
+        config.ffb.low_hz = ClampFfbFrequency(static_cast<float>(parsed), kFfbMinLowHz, kFfbMaxLowHz, config.ffb.low_hz);
+      }
+    } else if (EqualsIgnoreCase(key, "HighFrequencyHz")) {
+      long parsed = 0;
+      if (ParseInt(value, parsed)) {
+        config.ffb.high_hz = ClampFfbFrequency(static_cast<float>(parsed), kFfbMinHighHz, kFfbMaxHighHz, config.ffb.high_hz);
+      }
+    } else if (EqualsIgnoreCase(key, "MirrorDeviceId")) {
+      config.ffb_mirror_device.fill('\0');
+      if (value.empty() || EqualsIgnoreCase(value, "none") || EqualsIgnoreCase(value, "auto")) {
+        constexpr std::string_view none = "none";
+        std::copy(none.begin(), none.end(), config.ffb_mirror_device.begin());
+      } else {
+        const auto id = IsFfbControllerId(value) ? value : std::string_view("invalid");
+        std::transform(id.begin(), id.end(), config.ffb_mirror_device.begin(), ControllerLower);
+      }
+    }
   }
 }
 

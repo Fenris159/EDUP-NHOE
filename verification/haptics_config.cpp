@@ -29,11 +29,61 @@ bool Near(float a, float b, float eps = 0.002f) {
 
 void TestControllerDeviceIds() {
   for (const auto& example : {std::pair{"Auto", "auto"}, std::pair{"WIN:0A", "win:0a"},
-                              std::pair{"LiNuX:A1b2", "linux:a1b2"}, std::pair{"win:zz", "invalid"}}) {
+                              std::pair{"LiNuX:A1b2", "linux:a1b2"},
+                              std::pair{"GIFFB:746172676574", "giffb:746172676574"},
+                              std::pair{"DIFFB:00112233445566778899AABBCCDDEEFF", "diffb:00112233445566778899aabbccddeeff"},
+                              std::pair{"diffb:0011", "invalid"},
+                              std::pair{"win:zz", "invalid"}}) {
     const auto ini = std::string("[Controller]\nDeviceId=") + example.first + "\n";
     const auto settings = edtrace::ParseHapticsConfigIni(ini.data(), ini.size());
     Check(std::strcmp(settings.controller_device.data(), example.second) == 0, "DeviceId resolves its canonical target");
   }
+}
+
+void TestForceFeedbackConfig() {
+  const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
+  Check(Near(empty.ffb.strength, 0.30f), "missing INI FFB Strength defaults to 30%");
+  Check(Near(empty.ffb.low_hz, 20.0f) && Near(empty.ffb.high_hz, 52.0f), "missing INI FFB frequencies default to 20/52 Hz");
+  Check(std::strcmp(empty.ffb_mirror_device.data(), "none") == 0, "missing INI MirrorDeviceId defaults to none");
+
+  const char* valid_ini =
+      "[ForceFeedback]\r\n"
+      "Strength=45\r\n"
+      "LowFrequencyHz=18\r\n"
+      "HighFrequencyHz=64\r\n"
+      "MirrorDeviceId=GIFFB:746172676574\r\n";
+  const auto valid = edtrace::ParseHapticsConfigIni(valid_ini, std::strlen(valid_ini));
+  Check(Near(valid.ffb.strength, 0.45f), "FFB Strength=45");
+  Check(Near(valid.ffb.low_hz, 18.0f) && Near(valid.ffb.high_hz, 64.0f), "FFB frequencies 18/64 Hz");
+  Check(std::strcmp(valid.ffb_mirror_device.data(), "giffb:746172676574") == 0, "FFB MirrorDeviceId accepts giffb");
+
+  const char* clamped_ini =
+      "[ForceFeedback]\n"
+      "Strength=200\n"
+      "LowFrequencyHz=2\n"
+      "HighFrequencyHz=999\n"
+      "MirrorDeviceId=DIFFB:00112233445566778899AABBCCDDEEFF\n";
+  const auto clamped = edtrace::ParseHapticsConfigIni(clamped_ini, std::strlen(clamped_ini));
+  Check(Near(clamped.ffb.strength, 1.0f), "FFB Strength clamps at 100%");
+  Check(Near(clamped.ffb.low_hz, 8.0f) && Near(clamped.ffb.high_hz, 100.0f), "FFB frequencies clamp to safe bounds");
+  Check(std::strcmp(clamped.ffb_mirror_device.data(), "diffb:00112233445566778899aabbccddeeff") == 0,
+        "FFB MirrorDeviceId accepts 32-hex diffb");
+
+  const char* invalid_ini =
+      "[ForceFeedback]\n"
+      "Strength=-5\n"
+      "LowFrequencyHz=abc\n"
+      "HighFrequencyHz=10\n"
+      "MirrorDeviceId=win:746172676574\n";
+  const auto inv = edtrace::ParseHapticsConfigIni(invalid_ini, std::strlen(invalid_ini));
+  Check(Near(inv.ffb.strength, 0.0f), "FFB negative Strength clamps to 0%");
+  Check(Near(inv.ffb.low_hz, 20.0f), "invalid LowFrequencyHz preserves default 20 Hz");
+  Check(Near(inv.ffb.high_hz, 25.0f), "below-min HighFrequencyHz clamps to 25 Hz");
+  Check(std::strcmp(inv.ffb_mirror_device.data(), "invalid") == 0, "non-FFB MirrorDeviceId marked invalid");
+
+  const char* none_ini = "[ForceFeedback]\nMirrorDeviceId=auto\n";
+  const auto none_cfg = edtrace::ParseHapticsConfigIni(none_ini, std::strlen(none_ini));
+  Check(std::strcmp(none_cfg.ffb_mirror_device.data(), "none") == 0, "MirrorDeviceId=auto resolves to none");
 }
 
 void TestMissingAndLegacyDefaults() {
@@ -241,6 +291,9 @@ void TestShippedTemplateFile(const char* path) {
   Check(cfg.ship_scales.hull_size_scaling, "shipped INI enables HullSizeScaling");
   Check(Near(cfg.ship_scales.trigger_strength, 1.0f), "fresh installs enable weapon trigger kick at 100 percent");
   Check(std::strcmp(cfg.controller_output.data(), "auto") == 0, "shipped INI sets Output=auto");
+  Check(Near(cfg.ffb.strength, 0.30f) && Near(cfg.ffb.low_hz, 20.0f) && Near(cfg.ffb.high_hz, 52.0f) &&
+            std::strcmp(cfg.ffb_mirror_device.data(), "none") == 0,
+        "shipped INI sets safe 30 percent ForceFeedback defaults and MirrorDeviceId=none");
 }
 
 void TestNativeCategoriesAndBufferScaling() {
@@ -425,6 +478,7 @@ void TestShipWeaponAndScoAspectScales() {
 
 int main(int argc, char** argv) {
   TestControllerDeviceIds();
+  TestForceFeedbackConfig();
   TestMissingAndLegacyDefaults();
   TestFullParsingEdgeCasesAndBoms();
   if (argc > 1 && argv[1] && argv[1][0]) TestShippedTemplateFile(argv[1]);

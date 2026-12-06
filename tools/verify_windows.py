@@ -76,6 +76,9 @@ def main():
                 statuses = list(output.with_name(output.name + ".tmp").glob("EDRumbleRestoration/*/restoration-status.json"))
                 if len(statuses) != 1 or json.loads(statuses[0].read_text()).get("build") != status_build:
                     raise RuntimeError(f"{name} runtime status did not identify build {status_build}")
+                session_name = statuses[0].parent.name
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_pid[1-9]\d*(?:_(?:[2-9]|[1-9]\d+))?", session_name):
+                    raise RuntimeError(f"{name} created unexpected diagnostic folder name {session_name!r}")
                 routing = statuses[0].with_name("controller-routing.log").read_text().splitlines()
                 if (len(routing) != 2 or routing[0] != f"EDUP-NHOE controller routing build={status_build}" or
                         " route=inactive reason=runtime-error " not in routing[1] or " runtime_error=1306 " not in routing[1]):
@@ -85,7 +88,7 @@ def main():
 
         for name in ("natural_gain", "motor_ownership_policy", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "ship_weapon_motion", "ship_motion_playback",
-                     "gameinput_compat_policy", "sco_haptics", "runtime_targets", "openxr_output"):
+                     "gameinput_compat_policy", "ffb_mapping", "sco_haptics", "runtime_targets", "openxr_output"):
             run(name, build / (name + "_verification.exe"))
         run("haptics_config", build / "haptics_config_verification.exe",
             [windows(Path(__file__).resolve().parents[1] / "config/nhoe.ini")])
@@ -98,6 +101,11 @@ def main():
         run("gameinput_saved_controller", build / "gameinput_adapter_verification.exe", ["saved"], result=True)
         run("gameinput_saved_invalid", build / "gameinput_adapter_verification.exe", ["saved-invalid"], result=True)
         run("gameinput_saved_linux", build / "gameinput_adapter_verification.exe", ["saved-linux"], result=True)
+        run("gameinput_saved_vid_pid", build / "gameinput_adapter_verification.exe", ["saved-vid-pid"], result=True)
+        run("gameinput_ffb_primary", build / "gameinput_adapter_verification.exe", ["ffb"], result=True)
+        run("gameinput_ffb_mirror", build / "gameinput_adapter_verification.exe", ["ffb-mirror"], result=True)
+        run("dinput_ffb_primary", build / "dinput_ffb_verification.exe", result=True)
+        run("dinput_ffb_contention", build / "dinput_ffb_verification.exe", ["contention"], result=True)
         run("mac_output_relay", build / "mac_output_verification.exe", result=True)
         if prefix:
             native = owned / "Mac user's $() `literal` 漢字"

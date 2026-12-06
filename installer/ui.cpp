@@ -565,6 +565,11 @@ void controller_section(App& app) {
     if (!app.job.valid() && !app.controllers_scanned) refresh();
 
     const auto label = [](const edtrace::ControllerChoice& choice) {
+        if (choice.motors & edtrace::kControllerMotorFfb) {
+            if (edtrace::IsDirectInputFfbId(choice.id)) return choice.name + " (DirectInput FFB)";
+            if (edtrace::IsGameInputFfbId(choice.id)) return choice.name + " (GameInput FFB)";
+            return choice.name + " (Force Feedback)";
+        }
         if (!choice.motors) return choice.name;
         unsigned count = 0;
         for (unsigned motor : {1u, 2u, 4u, 8u}) count += (choice.motors & motor) != 0;
@@ -593,7 +598,10 @@ void controller_section(App& app) {
     }
     const bool available = find_choice() != app.controllers.end();
 #ifdef _WIN32
-    const bool can_test = available || (app.controller_id == "auto" && !app.controllers.empty());
+    const bool has_rumble = std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
+        return (c.motors & 3u) != 0;
+    });
+    const bool can_test = available || (app.controller_id == "auto" && has_rumble);
 #else
     const bool can_test = available || (app.controller_id == "auto" && app.controllers.size() == 1);
 #endif
@@ -642,9 +650,11 @@ void controller_section(App& app) {
     else wrapped("Save updates nhoe.ini for the selected game folder.");
     ImGui::Spacing();
 #ifdef _WIN32
-    muted_wrapped("Leave Automatic selected for single-controller setups and Steam Input. Save a specific "
-                  "controller mainly when multiple gamepads are connected; if Steam Input hides a saved "
-                  "controller and exposes only its virtual gamepad, the mod routes to it automatically.");
+    muted_wrapped("Leave Automatic selected for single-gamepad setups and Steam Input. Save a specific "
+                  "controller when multiple devices are connected, or to route haptics to a rumble flight "
+                  "stick, racing wheel, or Force Feedback controller. Force Feedback output starts capped "
+                  "at 30% strength and can be tuned or mirrored alongside a gamepad under [ForceFeedback] "
+                  "in nhoe.ini.");
 #else
     muted_wrapped("Automatic follows XInput slot 0. Save a physical controller to drive it directly through "
                   "SDL2 alongside Steam Input.");

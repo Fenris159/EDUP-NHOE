@@ -20,7 +20,9 @@ using RumbleFn = void (WINAPI*)(Device*, const Params*);
 using BasicFn = HRESULT (WINAPI*)(void*, void*);
 static_assert(sizeof(APP_LOCAL_DEVICE_ID) == 32 && sizeof(Params) == 16);
 static_assert(std::atomic<CapsFn>::is_always_lock_free && std::atomic<RumbleFn>::is_always_lock_free &&
-              std::atomic<BasicFn>::is_always_lock_free);
+              std::atomic<BasicFn>::is_always_lock_free &&
+              std::atomic<GameInputFocusQuery>::is_always_lock_free);
+std::atomic<GameInputFocusQuery> vr_focus_query{nullptr};
 constexpr DWORD kSteamVendor = kSteamVirtualVendor, kSteamProduct = kSteamVirtualProduct;
 constexpr std::size_t kCapacity = 16, kBasicRva = 0x64d20;
 constexpr std::array<unsigned char, 32> kBasicSignature{{
@@ -218,7 +220,9 @@ void CALLBACK DeviceChanged(gi::GameInputCallbackToken, void*, gi::GameInputDevi
 }
 bool Foreground() noexcept {
   DWORD owner = 0; GetWindowThreadProcessId(GetForegroundWindow(), &owner);
-  return owner == GetCurrentProcessId();
+  if (owner == GetCurrentProcessId()) return true;
+  const auto query = vr_focus_query.load(std::memory_order_acquire);
+  return query && query();
 }
 bool Nonzero(const Params& value) noexcept {
   return value.lowFrequency || value.highFrequency || value.leftTrigger || value.rightTrigger;
@@ -416,6 +420,9 @@ void RefreshHeld() noexcept {
 }}
 
 namespace edtrace {
+void GameInputCompatSetVrFocusQuery(GameInputFocusQuery query) noexcept {
+  vr_focus_query.store(query, std::memory_order_release);
+}
 DWORD GameInputCompatStart(HMODULE native_runtime, void* v4_input) noexcept {
   const DWORD incoming = GetLastError();
   DWORD empty = 0;
@@ -533,6 +540,7 @@ void GameInputCompatPoll() noexcept {
 }
 void GameInputCompatStop() noexcept {
   const DWORD incoming = GetLastError();
+  vr_focus_query.store(nullptr, std::memory_order_release);
   AcquireSRWLockExclusive(&operation);
   if (!started) { ReleaseSRWLockExclusive(&operation); SetLastError(incoming); return; }
   stopping = true; accept_callbacks.store(false, std::memory_order_release);

@@ -18,6 +18,9 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/motor_ownership.hpp"
 #include "edtrace/natural_probe.hpp"
 #include "edtrace/gameinput_output.hpp"
+#ifndef ED_CROSSOVER_COMPAT
+#include "edtrace/dinput_ffb.hpp"
+#endif
 #include "edtrace/gameinput_release.hpp"
 #include "edtrace/gameinput_compat.hpp"
 #include "edtrace/gameinput_compat_hid.hpp"
@@ -60,6 +63,11 @@ std::atomic<DWORD> trigger_hook_error{ERROR_NOT_READY}, trigger_trace_error{ERRO
 std::atomic<DWORD> onfoot_trace_error{0};
 #ifdef ED_CROSSOVER_COMPAT
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
+#endif
+#ifdef ED_VR_HAPTICS_MIRROR
+bool VrSessionFocused() noexcept {
+  return VrOutputGetStats().focused;
+}
 #endif
 using GetCapabilitiesFn = DWORD (WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
 
@@ -196,14 +204,22 @@ ConfigLoadStatus LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp
 void ApplyNativeConfig(const HapticsConfig& config) noexcept {
   XInputOutputSetNativeStrength(config.native.EffectiveMainScale(), config.native.EffectiveTriggerScale());
   SetNativeMotionCategoryScales(config.native);
+  GameInputOutputSetFfbConfig(config.ffb);
+#ifndef ED_CROSSOVER_COMPAT
+  DInputFfbSetConfig(config.ffb);
+#endif
 }
 void SaveStatus() noexcept {
   if (log_directory.empty()) return;
   try {
     const auto s = RestorationGetStatus();
     const auto routing = GameInputOutputGetRoutingSnapshot();
+    const auto gi_stats = GameInputOutputGetStats();
     const auto supplemental = GetOnFootRuntimeStats();
     const auto trace_stats = GetOnFootEventTraceStats();
+#ifndef ED_CROSSOVER_COMPAT
+    const auto di_ffb = DInputFfbGetStats();
+#endif
 #ifdef ED_CROSSOVER_COMPAT
     const auto mac = MacOutputGetStats();
 #endif
@@ -212,6 +228,12 @@ void SaveStatus() noexcept {
       active_output = routing.linux_direct_hid ? "linux-hid" : "linux-sdl";
     } else if (s.gameinput_selected) {
       active_output = s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput";
+    } else if (routing.ffb_primary && routing.ffb_active) {
+      active_output = "gameinput-ffb";
+#ifndef ED_CROSSOVER_COMPAT
+    } else if (di_ffb.primary && di_ffb.active) {
+      active_output = "dinput-ffb";
+#endif
     } else if (routing.explicit_choice) {
       active_output = "saved-quiet";
     }
@@ -273,6 +295,21 @@ void SaveStatus() noexcept {
       ",\"trigger_consume_two\":" + std::to_string(s.trigger_consume_two) + ",\"trigger_consume_four\":" + std::to_string(s.trigger_consume_four) +
       ",\"native_category_scaling\":" + std::to_string(AuthoredTriggersOwnsMotionExecute()) +
       ",\"gameinput_supported_motors\":" + std::to_string(s.gameinput_supported_motors) + ",\"gameinput_trigger_submissions\":" + std::to_string(s.gameinput_trigger_submissions) +
+      ",\"gameinput_ffb_active\":" + std::to_string(gi_stats.ffb_active) +
+      ",\"gameinput_ffb_error\":" + std::to_string(gi_stats.ffb_error) +
+      ",\"gameinput_ffb_motors\":" + std::to_string(gi_stats.ffb_motors) +
+      ",\"gameinput_ffb_effects\":" + std::to_string(gi_stats.ffb_effects) +
+      ",\"gameinput_ffb_submissions\":" + std::to_string(gi_stats.ffb_submissions) +
+      ",\"gameinput_ffb_stops\":" + std::to_string(gi_stats.ffb_stops) +
+#ifndef ED_CROSSOVER_COMPAT
+      ",\"dinput_ffb_configured\":" + std::to_string(di_ffb.configured) +
+      ",\"dinput_ffb_active\":" + std::to_string(di_ffb.active) +
+      ",\"dinput_ffb_error\":" + std::to_string(di_ffb.error) +
+      ",\"dinput_ffb_axes\":" + std::to_string(di_ffb.axes) +
+      ",\"dinput_ffb_effects\":" + std::to_string(di_ffb.effects) +
+      ",\"dinput_ffb_submissions\":" + std::to_string(di_ffb.submissions) +
+      ",\"dinput_ffb_stops\":" + std::to_string(di_ffb.stops) +
+#endif
       ",\"trigger_trace_error\":" + std::to_string(s.trigger_trace_error) +
       ",\"trigger_trace_time_limit_reached\":" + std::to_string(s.trigger_trace_time_limit_reached) +
       ",\"gameinput_compat_error\":" + std::to_string(s.gameinput_compat_error) + ",\"gameinput_compat_ready\":" + std::to_string(s.gameinput_compat_ready) +
@@ -352,12 +389,17 @@ const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputC
   return hid.started ? "connecting" : "not-started";
 }
 
-void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool focused, bool output_ready) noexcept {
+void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool desktop_focused,
+                           bool vr_focused, bool output_ready) noexcept {
   if (log.unavailable || log.entries == ControllerRoutingLog::limit || log_directory.empty()) return;
   try {
+    const bool focused = desktop_focused || vr_focused;
     const auto snapshot = GameInputOutputGetRoutingSnapshot();
     const auto compat = GameInputCompatGetStats();
     const auto hid = GameInputCompatHidGetStats();
+#ifndef ED_CROSSOVER_COMPAT
+    const auto di_ffb = DInputFfbGetStats();
+#endif
     const auto failure = start_error.load();
     const auto initialization_error = gameinput_error.load();
     DWORD selected_motors = 0;
@@ -365,10 +407,11 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool f
     for (const auto& device : snapshot.devices) {
       if (!device.connection) continue;
       if (device.selected) selected_motors = device.motor_mask;
-      char details[128];
-      std::snprintf(details, sizeof(details), " pad={connection=%u vid:pid=%04x:%04x slot=%d motor_mask=%lu selected=%u}",
+      char details[160];
+      std::snprintf(details, sizeof(details), " pad={connection=%u vid:pid=%04x:%04x slot=%d motor_mask=%lu ffb_motors=%u selected=%u}",
                     device.connection, static_cast<unsigned>(device.vendor), static_cast<unsigned>(device.product),
-                    device.xinput_slot, static_cast<unsigned long>(device.motor_mask), device.selected ? 1u : 0u);
+                    device.xinput_slot, static_cast<unsigned long>(device.motor_mask), device.ffb_motors,
+                    (device.selected || device.ffb_selected) ? 1u : 0u);
       devices += details;
     }
     const char* route = "xinput-two-motor";
@@ -377,14 +420,24 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool f
       route = snapshot.linux_direct_hid ? "linux-hid-four-motor" :
           snapshot.linux_motors == 15 ? "linux-sdl-four-motor" : "linux-sdl-two-motor";
       reason = "saved-controller-present";
+    } else if (snapshot.ffb_primary && snapshot.ffb_active) {
+      route = "gameinput-ffb";
+      reason = snapshot.ffb_vid_pid_fallback ? "saved-ffb-vid-pid-fallback" : "saved-ffb-device-ready";
+#ifndef ED_CROSSOVER_COMPAT
+    } else if (di_ffb.primary && di_ffb.active) {
+      route = "dinput-ffb";
+      reason = "saved-ffb-device-ready";
+#endif
     } else if ((selected_motors & 15u) == 15u) {
       route = compat.ready ? "hid-four-motor" : "gameinput-four-motor";
       reason = compat.ready ? "verified-hid-endpoint" :
-          snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" : "gameinput-reports-four-motors";
+          snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" :
+          snapshot.vid_pid_fallback ? "saved-controller-vid-pid-fallback" : "gameinput-reports-four-motors";
     } else if (selected_motors & 3u) {
       route = (selected_motors & 12u) ? "gameinput-three-motor" : "gameinput-two-motor";
-      reason = snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" : "gameinput-missing-trigger-capability";
-    } else if (snapshot.overflowed || snapshot.matches > 1) reason = "ambiguous-gameinput-device";
+      reason = snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" :
+          snapshot.vid_pid_fallback ? "saved-controller-vid-pid-fallback" : "gameinput-missing-trigger-capability";
+    } else if (snapshot.overflowed || snapshot.matches > 1 || snapshot.ffb_matches > 1) reason = "ambiguous-gameinput-device";
     else if (snapshot.explicit_choice) {
       route = "inactive";
       reason = snapshot.linux_error ? "saved-controller-companion-launch-failed" :
@@ -406,8 +459,25 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool f
       route = "inactive"; reason = "no-connected-primary-xinput-slot";
     }
 
+    const char* ffb_route = "none";
+    unsigned ffb_effects = 0;
+    DWORD ffb_error = ERROR_SUCCESS;
+    if (snapshot.ffb_configured) {
+      ffb_route = snapshot.ffb_active ? "gameinput-ffb" : "inactive";
+      ffb_effects = snapshot.ffb_effects;
+      ffb_error = snapshot.ffb_error;
+#ifndef ED_CROSSOVER_COMPAT
+    } else if (di_ffb.configured) {
+      ffb_route = di_ffb.active ? "dinput-ffb" : "inactive";
+      ffb_effects = di_ffb.effects;
+      ffb_error = di_ffb.error;
+#endif
+    }
+
     std::string entry = std::string("stage=") + startup_stage + " wine=" + std::to_string(log.wine) + " mode=" + controller_output_mode +
-      " route=" + route + " reason=" + reason + " xinput_slot_mask=" + std::to_string(slot_mask) +
+      " route=" + route + " reason=" + reason + " ffb_route=" + ffb_route + " ffb_effects=" + std::to_string(ffb_effects) +
+      " ffb_error=" + std::to_string(ffb_error) + " desktop_focused=" + std::to_string(desktop_focused) +
+      " vr_focused=" + std::to_string(vr_focused) + " xinput_slot_mask=" + std::to_string(slot_mask) +
       " runtime_error=" + std::to_string(failure) + " gameinput_attempted=" + std::to_string(gameinput_attempted) +
       " gameinput_error=" + std::to_string(initialization_error) + " gameinput_matches=" + std::to_string(snapshot.matches) +
       " linux_companion_error=" + std::to_string(snapshot.linux_error) +
@@ -444,11 +514,18 @@ DWORD WINAPI Run(void*) noexcept {
     if (!count || count >= temporary.size()) throw DWORD(ERROR_BAD_PATHNAME);
     const auto parent = std::wstring(temporary.data(), count) + L"EDRumbleRestoration";
     if (!CreateDirectoryW(parent.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) throw GetLastError();
-    FILETIME time{}; GetSystemTimeAsFileTime(&time);
-    const auto stamp = (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-    const auto session = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(stamp);
-    const auto candidate_directory = parent + L"\\" + session;
-    if (!CreateDirectoryW(candidate_directory.c_str(), nullptr)) throw GetLastError();
+    SYSTEMTIME local{};
+    GetLocalTime(&local);
+    const DWORD pid = GetCurrentProcessId();
+    std::wstring session;
+    std::wstring candidate_directory;
+    for (unsigned attempt = 1; attempt <= 99; ++attempt) {
+      session = FormatDiagnosticSessionName(pid, local, attempt == 1 ? 0u : attempt);
+      candidate_directory = parent + L"\\" + session;
+      if (CreateDirectoryW(candidate_directory.c_str(), nullptr)) break;
+      const DWORD create_error = GetLastError();
+      if (create_error != ERROR_ALREADY_EXISTS || attempt == 99) throw create_error;
+    }
     log_directory = candidate_directory;
     PruneDiagnosticSessions(parent, session);
     const auto executable = Path(nullptr);
@@ -483,8 +560,10 @@ DWORD WINAPI Run(void*) noexcept {
     }
     ApplyNativeConfig(config);
     const std::string_view controller_id(config.controller_device.data());
+    const std::string_view ffb_mirror_id(config.ffb_mirror_device.data());
     const bool explicit_controller = controller_id != "auto";
-    const bool windows_controller = controller_id.substr(0, kWindowsControllerPrefix.size()) == kWindowsControllerPrefix;
+    const bool gameinput_controller = IsGameInputRumbleId(controller_id) || IsGameInputFfbId(controller_id);
+    const bool gameinput_ffb_mirror = !IsGameInputFfbId(controller_id) && IsGameInputFfbId(ffb_mirror_id);
     GameInputOutputConfigure(controller_id, directory);
     std::array<wchar_t,16> output_mode{};
     for (std::size_t i = 0; i + 1 < output_mode.size() && config.controller_output[i]; ++i) {
@@ -492,11 +571,29 @@ DWORD WINAPI Run(void*) noexcept {
     }
 #ifdef ED_CROSSOVER_COMPAT
     const auto preference = ParseMacOutputPreference(output_mode.data());
-    const bool use_gameinput = explicit_controller ? windows_controller : preference.gameinput;
+    const bool allow_auto_rumble = preference.gameinput;
+    const bool use_gameinput = (explicit_controller ? gameinput_controller : preference.gameinput) || gameinput_ffb_mirror;
     controller_output_mode = preference.name;
 #else
-    const bool use_gameinput = explicit_controller ? windows_controller : _wcsicmp(output_mode.data(),L"xinput") != 0;
-    controller_output_mode = use_gameinput ? "auto" : "xinput";
+    const bool allow_auto_rumble = _wcsicmp(output_mode.data(), L"xinput") != 0;
+    const bool use_gameinput = (explicit_controller ? gameinput_controller : allow_auto_rumble) || gameinput_ffb_mirror;
+    controller_output_mode = allow_auto_rumble ? "auto" : "xinput";
+#endif
+    GameInputOutputConfigureFfb(ffb_mirror_id, config.ffb, allow_auto_rumble);
+#ifndef ED_CROSSOVER_COMPAT
+    const bool dinput_ffb_primary = IsDirectInputFfbId(controller_id);
+    const bool dinput_ffb_mirror = !dinput_ffb_primary && IsDirectInputFfbId(ffb_mirror_id);
+    const bool use_dinput_ffb = dinput_ffb_primary || dinput_ffb_mirror;
+    if (use_dinput_ffb) {
+      std::uint16_t gi_conflict_vid = 0, gi_conflict_pid = 0;
+      const std::string_view active_gi_ffb = IsGameInputFfbId(controller_id) ? controller_id
+          : (gameinput_ffb_mirror ? ffb_mirror_id : std::string_view{});
+      if (!active_gi_ffb.empty()) {
+        ExtractControllerVidPid(active_gi_ffb, gi_conflict_vid, gi_conflict_pid);
+      }
+      DInputFfbConfigure(dinput_ffb_primary ? controller_id : ffb_mirror_id, dinput_ffb_primary,
+                         config.ffb, gi_conflict_vid, gi_conflict_pid);
+    }
 #endif
     if (explicit_controller) controller_output_mode = "saved";
     if (!use_gameinput) gameinput_error.store(ERROR_NOT_SUPPORTED);
@@ -554,6 +651,7 @@ DWORD WINAPI Run(void*) noexcept {
     onfoot_marker = directory + L"\\ed-onfoot-trace.enable";
 #ifdef ED_VR_HAPTICS_MIRROR
     VrOutputStart(GetPrivateProfileIntW(L"VR",L"Enabled",1,(directory+L"\\ed-vr-haptics.ini").c_str())==1);
+    if (VrOutputGetStats().enabled) GameInputOutputSetVrFocusQuery(&VrSessionFocused);
 #endif
     const bool feedback_requested = config.AnyOnFootEngineEnabled();
     const bool ship_requested = config.ship_combat_enabled;
@@ -613,6 +711,11 @@ DWORD WINAPI Run(void*) noexcept {
         gameinput_error.store(GetLastError());
       } else gameinput_error.store(ERROR_REVISION_MISMATCH);
     }
+#ifndef ED_CROSSOVER_COMPAT
+    if (use_dinput_ffb) {
+      DInputFfbStart();
+    }
+#endif
 #ifdef ED_CROSSOVER_COMPAT
     startup_stage = "macos_bridge";
     SaveStatus();
@@ -639,30 +742,40 @@ DWORD WINAPI Run(void*) noexcept {
         }
       }
       DWORD foreground_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
-      const bool focused = foreground_pid == GetCurrentProcessId();
+      const bool desktop_focused = foreground_pid == GetCurrentProcessId();
       const bool output_bound = XInputOutputRefresh();
-      bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
-#ifndef ED_CROSSOVER_COMPAT
-      connected = GameInputOutputPoll(gain.enabled && output_bound, focused, slot_mask) || connected;
-#endif
-      bool output_connected = connected;
-      bool haptic_focused = focused;
+      bool vr_connected = false;
+      bool vr_focused = false;
 #ifdef ED_VR_HAPTICS_MIRROR
-      if(VrOutputGetStats().enabled) {
+      if (VrOutputGetStats().enabled) {
         MetaOutputPoll();
-        VrAutoLaunchPoll(VrOutputGetStats().backend<=1);
+        VrAutoLaunchPoll(VrOutputGetStats().backend <= 1);
       }
-      output_connected = VrOutputPoll(gain.enabled,focused) || connected;
-      haptic_focused = focused || VrOutputGetStats().focused;
+      vr_connected = VrOutputPoll(gain.enabled, desktop_focused);
+      vr_focused = VrOutputGetStats().focused;
 #endif
+      const bool haptic_focused = desktop_focused || vr_focused;
+      bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
+      bool ffb_connected = false;
+#ifndef ED_CROSSOVER_COMPAT
+      connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
+      ffb_connected = GameInputOutputFfbActive();
+      if (use_dinput_ffb) {
+        const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
+        ffb_connected = ffb_connected || di_active;
+        if (dinput_ffb_primary && di_active) connected = true;
+      }
+#endif
+      const bool output_connected = vr_connected || connected || ffb_connected;
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
 #endif
-      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, focused,
+      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, haptic_focused,
                            connected_slots == 1, explicit_controller);
       const bool route_ready = XInputOutputGetStats().ready;
       AuthoredTriggersSetReady(route_ready);
-      if (!control_ticks) SaveControllerRouting(controller_log, slot_mask, focused, gain.enabled && output_bound);
+      if (!control_ticks)
+        SaveControllerRouting(controller_log, slot_mask, desktop_focused, vr_focused, gain.enabled && output_bound);
       const bool feedback_ready = route_ready;
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
@@ -735,6 +848,9 @@ DWORD WINAPI Run(void*) noexcept {
   XInputOutputBeginShutdown();
   XInputOutputSetReady(false, false, false);
   GameInputOutputStop();
+#ifndef ED_CROSSOVER_COMPAT
+  DInputFfbStop();
+#endif
 #ifdef ED_CROSSOVER_COMPAT
   MacOutputStop();
 #endif
@@ -795,7 +911,7 @@ DWORD WINAPI Run(void*) noexcept {
   if (!NaturalRestorationGetStatus().owns_change) XInputOutputEndShutdown();
 #endif
   stopped.store(true, std::memory_order_release); SaveStatus();
-  SaveControllerRouting(controller_log, 0, false, false);
+  SaveControllerRouting(controller_log, 0, false, false, false);
   bool failed = start_error.load() != ERROR_SUCCESS || shutdown_error.load() != ERROR_SUCCESS;
 #ifdef ED_CROSSOVER_COMPAT
   failed = failed || output_restore_error.load() != ERROR_SUCCESS ||

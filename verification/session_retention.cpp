@@ -94,5 +94,55 @@ int wmain(int argc, wchar_t** argv) {
   fs::copy_file(root / current / L"process-instance.txt", rollback_live / L"process-instance.txt");
   edtrace::PruneDiagnosticSessions(root.native(), current);
   Check(fs::exists(rollback_live / status), "a live process instance survives a session clock rollback");
+
+  // Timestamp-first format (YYYY-MM-DD_HH-MM-SS_pid<PID>[_<SEQ>]) formatting, sorting,
+  // legacy-vs-new mixed pruning, and strict rejection of malformed names.
+  const fs::path ts_root = root / L"timestamped";
+  fs::create_directories(ts_root);
+  SYSTEMTIME sample{};
+  sample.wYear = 2026; sample.wMonth = 12; sample.wDay = 6;
+  sample.wHour = 3; sample.wMinute = 5; sample.wSecond = 9;
+  const auto formatted = edtrace::FormatDiagnosticSessionName(6480, sample);
+  Check(formatted == L"2026-12-06_03-05-09_pid6480", "timestamped folder name uses zero-padded date, time, and pid");
+  Check(edtrace::FormatDiagnosticSessionName(6480, sample, 2) == L"2026-12-06_03-05-09_pid6480_2",
+        "collision sequence suffix appends cleanly when sequence >= 2");
+  Check(edtrace::FormatDiagnosticSessionName(6480, sample, 1) == formatted,
+        "sequence 1 omits collision suffix");
+
+  const auto ts_current = edtrace::FormatDiagnosticSessionName(GetCurrentProcessId(), sample);
+  Write(ts_root / ts_current / status);
+  // Mix 2 older legacy folders (2025) + 4 newer timestamped folders (2026) + collision suffixes.
+  Write(ts_root / L"4294967295-133800000000000000" / status);
+  Write(ts_root / L"4294967295-133900000000000000" / status);
+  Write(ts_root / L"2026-01-01_00-00-00_pid4294967295" / status);
+  Write(ts_root / L"2026-06-15_12-30-00_pid4294967295" / status);
+  Write(ts_root / L"2026-06-15_12-30-00_pid4294967295_2" / status);
+  Write(ts_root / L"2026-06-15_12-30-00_pid4294967295_10" / status);
+  Write(ts_root / L"2026-06-15_12-30-00_pid4294967295_3" / status);
+  // Malformed timestamped names must be ignored as foreign folders.
+  const auto bad_date = ts_root / L"2026-02-31_12-00-00_pid4294967295";
+  const auto bad_seq = ts_root / L"2026-01-01_00-00-00_pid4294967295_1";
+  const auto bad_pid = ts_root / L"2026-01-01_00-00-00_pid04294967295";
+  const auto bad_extra = ts_root / L"2026-01-01_00-00-00_pid4294967295_backup";
+  Write(bad_date / status);
+  Write(bad_seq / status);
+  Write(bad_pid / status);
+  Write(bad_extra / status);
+
+  edtrace::PruneDiagnosticSessions(ts_root.native(), ts_current);
+
+  Check(fs::exists(ts_root / ts_current / status), "timestamped current session is preserved");
+  Check(!fs::exists(ts_root / L"4294967295-133800000000000000"), "older legacy folder is pruned against newer timestamped folders");
+  Check(!fs::exists(ts_root / L"4294967295-133900000000000000"), "second older legacy folder is pruned against newer timestamped folders");
+  Check(!fs::exists(ts_root / L"2026-01-01_00-00-00_pid4294967295"), "fifth-oldest timestamped inactive folder is pruned");
+  // The four newest inactive sessions are 2026-06-15_12-30-00 base + _2 + _3 + _10 (numeric sequence order).
+  Check(fs::exists(ts_root / L"2026-06-15_12-30-00_pid4294967295" / status) &&
+        fs::exists(ts_root / L"2026-06-15_12-30-00_pid4294967295_2" / status) &&
+        fs::exists(ts_root / L"2026-06-15_12-30-00_pid4294967295_3" / status) &&
+        fs::exists(ts_root / L"2026-06-15_12-30-00_pid4294967295_10" / status),
+        "four newest timestamped sessions (including numeric collision suffixes) are preserved");
+  Check(fs::exists(bad_date / status) && fs::exists(bad_seq / status) &&
+        fs::exists(bad_pid / status) && fs::exists(bad_extra / status),
+        "malformed timestamped folders are left untouched");
   return 0;
 }

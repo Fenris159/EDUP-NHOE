@@ -27,7 +27,7 @@ function(trace_settings target)
 endfunction()
 
 if(BUILD_TESTING)
-  foreach(name IN ITEMS natural_gain motor_ownership_policy vr_haptics mac_haptics mac_controller_check native_motion_metadata ship_motion_playback gameinput_compat_policy)
+  foreach(name IN ITEMS natural_gain motor_ownership_policy vr_haptics mac_haptics mac_controller_check native_motion_metadata ship_motion_playback gameinput_compat_policy ffb_mapping)
     add_executable(${name}_verification verification/${name}.cpp)
     trace_settings(${name}_verification)
     add_test(NAME ${name} COMMAND ${name}_verification)
@@ -94,7 +94,7 @@ add_library(gameinput_native_compat STATIC src/gameinput_native_compat.cpp)
 trace_settings(gameinput_native_compat)
 
 set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp src/session_retention.cpp src/xinput_output.cpp
-  src/gameinput_output.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
+  src/gameinput_output.cpp src/dinput_ffb.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
   src/authored_trigger_trace.cpp src/haptics_config.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 set(EDUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/edup_build_identity.hpp")
@@ -133,7 +133,9 @@ target_link_libraries(dinput_restoration_chain_proxy PRIVATE "${PREVIOUS_DINPUT_
 
 # CrossOver keeps the same gain, patterns, ownership and focus policy, while
 # routing through game-side slots instead of detouring native Wine libraries.
-add_library(dinput_crossover_proxy SHARED ${RESTORATION_HOST_SOURCES} src/output_slot_router.cpp src/mac_output.cpp)
+set(RESTORATION_CROSSOVER_SOURCES ${RESTORATION_HOST_SOURCES})
+list(REMOVE_ITEM RESTORATION_CROSSOVER_SOURCES src/dinput_ffb.cpp)
+add_library(dinput_crossover_proxy SHARED ${RESTORATION_CROSSOVER_SOURCES} src/output_slot_router.cpp src/mac_output.cpp)
 trace_settings(dinput_crossover_proxy)
 target_compile_definitions(dinput_crossover_proxy PRIVATE ED_CROSSOVER_COMPAT=1)
 target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 xinput9_1_0 edup_build_identity)
@@ -185,7 +187,7 @@ if(BUILD_TESTING)
   trace_settings(dinput_proxy_verification)
   target_link_options(dinput_proxy_verification PRIVATE -municode)
   add_executable(xinput_output_verification verification/xinput_output.cpp src/xinput_output.cpp
-    src/gameinput_output.cpp src/motor_ownership.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+    src/gameinput_output.cpp src/dinput_ffb.cpp src/motor_ownership.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
     src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(xinput_output_verification)
   target_link_libraries(xinput_output_verification PRIVATE minhook authored_motion_output gameinput_compat)
@@ -194,6 +196,9 @@ if(BUILD_TESTING)
   trace_settings(gameinput_adapter_verification)
   target_link_libraries(gameinput_adapter_verification PRIVATE gameinput_compat)
   target_link_options(gameinput_adapter_verification PRIVATE -municode)
+  add_executable(dinput_ffb_verification verification/dinput_ffb.cpp src/dinput_ffb.cpp)
+  trace_settings(dinput_ffb_verification)
+  target_link_options(dinput_ffb_verification PRIVATE -municode)
   add_executable(crossover_output_verification verification/xinput_output.cpp src/xinput_output.cpp
     src/output_slot_router.cpp src/mac_output.cpp src/gameinput_output.cpp src/motor_ownership.cpp
     src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)

@@ -2,6 +2,9 @@
 #include "edtrace/motor_headroom.hpp"
 #include "edtrace/motor_ownership.hpp"
 #include "edtrace/gameinput_output.hpp"
+#ifndef ED_CROSSOVER_COMPAT
+#include "edtrace/dinput_ffb.hpp"
+#endif
 #include "edtrace/authored_triggers.hpp"
 #include "MinHook.h"
 #ifdef ED_CROSSOVER_COMPAT
@@ -143,8 +146,14 @@ DWORD ServiceShutdown() noexcept {
 DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   const DWORD incoming = GetLastError();
   if (selected_request_known) {
+    const HapticFrame frame{
+        selected_request.wLeftMotorSpeed / 65535.0f,
+        selected_request.wRightMotorSpeed / 65535.0f,
+        selected_left,
+        selected_right,
+    };
 #ifdef ED_CROSSOVER_COMPAT
-    if(index==0&&MacOutputSubmit({selected_request.wLeftMotorSpeed/65535.0f,selected_request.wRightMotorSpeed/65535.0f,selected_left,selected_right})) {
+    if(index==0&&MacOutputSubmit(frame)) {
       AcquireSRWLockExclusive(&original_slot_lock);
       ClearFallbackSlot0Locked();
       ReleaseSRWLockExclusive(&original_slot_lock);
@@ -152,8 +161,14 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     }
 #endif
 #ifdef ED_VR_HAPTICS_MIRROR
-    VrOutputPublish({selected_request.wLeftMotorSpeed/65535.0f,selected_request.wRightMotorSpeed/65535.0f,selected_left,selected_right});
+    VrOutputPublish(frame);
 #endif
+    if (index == 0) {
+      GameInputOutputPublishFfb(frame);
+#ifndef ED_CROSSOVER_COMPAT
+      DInputFfbPublish(frame);
+#endif
+    }
     const auto outcome = GameInputOutputSubmit(index, selected_request, selected_left, selected_right);
     if (outcome != GameInputSubmission::NativeFallback) {
       // Stop any previously active slot-0 XInput fallback regardless of which

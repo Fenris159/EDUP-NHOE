@@ -136,7 +136,8 @@ and restart Elite (or set Enabled=0 to turn it off):
 DIAGNOSTICS
 Opening ed-macos-haptics.app manually reports the detected device, controller
 count, actuator mask, and engine readiness. During normal play, check the
-newest session folder in the bottle's Windows temp directory:
+newest timestamped session folder (YYYY-MM-DD_HH-MM-SS_pid...) in the bottle's
+Windows temp directory:
   %TEMP%\EDRumbleRestoration\<session>\restoration-status.json
   %TEMP%\EDRumbleRestoration\<session>\macos-haptics-status.json
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "edtrace/controller_choice.hpp"
+#include "edtrace/ffb_mapping.hpp"
 
 #include <array>
 #include <cstddef>
@@ -171,6 +172,8 @@ struct HapticsConfig {
 
   std::array<char, 16> controller_output{'a', 'u', 't', 'o', '\0'};
   std::array<char, kControllerIdCapacity> controller_device{'a', 'u', 't', 'o', '\0'};
+  ForceFeedbackConfig ffb{};
+  std::array<char, kControllerIdCapacity> ffb_mirror_device{'n', 'o', 'n', 'e', '\0'};
 
   bool AnyOnFootEngineEnabled() const noexcept {
     return onfoot_enabled || space_enabled || srv_enabled || ship_combat_enabled;

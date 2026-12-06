@@ -16,16 +16,19 @@ You can test directly in Automatic mode, or select a specific connected pad
 and click Save selection to write [Controller] DeviceId to nhoe.ini (or queue
 it for first install). Reopen the installer to change it, then restart Elite.
 
-Leave Automatic selected for single-controller setups and Steam Input. Save a
-specific pad mainly for multi-controller setups. A saved physical pad stays
-quiet when unavailable—except when Steam Input hides it and exposes only
-Valve's virtual gamepad (28de:11ff) on XInput slot 0, in which case NHOE
-routes to that virtual pad automatically.
+Leave Automatic selected for single-gamepad setups and Steam Input. Save a
+specific device for multi-controller setups, rumble flight sticks/wheels, or
+Force Feedback controllers (`giffb:` or `diffb:`). A saved physical controller
+stays quiet when unavailable—except when the exact same VID:PID reconnects
+uniquely on another USB port/transport, or when Steam Input hides it and
+exposes only Valve's virtual gamepad (28de:11ff) on XInput slot 0.
 
-The Windows picker lists vibration devices exposed by Microsoft GameInput.
-Available motors depend on the connection type and driver. For controllers
-without a serial number, Windows may identify the pad by its USB port—reselect
-it if you move ports or swap identical controllers.
+The Windows picker lists vibration and Force Feedback devices exposed by
+Microsoft GameInput and DirectInput 8. Force Feedback defaults to a 30% torque
+cap under [ForceFeedback] in nhoe.ini (hot-reloaded live) and can also mirror
+haptics alongside a primary gamepad or VR headset via MirrorDeviceId. GameInput
+FFB stays active during unfocused VR sessions; DirectInput FFB requires Elite's
+desktop window to be focused.
 
 EXISTING PROXY
 Use the default Copy-to-game/dinput8.dll for a clean install with no other
@@ -54,7 +57,8 @@ bindings. The Meta adapter is compiled into the proxy. No installer, Python, or
 background service is needed.
 
 DIAGNOSTICS
-Find restoration-status.json in the newest session under
+Find restoration-status.json and controller-routing.log in the newest
+timestamped session folder (YYYY-MM-DD_HH-MM-SS_pid...) under
 %TEMP%\EDRumbleRestoration. Each launch keeps the current session and the four
 newest inactive sessions, removing older mod logs. Copy a session folder if you
 want to keep it.

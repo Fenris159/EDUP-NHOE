@@ -35,7 +35,8 @@ without a serial number, selection can follow the USB port—reselect the pad if
 you move ports or swap identical controllers.
 
 DIAGNOSTICS
-Find restoration-status.json in the newest session under
+Find restoration-status.json and controller-routing.log in the newest
+timestamped session folder (YYYY-MM-DD_HH-MM-SS_pid...) under
 %TEMP%\EDRumbleRestoration inside Elite's Proton prefix. Each launch keeps the
 current session and the four newest inactive sessions, removing older mod logs.
 Copy a session folder if you want to keep it.

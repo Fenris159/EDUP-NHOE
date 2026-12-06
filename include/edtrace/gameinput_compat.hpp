@@ -22,6 +22,11 @@ struct GameInputCompatStats {
   bool held_nonzero = false;
   std::uintptr_t caps_target_rva = 0, rumble_target_rva = 0;
 };
+using GameInputFocusQuery = bool (*)() noexcept;
+// Optional lock-free VR focus predicate. When registered by a VR-enabled host,
+// a focused VR session keeps gamepad haptics active even while the desktop
+// mirror window is unfocused.
+void GameInputCompatSetVrFocusQuery(GameInputFocusQuery query) noexcept;
 // The host must verify the pinned Microsoft runtime hash before this call.
 // v4_input must be the live IID_IGameInput(v4) instance created by that runtime.
 // Native Windows returns ERROR_NOT_SUPPORTED and keeps all original methods.
