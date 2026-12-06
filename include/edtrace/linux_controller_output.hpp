@@ -10,7 +10,7 @@ inline constexpr unsigned kLinuxDirectHid = 1;
 unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::string_view id);
 struct LinuxControllerStatus {
   unsigned motors = 0, error = 0;
-  bool timed_out = false, direct_hid = false;
+  bool timed_out = false, direct_hid = false, polled = false;
 };
 LinuxControllerStatus PollLinuxControllerOutput(bool active) noexcept;
 void PublishLinuxControllerOutput(HapticFrame frame) noexcept;

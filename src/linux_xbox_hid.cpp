@@ -1,6 +1,8 @@
 #include "edtrace/linux_xbox_hid.hpp"
 #include "edtrace/gameinput_compat_policy.hpp"
+#include "edtrace/xbox_rumble_queue.hpp"
 
+#include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/hidraw.h>
@@ -89,7 +91,7 @@ bool VerifiedDescriptor(int fd, unsigned product) {
 }
 
 int OpenVerified(const Endpoint& endpoint) {
-  const int fd = open(endpoint.path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+  const int fd = open(endpoint.path.c_str(), O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
   if (fd < 0) return -1;
   hidraw_devinfo info{};
   char address[64]{};
@@ -125,7 +127,7 @@ std::vector<ControllerChoice> LinuxXboxControllers() {
 
 LinuxXboxHid::~LinuxXboxHid() {
   if (fd_ >= 0) {
-    Apply({}, 0);
+    Apply({}, 0, true);
     close(fd_);
   }
 }
@@ -145,17 +147,28 @@ bool LinuxXboxHid::Connected() const {
          opened.st_dev == current.st_dev && opened.st_ino == current.st_ino && opened.st_rdev == current.st_rdev;
 }
 
-bool LinuxXboxHid::Apply(HapticFrame frame, unsigned milliseconds) {
-  const auto amplitude = [](float value) { return static_cast<unsigned char>(HapticUnit(value) * 100.f); };
+bool LinuxXboxHid::Apply(HapticFrame frame, unsigned milliseconds, bool force) {
+  if (fd_ < 0) return false;
+  const auto amplitude = [](float value) { return static_cast<unsigned char>(HapticUnit(value) * 100.f + 0.5f); };
   const auto duration = static_cast<unsigned char>(std::min(255u, (milliseconds + 9u) / 10u));
-  std::array<unsigned char, 9> report{{3, 15, amplitude(frame.left), amplitude(frame.right),
-                                       amplitude(frame.low), amplitude(frame.high), duration, 0, 0}};
-  if (!report[2] && !report[3] && !report[4] && !report[5]) report[6] = 0;
+  XboxRumbleReport report{{3, 15, amplitude(frame.left), amplitude(frame.right),
+                           amplitude(frame.low), amplitude(frame.high), duration, 0, 0}};
+  if ((!report[2] && !report[3] && !report[4] && !report[5]) || !report[6]) report = kXboxRumbleStop;
   const auto now = Now();
-  if (report == previous_ && (!report[6] || now - last_write_ < milliseconds / 2)) return true;
-  if (write(fd_, report.data(), report.size()) != static_cast<ssize_t>(report.size())) return false;
-  previous_ = report;
-  last_write_ = now;
+  if (!force && report == previous_ && (!report[6] || now - last_write_ < std::max<unsigned>(50u, milliseconds / 2)))
+    return true;
+  if (!force && previous_[6] && now - last_write_ < (report[6] ? 50u : 8u)) return true;
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    const ssize_t written = write(fd_, report.data(), report.size());
+    if (written == static_cast<ssize_t>(report.size())) {
+      previous_ = report;
+      last_write_ = now;
+      return true;
+    }
+    if (written < 0 && errno == EINTR) continue;
+    if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    return false;
+  }
   return true;
 }
 }

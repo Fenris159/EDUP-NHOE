@@ -7,13 +7,44 @@
 
 namespace edtrace {
 namespace {
+SRWLOCK io_lock = SRWLOCK_INIT;
+SRWLOCK state_lock = SRWLOCK_INIT;
 SOCKET channel = INVALID_SOCKET;
 macbridge::Token token{};
 HapticFrame latest{};
-std::uint64_t last_poll = 0, sequence = 0;
+std::uint64_t latest_at = 0;
+bool latest_known = false;
+std::uint64_t last_poll = 0, last_poll_state = 0, sequence = 0;
 std::uint32_t device_epoch = 0;
-unsigned motors = 0, output_error = 0;
-bool active = false, direct_hid = false;
+unsigned motors = 0, motors_state = 0, output_error = 0, output_error_state = 0;
+bool active = false, direct_hid = false, ever_polled = false;
+bool peer_bound = false;
+unsigned short peer_port = 0;
+
+void StopLocked() noexcept {
+  if (channel != INVALID_SOCKET) {
+    closesocket(channel);
+    channel = INVALID_SOCKET;
+    WSACleanup();
+  }
+  token = {};
+  last_poll = sequence = 0;
+  device_epoch = 0;
+  motors = output_error = 0;
+  direct_hid = false;
+  ever_polled = false;
+  peer_bound = false;
+  peer_port = 0;
+  AcquireSRWLockExclusive(&state_lock);
+  active = false;
+  latest = {};
+  latest_at = 0;
+  latest_known = false;
+  last_poll_state = 0;
+  motors_state = 0;
+  output_error_state = 0;
+  ReleaseSRWLockExclusive(&state_lock);
+}
 
 std::wstring UnixPath(const std::wstring& path) {
   using Convert = char* (__cdecl*)(const wchar_t*);
@@ -36,6 +67,11 @@ std::wstring UnixPath(const std::wstring& path) {
 }
 
 unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::string_view id) {
+  AcquireSRWLockExclusive(&io_lock);
+  struct Guard {
+    ~Guard() { ReleaseSRWLockExclusive(&io_lock); }
+  } guard;
+  StopLocked();
   const auto native = UnixPath(directory + L"\\ed-vr-haptics\\ed-vr-haptics");
   if (native.empty()) return ERROR_NOT_SUPPORTED;
   if (native.find(L'"') != std::wstring::npos) return ERROR_INVALID_NAME;
@@ -49,6 +85,10 @@ unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::str
   WSADATA ws{};
   if (const int result = WSAStartup(MAKEWORD(2, 2), &ws)) return static_cast<DWORD>(result);
   channel = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (channel != INVALID_SOCKET) {
+    BOOL exclusive = TRUE;
+    setsockopt(channel, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+  }
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -59,7 +99,7 @@ unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::str
       ioctlsocket(channel, FIONBIO, &nonblocking)) {
     const auto failure = WSAGetLastError();
     if (channel == INVALID_SOCKET) WSACleanup();
-    else StopLinuxControllerOutput();
+    else StopLocked();
     return failure;
   }
 
@@ -74,72 +114,115 @@ unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::str
       if (process.hThread) CloseHandle(process.hThread);
       if (process.hProcess) CloseHandle(process.hProcess);
       last_poll = GetTickCount64();
+      AcquireSRWLockExclusive(&state_lock);
+      last_poll_state = last_poll;
+      ReleaseSRWLockExclusive(&state_lock);
       return ERROR_SUCCESS;
     }
     const auto failure = GetLastError();
-    StopLinuxControllerOutput();
+    StopLocked();
     return failure;
   } catch (...) {
-    StopLinuxControllerOutput();
+    StopLocked();
     throw;
   }
 }
 
 LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept {
+  AcquireSRWLockExclusive(&io_lock);
+  struct Guard {
+    ~Guard() { ReleaseSRWLockExclusive(&io_lock); }
+  } guard;
   if (channel == INVALID_SOCKET) return {};
+  AcquireSRWLockExclusive(&state_lock);
   active = wanted;
-  if (!active) latest = {};
+  if (!active) {
+    latest = {};
+    latest_known = false;
+  }
+  ReleaseSRWLockExclusive(&state_lock);
+
   const auto now = GetTickCount64();
   for (unsigned i = 0; i < 16; ++i) {
-    macbridge::Packet bytes{};
+    std::array<unsigned char, macbridge::kPacketSize + 1> bytes{};
     sockaddr_in peer{};
     int size = sizeof(peer);
-    const auto count = recvfrom(channel, reinterpret_cast<char*>(bytes.data()), bytes.size(), 0,
+    const auto count = recvfrom(channel, reinterpret_cast<char*>(bytes.data()), static_cast<int>(bytes.size()), 0,
                                 reinterpret_cast<sockaddr*>(&peer), &size);
     if (count == SOCKET_ERROR) break;
     macbridge::Message poll{};
-    if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+    if (size != static_cast<int>(sizeof(peer)) || peer.sin_family != AF_INET ||
+        peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+        (peer_bound && peer.sin_port != peer_port) ||
         !macbridge::Decode(bytes.data(), static_cast<std::size_t>(count), poll) ||
         poll.kind != macbridge::Kind::Poll || poll.token != token || poll.sequence <= sequence) continue;
+    if (!peer_bound) {
+      peer_port = peer.sin_port;
+      peer_bound = true;
+    }
+    ever_polled = true;
     sequence = poll.sequence;
-    if (now - last_poll >= macbridge::kClientLeaseMs || poll.device_epoch != device_epoch ||
-        !poll.active || poll.error) latest = {};
+    const bool reset_frame = now - last_poll >= macbridge::kClientLeaseMs || poll.device_epoch != device_epoch ||
+                             !poll.active || poll.error != 0;
     last_poll = now;
     device_epoch = poll.device_epoch;
     output_error = poll.error;
     motors = poll.active && poll.controllers == 1 ? poll.motors : 0;
     direct_hid = poll.generation == kLinuxDirectHid;
+
+    HapticFrame frame{};
+    bool frame_fresh = false;
+    AcquireSRWLockExclusive(&state_lock);
+    if (reset_frame) {
+      latest = {};
+      latest_known = false;
+    }
+    if (latest_known && now >= latest_at && now - latest_at < macbridge::kSourceLeaseMs) {
+      frame = latest;
+      frame_fresh = true;
+    } else {
+      latest = {};
+      latest_known = false;
+    }
+    last_poll_state = last_poll;
+    motors_state = motors;
+    output_error_state = output_error;
+    ReleaseSRWLockExclusive(&state_lock);
+
     macbridge::Message reply{};
     reply.kind = macbridge::Kind::Frame;
     reply.token = token;
     reply.sequence = sequence;
     reply.generation = 1;
-    reply.active = motors && active;
-    if (reply.active) reply.frame = latest;
+    reply.active = motors && wanted && frame_fresh;
+    if (reply.active) reply.frame = frame;
     const auto packet = macbridge::Encode(reply);
-    sendto(channel, reinterpret_cast<const char*>(packet.data()), packet.size(), 0,
+    sendto(channel, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()), 0,
            reinterpret_cast<const sockaddr*>(&peer), size);
   }
-  if (now - last_poll >= macbridge::kClientLeaseMs)
-    return {0, 0, now - last_poll >= 12000, false};
-  return {output_error ? 0u : motors, output_error, false, direct_hid};
+  if (now - last_poll >= macbridge::kClientLeaseMs) {
+    AcquireSRWLockExclusive(&state_lock);
+    motors_state = 0;
+    ReleaseSRWLockExclusive(&state_lock);
+    return {0, 0, now - last_poll >= 12000, false, ever_polled};
+  }
+  return {output_error ? 0u : motors, output_error, false, direct_hid, ever_polled};
 }
 
 void PublishLinuxControllerOutput(HapticFrame frame) noexcept {
-  if (!active || !motors || output_error || GetTickCount64() - last_poll >= macbridge::kClientLeaseMs) return;
-  latest = frame;
+  if (!TryAcquireSRWLockExclusive(&state_lock)) return;
+  const auto now = GetTickCount64();
+  if (active && motors_state && !output_error_state && now - last_poll_state < macbridge::kClientLeaseMs) {
+    latest = frame;
+    latest_at = now;
+    latest_known = true;
+  }
+  ReleaseSRWLockExclusive(&state_lock);
 }
 
 void StopLinuxControllerOutput() noexcept {
-  if (channel == INVALID_SOCKET) return;
-  closesocket(channel);
-  channel = INVALID_SOCKET;
-  WSACleanup();
-  active = false;
-  latest = {};
-  last_poll = sequence = 0;
-  device_epoch = 0;
-  motors = output_error = 0;
-  direct_hid = false;
+  AcquireSRWLockExclusive(&io_lock);
+  StopLocked();
+  ReleaseSRWLockExclusive(&io_lock);
 }
 }

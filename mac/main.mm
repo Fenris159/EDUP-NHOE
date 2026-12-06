@@ -101,6 +101,7 @@ static std::uint64_t Now() {
 -(BOOL)quiet:(std::uint64_t)now;
 -(BOOL)render:(HapticFrame)frame now:(std::uint64_t)now;
 -(void)zero:(std::uint64_t)now;
+-(void)closeMotors:(std::uint64_t)now;
 -(void)close:(std::uint64_t)now;
 @end
 @implementation EDDevice
@@ -144,7 +145,9 @@ static std::uint64_t Now() {
     EDMotor* motor=[[EDMotor alloc] initWithHaptics:candidate.haptics locality:locality];
     if(!motor||!motor.healthy) {
       self.failedActuator=static_cast<unsigned>(built.count)+1;self.engineError=motor.errorCode;
-      [motor close];for(EDMotor* previous in built) [previous close];return;
+      [motor close];for(EDMotor* previous in built) [previous close];
+      ++self.playFailures;self.disabled=self.playFailures>=3;self.nextDiscovery=now+10000;
+      return;
     }
     [built addObject:motor];
   }
@@ -161,19 +164,22 @@ static std::uint64_t Now() {
   return YES;
 }
 -(BOOL)render:(HapticFrame)frame now:(std::uint64_t)now {
-  if(![self ready]) { [self zero:now];return NO; }
+  if(![self ready]) { [self closeMotors:now];return NO; }
   const BOOL success=mb::Apply(frame,(__bridge void*)self,[](void* context,unsigned index,float value) {
     EDDevice* device=(__bridge EDDevice*)context;return [device.motors[index] apply:value]!=NO;
   });
   if(!success) {
-    self.status=5;[self zero:now];++self.playFailures;self.disabled=self.playFailures>=3;
+    self.status=5;[self closeMotors:now];++self.playFailures;self.disabled=self.playFailures>=3;
     self.nextDiscovery=now+10000;
   }
   return success;
 }
--(void)close:(std::uint64_t)now {
+-(void)closeMotors:(std::uint64_t)now {
   [self zero:now];for(EDMotor* motor in self.motors) [motor close];
-  self.motors=nil;self.controller=nil;++self.epoch;
+  self.motors=nil;
+}
+-(void)close:(std::uint64_t)now {
+  [self closeMotors:now];self.controller=nil;++self.epoch;
 }
 @end
 

@@ -17,7 +17,7 @@ class LinuxXboxHid {
   LinuxXboxHid& operator=(const LinuxXboxHid&) = delete;
   bool Open(std::string_view id);
   bool Connected() const;
-  bool Apply(HapticFrame frame, unsigned milliseconds);
+  bool Apply(HapticFrame frame, unsigned milliseconds, bool force = false);
 
  private:
   int fd_ = -1;

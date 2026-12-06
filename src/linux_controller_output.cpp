@@ -58,6 +58,7 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
   SdlOutput output;
   macbridge::Receiver receiver;
   std::uint64_t last_frame = Milliseconds(), sequence = 0, next_scan = 0;
+  std::uint32_t last_epoch = 0;
   unsigned motors = 0;
   bool output_failed = false;
   // A slow game worker should stop the motors, but keep device discovery and
@@ -66,6 +67,10 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
     const auto now = Milliseconds();
     if (now >= next_scan) {
       motors = output.Select(selection);
+      if (output.DeviceEpoch() != last_epoch || !motors) {
+        output_failed = false;
+        last_epoch = output.DeviceEpoch();
+      }
       next_scan = now + 250;
     }
     macbridge::Message request{};
@@ -89,7 +94,7 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
       const auto ready = poll(&pending, 1, static_cast<int>(deadline - wait_started));
       if (ready < 0 && errno == EINTR) continue;
       if (ready <= 0) break;
-      macbridge::Packet packet{};
+      std::array<unsigned char, macbridge::kPacketSize + 1> packet{};
       const auto received = recv(channel.fd, packet.data(), packet.size(), MSG_DONTWAIT);
       if (received < 0 && errno == ECONNREFUSED) return 0;
       if (received < 0 && errno != EAGAIN && errno != EINTR) return 1;
@@ -99,11 +104,24 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
         accepted = true;
         last_frame = Milliseconds();
         if (message.kind == macbridge::Kind::Stop) return 0;
-        if (motors) output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
+        if (motors) {
+          const bool was_hid = output.DirectHid();
+          output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
+          motors = output.MotorMask();
+          if (was_hid && !output.DirectHid()) {
+            output_failed = false;
+            next_scan = 0;
+          }
+        }
         break;
       }
     }
-    if (!accepted && Milliseconds() - last_frame >= 120) output.Apply({}, 0);
+    if (!accepted && Milliseconds() - last_frame >= 120) {
+      const bool was_hid = output.DirectHid();
+      output.Apply({}, 0);
+      motors = output.MotorMask();
+      if (was_hid && !output.DirectHid()) next_scan = 0;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
   }
   return 0;

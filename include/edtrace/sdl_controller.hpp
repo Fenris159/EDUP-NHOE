@@ -26,6 +26,6 @@ class SdlOutput {
   struct Handle;
   Handle* device_ = nullptr;
   std::uint32_t device_epoch_ = 0;
-  bool hid_failed_ = false;
+  std::uint64_t hid_retry_at_ = 0;
 };
 } // namespace edtrace

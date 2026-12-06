@@ -37,25 +37,40 @@ std::string selection = "auto";
 bool explicit_choice = false, linux_output = false;
 bool linux_direct_hid = false;
 #ifndef ED_CROSSOVER_COMPAT
+SRWLOCK linux_lock = SRWLOCK_INIT;
 std::wstring linux_directory;
-bool linux_running = false;
+bool linux_running = false, linux_ever_polled = false;
+unsigned linux_launch_attempts = 0;
 std::uint64_t linux_retry_at = 0;
+DWORD linux_last_error = ERROR_SUCCESS;
+std::atomic<unsigned> linux_motors_active{0};
 #endif
+std::atomic<bool> stopping_flag{false};
 unsigned linux_motors = 0, linux_backend_error = 0;
 DWORD linux_error = ERROR_SUCCESS;
 std::uint64_t submissions = 0, stops = 0;
 std::uint64_t trigger_submissions = 0;
 
-void StopSelected() noexcept {
-  if (!selected) return;
-  const gi::GameInputRumbleParams zero{};
-  selected->SetRumbleState(&zero); ++stops;
+void DetachSelected(gi::IGameInputDevice*& prev, bool& zero_native) noexcept {
+  prev = selected;
+  selected = nullptr;
+  zero_native = false;
+  if (!prev) return;
   std::uint32_t index = 99;
-  if (!explicit_choice && native_output && !GameInputCompatGetStats().output_owned && selected->IsConnected() &&
-      selected->GetXInputDeviceIndex(&index) && index == 0) {
-    XINPUT_VIBRATION native_zero{}; native_output(0, &native_zero);
+  if (!explicit_choice && native_output && !GameInputCompatGetStats().output_owned && prev->IsConnected() &&
+      prev->GetXInputDeviceIndex(&index) && index == 0) {
+    zero_native = true;
   }
-  selected->Release(); selected = nullptr;
+}
+void FinalizeStopSelected(gi::IGameInputDevice* prev, bool zero_native) noexcept {
+  if (!prev) return;
+  const gi::GameInputRumbleParams zero{};
+  prev->SetRumbleState(&zero);
+  if (zero_native && native_output) {
+    XINPUT_VIBRATION native_zero{};
+    native_output(0, &native_zero);
+  }
+  prev->Release();
 }
 gi::IGameInputDevice* Unique() noexcept {
   matches = 0;
@@ -97,25 +112,29 @@ gi::IGameInputDevice* Unique() noexcept {
   return matches == 1 ? candidate : nullptr;
 }
 void CALLBACK Device(gi::GameInputCallbackToken, void*, gi::GameInputDeviceEvent event, gi::IGameInputDevice* device) noexcept {
+  gi::IGameInputDevice* released = nullptr;
   AcquireSRWLockExclusive(&cache_lock);
-  if (event == gi::GameInputDeviceEventConnected) {
-    bool found = false; for (const auto& item : devices) if (item.device == device) found = true;
-    if (!found) {
-      bool added = false;
-      for (auto& slot : devices) {
-        if (slot.device) continue;
-        std::string id;
-        if (explicit_choice) {
-          try { id = GameInputControllerId(*device); } catch (...) { overflowed = true; }
+  if (!stopped) {
+    if (event == gi::GameInputDeviceEventConnected) {
+      bool found = false; for (const auto& item : devices) if (item.device == device) found = true;
+      if (!found) {
+        bool added = false;
+        for (auto& slot : devices) {
+          if (slot.device) continue;
+          std::string id;
+          if (explicit_choice) {
+            try { id = GameInputControllerId(*device); } catch (...) { overflowed = true; }
+          }
+          device->AddRef(); slot = {device, ++next_connection, std::move(id)}; added = true; break;
         }
-        device->AddRef(); slot = {device, ++next_connection, std::move(id)}; added = true; break;
+        if (!added) overflowed = true;  // Untracked duplicates must never look unique.
       }
-      if (!added) overflowed = true;  // Untracked duplicates must never look unique.
+    } else if (event == gi::GameInputDeviceEventDisconnected) {
+      for (auto& slot : devices) if (slot.device == device) { released = slot.device; slot = {}; break; }
     }
-  } else if (event == gi::GameInputDeviceEventDisconnected) {
-    for (auto& slot : devices) if (slot.device == device) { slot = {}; device->Release(); }
   }
   ReleaseSRWLockExclusive(&cache_lock);
+  if (released) released->Release();
 }
 DWORD Start(GameInputFactory factory) noexcept {
   if (input || initialized.load()) return ERROR_ALREADY_INITIALIZED;
@@ -172,25 +191,53 @@ DWORD GameInputOutputStart(const std::wstring& path, MotorBackend original) noex
 DWORD GameInputOutputStartControlled(GameInputFactory factory) noexcept { controlled = true; return Start(factory); }
 bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept {
   if (!explicit_choice) GameInputCompatPoll();
+#ifndef ED_CROSSOVER_COMPAT
+  unsigned polled_linux_motors = 0, polled_linux_backend_error = 0;
+  bool polled_linux_direct_hid = false;
+  DWORD polled_linux_error = ERROR_SUCCESS;
+  bool has_linux_update = false;
+  if (linux_output && !stopping_flag.load(std::memory_order_acquire)) {
+    AcquireSRWLockExclusive(&linux_lock);
+    if (!stopping_flag.load(std::memory_order_acquire)) {
+      const auto now = GetTickCount64();
+      const unsigned attempt_limit = linux_ever_polled ? 20u : 3u;
+      if (!linux_running && linux_last_error != ERROR_NOT_SUPPORTED && now >= linux_retry_at &&
+          linux_launch_attempts < attempt_limit) {
+        ++linux_launch_attempts;
+        try { linux_last_error = StartLinuxControllerOutput(linux_directory, selection); }
+        catch (...) { linux_last_error = ERROR_NOT_ENOUGH_MEMORY; }
+        linux_running = linux_last_error == ERROR_SUCCESS;
+        linux_retry_at = now + 10000;
+      }
+      polled_linux_error = linux_last_error;
+      const auto status = PollLinuxControllerOutput(requested && focused && !stopping_flag.load(std::memory_order_acquire));
+      if (status.polled) linux_ever_polled = true;
+      polled_linux_motors = status.motors;
+      polled_linux_backend_error = status.error;
+      polled_linux_direct_hid = status.direct_hid;
+      if (status.timed_out) {
+        StopLinuxControllerOutput();
+        linux_running = false;
+        linux_last_error = ERROR_TIMEOUT;
+        polled_linux_error = linux_last_error;
+        linux_retry_at = now + 10000;
+      }
+      linux_motors_active.store(polled_linux_motors, std::memory_order_release);
+      has_linux_update = true;
+    }
+    ReleaseSRWLockExclusive(&linux_lock);
+  }
+#endif
+  gi::IGameInputDevice* prev_selected = nullptr;
+  bool prev_zero_native = false;
+  bool new_zero_native = false;
   AcquireSRWLockExclusive(&cache_lock);
 #ifndef ED_CROSSOVER_COMPAT
-  if (linux_output && !stopped) {
-    const auto now = GetTickCount64();
-    if (!linux_running && linux_error != ERROR_NOT_SUPPORTED && now >= linux_retry_at) {
-      try { linux_error = StartLinuxControllerOutput(linux_directory, selection); }
-      catch (...) { linux_error = ERROR_NOT_ENOUGH_MEMORY; }
-      linux_running = linux_error == ERROR_SUCCESS;
-      linux_retry_at = now + 10000;
-    }
-    const auto status = PollLinuxControllerOutput(requested && focused && !stopped);
-    linux_motors = status.motors;
-    linux_backend_error = status.error;
-    linux_direct_hid = status.direct_hid;
-    if (status.timed_out) {
-      StopLinuxControllerOutput();
-      linux_running = false;
-      linux_error = ERROR_TIMEOUT;
-    }
+  if (has_linux_update && !stopped) {
+    linux_motors = polled_linux_motors;
+    linux_backend_error = polled_linux_backend_error;
+    linux_direct_hid = polled_linux_direct_hid;
+    linux_error = polled_linux_error;
   }
 #endif
   enabled = requested && initialized.load(std::memory_order_acquire) && !stopped;
@@ -200,24 +247,27 @@ bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept 
   if (!foreground) candidate = nullptr;
   if (!enabled) matches = 0;
   if (candidate != selected) {
-    StopSelected();
+    DetachSelected(prev_selected, prev_zero_native);
+    if (prev_selected) ++stops;
     if (candidate) {
       std::uint32_t index = 99;
       if (!explicit_choice && native_output && !GameInputCompatGetStats().output_owned &&
           candidate->GetXInputDeviceIndex(&index) && index == 0) {
-        XINPUT_VIBRATION zero{}; native_output(0, &zero);
+        new_zero_native = true;
       }
       candidate->AddRef(); selected = candidate;
     }
   }
   const bool active = selected != nullptr || (linux_motors && requested && focused);
   ReleaseSRWLockExclusive(&cache_lock);
+  FinalizeStopSelected(prev_selected, prev_zero_native);
+  if (new_zero_native && native_output) {
+    XINPUT_VIBRATION zero{};
+    native_output(0, &zero);
+  }
   return active;
 }
 GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& vibration, float left, float right) noexcept {
-  AcquireSRWLockExclusive(&cache_lock);
-  GameInputSubmission result = GameInputSubmission::NativeFallback;
-  if (index == 0 && explicit_choice) result = GameInputSubmission::Quiet;
 #ifndef ED_CROSSOVER_COMPAT
   if (index == 0 && linux_output) {
     DWORD pid = 0;
@@ -225,12 +275,23 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
     const bool focused = pid == GetCurrentProcessId();
     PublishLinuxControllerOutput(focused ?
       HapticFrame{vibration.wLeftMotorSpeed / 65535.f, vibration.wRightMotorSpeed / 65535.f, left, right} : HapticFrame{});
-    if (focused && linux_motors) result = GameInputSubmission::Submitted;
+    return (focused && linux_motors_active.load(std::memory_order_acquire))
+               ? GameInputSubmission::Submitted
+               : GameInputSubmission::Quiet;
   }
 #endif
+  gi::IGameInputDevice* prev_selected = nullptr;
+  bool prev_zero_native = false;
+  AcquireSRWLockExclusive(&cache_lock);
+  GameInputSubmission result = GameInputSubmission::NativeFallback;
+  if (index == 0 && explicit_choice) result = GameInputSubmission::Quiet;
   if (enabled && index == 0) {
     if (!controlled) { DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid); foreground = pid == GetCurrentProcessId(); }
-    if (!foreground) { StopSelected(); result = GameInputSubmission::Quiet; }
+    if (!foreground) {
+      DetachSelected(prev_selected, prev_zero_native);
+      if (prev_selected) ++stops;
+      result = GameInputSubmission::Quiet;
+    }
     else if (selected && Unique() == selected) {
       const auto motors = selected->GetSupportedRumbleMotors();
       const bool left_supported = (motors & gi::GameInputRumbleLeftTrigger) != 0;
@@ -247,31 +308,62 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
       selected->SetRumbleState(&value); ++submissions;
       if (!value.lowFrequency && !value.highFrequency && !value.leftTrigger && !value.rightTrigger) ++stops;
       result = GameInputSubmission::Submitted;
-    } else StopSelected();
+    } else {
+      DetachSelected(prev_selected, prev_zero_native);
+      if (prev_selected) ++stops;
+    }
   }
-  ReleaseSRWLockExclusive(&cache_lock); return result;
+  ReleaseSRWLockExclusive(&cache_lock);
+  FinalizeStopSelected(prev_selected, prev_zero_native);
+  return result;
 }
 bool GameInputOutputOwnsCaller(std::uintptr_t caller) noexcept {
   const auto base = runtime_base.load(std::memory_order_acquire);
   return base && caller >= base && caller - base < runtime_size.load(std::memory_order_acquire);
 }
 void GameInputOutputStop() noexcept {
+  stopping_flag.store(true, std::memory_order_release);
   GameInputCompatStop();
   // Unregister waits for callbacks only when called outside a callback. Never
   // hold cache_lock while waiting for a callback that needs that same lock.
+  gi::IGameInputDevice* prev_selected = nullptr;
+  bool prev_zero_native = false;
+  gi::IGameInput* runtime = nullptr;
+  bool had_init = false;
   AcquireSRWLockExclusive(&cache_lock);
-  stopped = true; enabled = false; StopSelected();
-#ifndef ED_CROSSOVER_COMPAT
-  if (linux_output) StopLinuxControllerOutput();
-#endif
+  stopped = true; enabled = false;
+  DetachSelected(prev_selected, prev_zero_native);
+  if (prev_selected) ++stops;
+  runtime = input;
+  had_init = initialized.load(std::memory_order_acquire);
   linux_motors = 0;
   ReleaseSRWLockExclusive(&cache_lock);
-  if (input && initialized.load(std::memory_order_acquire)) input->UnregisterCallback(token);
+#ifndef ED_CROSSOVER_COMPAT
+  linux_motors_active.store(0, std::memory_order_release);
+  if (linux_output) {
+    AcquireSRWLockExclusive(&linux_lock);
+    StopLinuxControllerOutput();
+    linux_running = false;
+    ReleaseSRWLockExclusive(&linux_lock);
+  }
+#endif
+  FinalizeStopSelected(prev_selected, prev_zero_native);
+  const bool unregistered = !runtime || !had_init || runtime->UnregisterCallback(token);
+  std::array<ConnectedDevice, GameInputRoutingSnapshot::device_capacity> released{};
+  gi::IGameInput* released_input = nullptr;
   AcquireSRWLockExclusive(&cache_lock);
-  for (auto& entry : devices) if (entry.device) { entry.device->Release(); entry = {}; }
-  if (input) { input->Release(); input = nullptr; }
+  if (unregistered) {
+    released = std::move(devices);
+    devices = {};
+    released_input = input;
+    input = nullptr;
+  } else {
+    error.store(ERROR_OPERATION_ABORTED, std::memory_order_release);
+  }
   initialized.store(false, std::memory_order_release); matches = 0;
   ReleaseSRWLockExclusive(&cache_lock);
+  for (auto& entry : released) if (entry.device) entry.device->Release();
+  if (released_input) released_input->Release();
 }
 GameInputOutputStats GameInputOutputGetStats() noexcept {
   AcquireSRWLockShared(&cache_lock);

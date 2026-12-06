@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <dlfcn.h>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -121,8 +122,10 @@ Identity SysfsIdentity(const fs::path& device) {
       if (line == "DEVTYPE=usb_device") {
         std::ifstream serial(node / "serial");
         std::string value;
-        if (std::getline(serial, value) && !value.empty())
-          return {SerialIdentity(value), usb_port};
+        if (std::getline(serial, value) && !value.empty()) {
+          auto identity = SerialIdentity(value);
+          if (!identity.empty()) return {std::move(identity), usb_port};
+        }
         return {usb_port, {}};
       }
     }
@@ -233,6 +236,12 @@ void Enumerate(std::string_view wanted, Visit visit) {
 Uint16 Level(float value) {
   return static_cast<Uint16>(HapticUnit(value) * 65535.f);
 }
+
+std::uint64_t Now() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 }
 
 void PrepareLinuxControllerDiscovery() {
@@ -258,19 +267,22 @@ void StopSdlControllerBackend() {
 }
 
 std::vector<ControllerChoice> SdlControllers() {
+  auto unique = LinuxXboxControllers();
   std::vector<ControllerChoice> devices;
   {
     const DiscoveryLock lock;
     Enumerate({}, [&](int index, SDL_JoystickID, Pad pad, const std::string& id) {
-      const char* label = pad ? Sdl().Name(pad.get()) : Sdl().IndexName(index);
-      const auto motors = pad ? Motors(pad.get()) : 0;
-      if (!pad || (motors & 3u)) devices.push_back({id, label ? label : "Game controller", motors});
+      if (std::any_of(unique.begin(), unique.end(), [&](const auto& direct) { return direct.id == id; })) return;
+      if (!pad) pad.reset(Sdl().Open(index));
+      if (!pad) return;
+      const auto motors = Motors(pad.get());
+      if (!(motors & 3u)) return;
+      const char* label = Sdl().Name(pad.get());
+      devices.push_back({id, label ? label : "Game controller", motors});
     });
   }
-  auto unique = LinuxXboxControllers();
   for (auto& device : devices) {
-    if (std::none_of(unique.begin(), unique.end(), [&](const auto& direct) { return direct.id == device.id; }) &&
-        std::count_if(devices.begin(), devices.end(), [&](const auto& other) {
+    if (std::count_if(devices.begin(), devices.end(), [&](const auto& other) {
           return other.id == device.id;
         }) == 1) unique.push_back(device);
   }
@@ -282,6 +294,7 @@ struct SdlOutput::Handle {
   std::unique_ptr<LinuxXboxHid> hid;
   SDL_JoystickID instance;
   unsigned motors;
+  bool vibrating = false;
 };
 SdlOutput::~SdlOutput() { Close(); }
 void SdlOutput::Close() {
@@ -299,10 +312,11 @@ unsigned SdlOutput::Select(std::string_view id) {
     if (device_->hid->Connected()) return 15;
     Close();
   }
-  if (!device_ && !hid_failed_ && id.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0) {
+  if (!device_ && Now() >= hid_retry_at_ &&
+      id.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0) {
     auto hid = std::make_unique<LinuxXboxHid>();
     if (hid->Open(id)) {
-      device_ = new Handle{Pad(nullptr, nullptr), std::move(hid), -1, 15};
+      device_ = new Handle{Pad(nullptr, nullptr), std::move(hid), -1, 15, false};
       ++device_epoch_;
       return 15;
     }
@@ -323,14 +337,14 @@ unsigned SdlOutput::Select(std::string_view id) {
       Sdl().Attached(device_->pad.get())) return device_->motors;
   Close();
   if (matches != 1) {
-    hid_failed_ = false;
+    hid_retry_at_ = 0;
     return 0;
   }
   if (!match) match.reset(Sdl().Open(index));
   if (!match) return 0;
   const auto motors = Motors(match.get());
   if (!(motors & 3u)) return 0;
-  device_ = new Handle{std::move(match), nullptr, instance, motors};
+  device_ = new Handle{std::move(match), nullptr, instance, motors, false};
   ++device_epoch_;
   return motors;
 }
@@ -339,17 +353,27 @@ bool SdlOutput::Apply(HapticFrame frame, unsigned milliseconds) {
   if (device_->hid) {
     if (device_->hid->Apply(frame, milliseconds)) return true;
     Close();
-    hid_failed_ = true;
+    hid_retry_at_ = Now() + 5000;
     return false;
   }
   auto* pad = device_->pad.get();
-  if ((device_->motors & 12u) &&
-      Sdl().Triggers(pad, Level(frame.left), Level(frame.right), milliseconds) != 0) {
+  const bool had_triggers = (device_->motors & 12u) != 0;
+  const float initial_low = frame.low || had_triggers ? frame.low : HapticTriggerFallback(frame.left);
+  const float initial_high = frame.high || had_triggers ? frame.high : HapticTriggerFallback(frame.right);
+  const Uint16 left_level = Level(frame.left);
+  const Uint16 right_level = Level(frame.right);
+  const bool zero = !milliseconds ||
+                    (!Level(initial_low) && !Level(initial_high) && (!had_triggers || (!left_level && !right_level)));
+  if (zero && !device_->vibrating) return true;
+  if (had_triggers &&
+      Sdl().Triggers(pad, zero ? 0u : left_level, zero ? 0u : right_level, zero ? 0u : milliseconds) != 0) {
     device_->motors &= 3u;
   }
   const bool triggers = (device_->motors & 12u) != 0;
   const float low = frame.low || triggers ? frame.low : HapticTriggerFallback(frame.left);
   const float high = frame.high || triggers ? frame.high : HapticTriggerFallback(frame.right);
-  return Sdl().Rumble(pad, Level(low), Level(high), milliseconds) == 0;
+  const bool ok = Sdl().Rumble(pad, zero ? 0u : Level(low), zero ? 0u : Level(high), zero ? 0u : milliseconds) == 0;
+  if (ok) device_->vibrating = !zero;
+  return ok;
 }
 } // namespace edtrace
