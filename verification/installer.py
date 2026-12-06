@@ -180,7 +180,7 @@ def test_vr_wrapper(root, wrapper):
 def test_steam(installer, steam, config, game, package):
     template = (b'"UserLocalConfigStore"\r\n{\r\n"Software" {"Valve" {"Steam" {"apps" {'
                 b'"359320" {"LaunchOptions" "@VALUE@"\r\n  "Controller" "preserve \\"quotes\\""\r\n}'
-                b'\r\n"100" {"LaunchOptions" "other-app"}}}}}}\r\n')
+                b'\r\n"100" {"LaunchOptions" "other-app" "#Action_Foo" "bar" "" "empty-key"}}}}}}\r\n')
     original = b'PROTON_LOG=1 WINEDLLOVERRIDES=\\"dxgi=n,b\\" gamemoderun mangohud %command% /vr'
     config.write_bytes(template.replace(b"@VALUE@", original))
     command = ("--game", game, "--steam-root", steam, "--account", "123")
@@ -347,6 +347,14 @@ def suite(installer, root, platform, bundled):
         destination.write_bytes(b'{"api_layer":{"name":"unrelated","library_path":"/foreign.so"}}')
         installer.call("openxr", "--game", game, status=1, contains="belongs to another installation")
         assert b"/foreign.so" in destination.read_bytes()
+        destination.unlink()
+        # Adopting an identical pre-existing manual manifest records OpenXR in the receipt and preserves it on uninstall.
+        manual_layer = json.loads((game / "ed-vr-haptics/ed-vr-openxr.json").read_text())
+        manual_layer["api_layer"]["library_path"] = str(game / "ed-vr-haptics/libed-vr-openxr.so")
+        destination.write_text(json.dumps(manual_layer, indent=2) + "\n")
+        installer.call("openxr", "--game", game, contains='"registered": true')
+        installer.call("openxr", "--game", game, "--disable", contains='"registered": false')
+        assert destination.is_file(), "removing adopted manual OpenXR registration must preserve pre-existing manifest"
         destination.unlink()
         installer.call("openxr", "--game", game)
         assert json.loads(destination.read_bytes())["api_layer"]["library_path"] == str(game / "ed-vr-haptics/libed-vr-openxr.so")

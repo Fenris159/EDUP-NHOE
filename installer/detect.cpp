@@ -107,17 +107,25 @@ void steam_detect(std::vector<Candidate>& result, const fs::path& root, const st
     if (!directory(root)) {
         return;
     }
-    const auto canonical = fs::canonical(root);
+    std::error_code root_ec;
+    const auto canonical = fs::canonical(root, root_ec);
+    if (root_ec) {
+        return;
+    }
     std::set<fs::path> libraries{canonical};
     const auto parsed = optional_vdf(canonical / library_file);
     if (const auto* list = search_child(parsed, "libraryfolders")) {
         for (const auto& entry : list->children) {
-            if (entry.key.find_first_not_of("0123456789") != entry.key.npos) {
+            if (entry.key.empty() || entry.key.find_first_not_of("0123456789") != entry.key.npos) {
                 continue;
             }
             const auto path = fs::u8path(entry.block ? value(entry.children, "path") : entry.value);
             if (path.is_absolute() && directory(path)) {
-                libraries.insert(fs::canonical(path));
+                std::error_code lib_ec;
+                const auto resolved = fs::canonical(path, lib_ec);
+                if (!lib_ec) {
+                    libraries.insert(resolved);
+                }
             }
         }
     }

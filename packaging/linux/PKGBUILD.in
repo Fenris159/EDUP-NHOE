@@ -4,13 +4,15 @@ pkgrel=1
 pkgdesc='Installer for Elite Dangerous haptics'
 arch=('x86_64')
 url='https://github.com/Fenris159/EDUP-NHOE'
-license=('LicenseRef-EDUP-NHOE' 'MIT' 'Zlib' 'OFL-1.1' 'LicenseRef-Microsoft-GameInput')
+license=('LicenseRef-EDUP-NHOE' 'MIT' 'Apache-2.0' 'BSD-2-Clause' 'BSD-3-Clause' 'OFL-1.1' 'LicenseRef-Microsoft-GameInput')
 depends=('sdl2-compat' 'curl' 'openssl' 'sqlite' 'glib2' 'ca-certificates')
+options=('!strip' '!debug')
 source=("$url/releases/download/v@VERSION@/@TARBALL@")
 sha256sums=('@SHA256@')
 
 package() {
     cp -a usr "$pkgdir/"
+    find "$pkgdir/usr" -type d -exec chmod 755 {} +
     install -dm755 "$pkgdir/usr/share/licenses/$pkgname"
-    cp "$srcdir/usr/share/edup-nhoe/notices/"* "$pkgdir/usr/share/licenses/$pkgname/"
+    install -Dm644 "$srcdir/usr/share/edup-nhoe/notices/"* -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

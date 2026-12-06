@@ -28,6 +28,7 @@ constexpr wchar_t window_class[] = L"EDUP-NHOE-Installer";
 HWND window = nullptr;
 UINT resize_width = 0;
 UINT resize_height = 0;
+float pending_dpi_scale = 0.0f;
 
 LRESULT CALLBACK window_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, message, wparam, lparam)) {
@@ -47,6 +48,7 @@ LRESULT CALLBACK window_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
         }
         return 0;
     case WM_DPICHANGED: {
+        pending_dpi_scale = static_cast<float>(HIWORD(wparam)) / 96.0f;
         const auto* suggested = reinterpret_cast<const RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
                      suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -93,8 +95,10 @@ fs::path choose_path(bool folder, const fs::path& initial) {
         dialog->SetFileTypes(1, &type);
     }
     if (!initial.empty()) {
+        auto preferred = initial;
+        preferred.make_preferred();
         IShellItem* item = nullptr;
-        if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+        if (SUCCEEDED(SHCreateItemFromParsingName(preferred.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
             const Com<IShellItem> start(item);
             dialog->SetFolder(start.get());
         }
@@ -223,6 +227,12 @@ int run_gui() {
             target = render_target(swap.get(), device.get());
             resize_width = resize_height = 0;
         }
+        if (pending_dpi_scale > 0.0f) {
+            ImGui_ImplDX11_InvalidateDeviceObjects();
+            rescale_ui(pending_dpi_scale);
+            ImGui_ImplDX11_CreateDeviceObjects();
+            pending_dpi_scale = 0.0f;
+        }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -233,8 +243,11 @@ int run_gui() {
         context->OMSetRenderTargets(1, &view, nullptr);
         context->ClearRenderTargetView(view, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        swap->Present(1, 0);
+        if (swap->Present(1, 0) == DXGI_STATUS_OCCLUDED) {
+            Sleep(25);
+        }
     }
+    shutdown_ui();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

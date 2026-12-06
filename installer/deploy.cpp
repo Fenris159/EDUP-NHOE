@@ -267,6 +267,8 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
         if (info.nhoe && !result.receipt) {
             result.proxy = info.chain ? "chain" : "standalone";
         }
+        result.can_replace_foreign = result.foreign && !result.receipt && result.proxy != "chain" &&
+                                     !path_exists(contained(game, foreign_backup));
     }
     return result;
 }

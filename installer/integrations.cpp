@@ -479,6 +479,11 @@ void set_openxr(const fs::path& game, bool enabled) {
     const auto expected = registration_state(game);
     const auto desired = desired_registration(game);
     if (expected == desired) {
+        if (!receipt.contains("openxr") || receipt.at("openxr").at("scope") != openxr_scope() ||
+            receipt.at("openxr").at("installed") != desired) {
+            receipt["openxr"] = Json{{"scope", openxr_scope()}, {"previous", expected}, {"installed", desired}};
+            write_receipt(game, receipt);
+        }
         return;
     }
 #ifndef _WIN32

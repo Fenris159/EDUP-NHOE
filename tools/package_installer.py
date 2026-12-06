@@ -17,8 +17,8 @@ LINUX = ROOT / "packaging/linux"
 DESKTOP = "org.fenris159.edup-nhoe-installer"
 APPIMAGE_TOOL = "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
 APPIMAGE_TOOL_SHA256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-APPIMAGE_RUNTIME = "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
-APPIMAGE_RUNTIME_SHA256 = "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
+APPIMAGE_RUNTIME = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+APPIMAGE_RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 LIBRARY_LINE = re.compile(r"^\s*(\S+)\s*=>\s*(/\S+)\s+\(")
 SYSTEM_LIBRARY = re.compile(r"^(lib(c|m|pthread|dl|rt|resolv|util|anl|stdc\+\+|gcc_s)\.so\.|ld-linux)")
 NATIVE_INSTALLER = "edup-nhoe-installer"
@@ -160,7 +160,7 @@ def build_appimage(appdir, binary, output, tool, runtime):
 def build_aur(work, native_tarball, output):
     work.mkdir()
     replacements = {
-        "@ARCH_VERSION@": VERSION.replace("-", "."),
+        "@ARCH_VERSION@": VERSION.replace("-preview.", "preview").replace("-", "."),
         "@TARBALL@": native_tarball.name,
         "@SHA256@": checksum(native_tarball),
         "@VERSION@": VERSION,

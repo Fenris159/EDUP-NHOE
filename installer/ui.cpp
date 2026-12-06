@@ -31,11 +31,48 @@ struct GameDetails {
     std::string build;
     InstallStatus status;
     bool live = false;
+    bool has_config = false;
+    fs::path diagnostics;
     std::vector<SteamAccount> accounts;
     std::string steam_error;
     bool openxr = false;
     std::optional<std::string> controller;
 };
+
+fs::path find_diagnostics(const Candidate& candidate) {
+    std::error_code ec;
+#ifdef _WIN32
+    const auto temp = environment("TEMP");
+    if (!temp.empty()) {
+        const auto dir = temp / "EDRumbleRestoration";
+        if (fs::is_directory(dir, ec)) return dir;
+    }
+    (void)candidate;
+#else
+    if (!candidate.prefix.empty()) {
+        const auto users = candidate.prefix / "drive_c/users";
+        const auto probe_user = [&](const fs::path& user_dir) -> fs::path {
+            for (const auto* temp : {"Temp", "AppData/Local/Temp"}) {
+                const auto dir = user_dir / temp / "EDRumbleRestoration";
+                std::error_code check_ec;
+                if (fs::is_directory(dir, check_ec)) return dir;
+            }
+            return {};
+        };
+        for (const auto* known : {"steamuser", "crossover"}) {
+            if (const auto found = probe_user(users / known); !found.empty()) return found;
+        }
+        fs::directory_iterator it(users, fs::directory_options::skip_permission_denied, ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            if (!it->is_directory(ec)) continue;
+            const auto name = lower(utf8(it->path().filename()));
+            if (name == "steamuser" || name == "crossover" || name == "public") continue;
+            if (const auto found = probe_user(it->path()); !found.empty()) return found;
+        }
+    }
+#endif
+    return {};
+}
 
 GameDetails game_details(const Candidate& candidate) {
     GameDetails details;
@@ -61,6 +98,10 @@ GameDetails game_details(const Candidate& candidate) {
         }
     }
 #endif
+    std::error_code ec;
+    const auto config_status = fs::symlink_status(candidate.game / "nhoe.ini", ec);
+    details.has_config = !ec && fs::is_regular_file(config_status);
+    details.diagnostics = find_diagnostics(candidate);
     details.openxr = openxr_registered(candidate.game);
     details.controller = saved_controller(candidate.game);
     return details;
@@ -114,7 +155,8 @@ struct App {
             return;
         }
         try {
-            job.get()(*this);
+            auto finish = job.get();
+            finish(*this);
         } catch (const std::exception& error) {
             warning = true;
             status_line = error.what();
@@ -189,6 +231,7 @@ struct App {
             } else if (live.empty()) {
                 throw std::runtime_error("Only a Legacy installation was found. Choose a Live installation.");
             } else {
+                warning = false;
                 status_line = "Several Live installations were found. Choose one from the list.";
             }
         } catch (const std::exception& error) {
@@ -236,13 +279,15 @@ struct App {
                 const auto live = std::find_if(app.candidates.begin(), app.candidates.end(), [](const Candidate& game) {
                     return lower(utf8(game.game.filename())) != "elite-dangerous-64";
                 });
+                app.warning = false;
                 app.status_line = app.candidates.empty() ? "Browse to the folder where Elite Dangerous is installed." :
                     "Choose a Live installation.";
                 if (!discovery_error.empty()) {
                     app.status_line = "Automatic detection stopped. Choose the game folder manually.";
                     app.warning = true;
                 }
-                if (!saved.empty() && fs::is_directory(fs::u8path(saved))) {
+                std::error_code saved_ec;
+                if (!saved.empty() && fs::is_directory(fs::u8path(saved), saved_ec)) {
                     app.choose_game(fs::u8path(saved));
                 } else if (first && live != app.candidates.end() && std::none_of(live + 1, app.candidates.end(),
                                [](const Candidate& game) { return lower(utf8(game.game.filename())) != "elite-dangerous-64"; })) {
@@ -356,6 +401,7 @@ void game_section(App& app) {
         app.choose_game(fs::u8path(app.path));
     }
     if (ImGui::Button("Browse…")) {
+#ifdef _WIN32
         try {
             const auto folder = choose_path(true, fs::u8path(app.path));
             if (!folder.empty()) {
@@ -366,6 +412,21 @@ void game_section(App& app) {
             app.warning = true;
             app.status_line = error.what();
         }
+#else
+        const auto start = fs::u8path(app.path);
+        app.run("Waiting for folder selection…", [start]() -> Finish {
+            const auto folder = choose_path(true, start);
+            return [folder](App& a) {
+                if (!folder.empty()) {
+                    a.path = utf8(folder);
+                    a.choose_game(folder);
+                } else {
+                    a.warning = false;
+                    a.status_line = "Folder selection cancelled.";
+                }
+            };
+        });
+#endif
     }
     ImGui::SameLine();
     if (ImGui::Button("Use folder")) {
@@ -394,6 +455,7 @@ void package_section(App& app) {
         ImGui::TextDisabled("Choose a release ZIP to install offline.");
     }
     if (ImGui::Button("Select ZIP…")) {
+#ifdef _WIN32
         fs::path zip;
         try {
             zip = choose_path(false, app.package.parent_path());
@@ -412,6 +474,25 @@ void package_section(App& app) {
                 };
             });
         }
+#else
+        const auto start = app.package.parent_path();
+        app.run("Waiting for release ZIP selection…", [start]() -> Finish {
+            const auto zip = choose_path(false, start);
+            if (zip.empty()) {
+                return [](App& a) {
+                    a.warning = false;
+                    a.status_line = "ZIP selection cancelled.";
+                };
+            }
+            const auto content = load_payload(zip);
+            return [zip, version = content.version, hash = content.archive_hash](App& a) {
+                a.package = zip;
+                a.package_version = version;
+                a.package_hash = hash;
+                a.status_line = "Release ZIP verified.";
+            };
+        });
+#endif
     }
     if (!app.package.empty() && !app.bundled_version.empty()) {
         ImGui::SameLine();
@@ -518,6 +599,7 @@ void controller_section(App& app) {
     if (primary("Save selection")) {
         if (!app.details.controller) {
             app.pending_controller = app.controller_id;
+            app.warning = false;
             app.status_line = "Selection will be written to nhoe.ini when you install.";
         } else {
             app.run("Saving controller selection…", [target = app.target, id = app.controller_id]() -> Finish {
@@ -579,6 +661,7 @@ void launch_section(App& app) {
             ImGui::InputTextMultiline("##launch", &options, ImVec2(-1, 74 * app.scale), ImGuiInputTextFlags_ReadOnly);
             if (ImGui::Button("Copy launch options")) {
                 ImGui::SetClipboardText(options.c_str());
+                app.warning = false;
                 app.status_line = "Launch options copied. Merge them into your existing launcher options.";
             }
         } catch (const std::exception& error) {
@@ -640,21 +723,41 @@ void actions(App& app) {
     const auto& status = app.details.status;
     if (status.foreign) {
         ImGui::PushStyleColor(ImGuiCol_Text, amber);
-        wrapped("Another DirectInput proxy is installed.");
+        wrapped(status.can_replace_foreign
+                    ? "Another DirectInput proxy is installed."
+                    : "Another DirectInput proxy is installed and cannot be replaced automatically. Move or restore it first.");
         ImGui::PopStyleColor();
-        ImGui::Checkbox("Back up and replace dinput8.dll", &app.replace);
+        if (status.can_replace_foreign) {
+            ImGui::Checkbox("Back up and replace dinput8.dll", &app.replace);
+        }
     }
     if (!app.target.game.empty()) {
         if (status.legacy_config) {
             wrapped("When nhoe.ini is absent, install copies your existing settings from ed-onfoot-haptics.ini.");
         }
-        if (plain_file(app.target.game / "nhoe.ini")) {
+        if (app.details.has_config) {
             ImGui::Checkbox("Reset nhoe.ini and keep a backup", &app.reset);
         }
     }
-    ImGui::BeginDisabled(!app.details.live || app.package_version.empty() || (status.foreign && !app.replace));
-    if (primary(status.receipt && app.package_version != status.version ? "Update mod" :
-                status.receipt ? "Reinstall mod" : "Install mod")) {
+    const char* install_label = "Install mod";
+    if (status.receipt) {
+        bool newer = false;
+        bool older = false;
+        try {
+            if (!app.package_version.empty() && !status.version.empty()) {
+                const auto pkg = parse_version(app.package_version);
+                const auto cur = parse_version(status.version);
+                newer = cur < pkg;
+                older = pkg < cur;
+            }
+        } catch (const std::exception&) {
+            newer = app.package_version != status.version;
+        }
+        install_label = newer ? "Update mod" : older ? "Install selected package" : "Reinstall mod";
+    }
+    ImGui::BeginDisabled(!app.details.live || app.package_version.empty() ||
+                         (status.foreign && (!status.can_replace_foreign || !app.replace)));
+    if (primary(install_label)) {
         run_install(app, false);
     }
     ImGui::EndDisabled();
@@ -700,36 +803,16 @@ void actions(App& app) {
         if (ImGui::SmallButton("Game folder")) {
             path_action(app, app.target.game);
         }
-        if (plain_file(app.target.game / "nhoe.ini")) {
+        if (app.details.has_config) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Open nhoe.ini")) {
                 path_action(app, app.target.game / "nhoe.ini");
             }
         }
-#ifdef _WIN32
-        const auto diagnostics = environment("TEMP") / "EDRumbleRestoration";
-#else
-        fs::path diagnostics;
-        if (!app.target.prefix.empty()) {
-            const auto users = app.target.prefix / "drive_c/users";
-            for (const auto& user : {"steamuser", "crossover"}) {
-                for (const auto* temp : {"Temp", "AppData/Local/Temp"}) {
-                    const auto candidate = users / user / temp / "EDRumbleRestoration";
-                    if (fs::is_directory(candidate)) {
-                        diagnostics = candidate;
-                        break;
-                    }
-                }
-                if (!diagnostics.empty()) {
-                    break;
-                }
-            }
-        }
-#endif
-        if (!diagnostics.empty() && fs::is_directory(diagnostics)) {
+        if (!app.details.diagnostics.empty()) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Diagnostics")) {
-                path_action(app, diagnostics);
+                path_action(app, app.details.diagnostics);
             }
         }
     }
@@ -913,17 +996,16 @@ ImFont* installer_font(float pixels, const unsigned char* data, std::size_t size
         const_cast<unsigned char*>(data), static_cast<int>(size), pixels, &config, ranges);
 }
 
-} // namespace
-
-void configure_ui(float scale) {
-    auto& app = instance();
+void apply_style_and_fonts(App& app, float scale) {
+    scale = std::clamp(scale, 0.75f, 3.0f);
     app.scale = scale;
     auto& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.Fonts->Clear();
     app.body = installer_font(17 * scale, font_data::regular, sizeof(font_data::regular));
     app.title = installer_font(32 * scale, font_data::bold, sizeof(font_data::bold));
     auto& style = ImGui::GetStyle();
+    style = ImGuiStyle();
+    ImGui::StyleColorsDark(&style);
     style.WindowPadding = ImVec2(20, 16);
     style.FramePadding = ImVec2(10, 6);
     style.ItemSpacing = ImVec2(8, 8);
@@ -960,6 +1042,29 @@ void configure_ui(float scale) {
     style.Colors[ImGuiCol_TabDimmedSelectedOverline] = blue;
     style.Colors[ImGuiCol_NavCursor] = amber;
     style.ScaleAllSizes(scale);
+}
+
+} // namespace
+
+void configure_ui(float scale) {
+    auto& app = instance();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    apply_style_and_fonts(app, scale);
+}
+
+void rescale_ui(float scale) {
+    auto& app = instance();
+    apply_style_and_fonts(app, scale);
+}
+
+void shutdown_ui() {
+    auto& app = instance();
+    if (app.job.valid()) {
+        try { app.job.wait(); } catch (...) {}
+        try { (void)app.job.get(); } catch (...) {}
+    }
 }
 
 void render_ui() {

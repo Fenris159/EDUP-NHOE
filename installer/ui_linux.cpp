@@ -260,9 +260,16 @@ int run_gui() {
     if (SDL_GetDisplayDPI(0, nullptr, &dpi, nullptr) == 0) {
         scale = std::clamp(dpi / 96.0f, 1.0f, 2.0f);
     }
+    int width = static_cast<int>(1050 * scale);
+    int height = static_cast<int>(720 * scale);
+    SDL_Rect bounds{};
+    if (SDL_GetDisplayUsableBounds(0, &bounds) == 0 && bounds.w > 0 && bounds.h > 0) {
+        width = std::min(width, std::max(490, bounds.w * 9 / 10));
+        height = std::min(height, std::max(380, bounds.h * 9 / 10));
+    }
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         SDL_CreateWindow("EDUP-NHOE Installer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                         static_cast<int>(1050 * scale), static_cast<int>(720 * scale), flags), SDL_DestroyWindow);
+                         width, height, flags), SDL_DestroyWindow);
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
@@ -275,11 +282,16 @@ int run_gui() {
     if (!renderer) {
         throw std::runtime_error(SDL_GetError());
     }
+    int win_w = 0, win_h = 0, out_w = 0, out_h = 0;
+    SDL_GetWindowSize(window.get(), &win_w, &win_h);
+    SDL_GetRendererOutputSize(renderer.get(), &out_w, &out_h);
+    const float fb_scale = (win_w > 0 && out_w > win_w) ? static_cast<float>(out_w) / static_cast<float>(win_w) : 1.0f;
+    const float ui_scale = std::clamp(scale / fb_scale, 1.0f, 2.0f);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
-    configure_ui(scale);
+    configure_ui(ui_scale);
     ImGui_ImplSDL2_InitForSDLRenderer(window.get(), renderer.get());
     ImGui_ImplSDLRenderer2_Init(renderer.get());
     bool done = false;
@@ -308,6 +320,7 @@ int run_gui() {
         SDL_RenderPresent(renderer.get());
         SDL_Delay(12);
     }
+    shutdown_ui();
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();

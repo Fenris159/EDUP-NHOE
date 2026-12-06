@@ -15,7 +15,7 @@
 namespace nhoe {
 namespace {
 
-constexpr std::string_view api = "https://api.github.com/repos/Fenris159/EDUP-NHOE/releases?per_page=10";
+constexpr std::string_view api = "https://api.github.com/repos/Fenris159/EDUP-NHOE/releases?per_page=100";
 constexpr std::string_view downloads = "https://github.com/Fenris159/EDUP-NHOE/releases/download/";
 constexpr char user_agent[] = "EDUP-NHOE-Installer";
 
@@ -36,7 +36,7 @@ Url allowed_url(std::string_view url, bool asset, bool redirect) {
     const bool beginning = asset ? host == "github.com" &&
         target.compare(0, sizeof("/Fenris159/EDUP-NHOE/releases/download/") - 1,
                        "/Fenris159/EDUP-NHOE/releases/download/") == 0 :
-        host == "api.github.com" && target == "/repos/Fenris159/EDUP-NHOE/releases?per_page=10";
+        host == "api.github.com" && target == "/repos/Fenris159/EDUP-NHOE/releases?per_page=100";
     const bool cdn = asset && redirect &&
         (host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" ||
          host == "github-releases.githubusercontent.com");
@@ -224,11 +224,24 @@ Response request(std::string_view address, const Url&, std::size_t limit) {
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &transfer);
     curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, receive_header);
     curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &transfer);
-    for (const auto* certificate : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
-                                    "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-bundle.crt"}) {
-        if (fs::is_regular_file(certificate)) {
-            curl_easy_setopt(curl.get(), CURLOPT_CAINFO, certificate);
-            break;
+    bool ca_set = false;
+    if (const auto custom_ca = environment("SSL_CERT_FILE"); !custom_ca.empty()) {
+        std::error_code ec;
+        if (fs::is_regular_file(custom_ca, ec)) {
+            const auto ca_path = utf8(custom_ca);
+            curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca_path.c_str());
+            ca_set = true;
+        }
+    }
+    if (!ca_set) {
+        for (const auto* certificate : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                        "/etc/ssl/ca-bundle.pem", "/var/lib/ca-certificates/ca-bundle.pem",
+                                        "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-bundle.crt"}) {
+            std::error_code ec;
+            if (fs::is_regular_file(certificate, ec)) {
+                curl_easy_setopt(curl.get(), CURLOPT_CAINFO, certificate);
+                break;
+            }
         }
     }
     const auto status = curl_easy_perform(curl.get());

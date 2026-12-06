@@ -155,6 +155,7 @@ struct InstallStatus {
     std::string version;
     std::string proxy;
     bool foreign = false;
+    bool can_replace_foreign = false;
     bool damaged_proxy = false;
     bool legacy_config = false;
     bool receipt = false;
