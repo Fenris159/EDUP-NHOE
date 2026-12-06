@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0-preview.4
+
+- Fix silent haptics on Windows when a user saves a physical controller in the installer and launches Elite Dangerous with Steam Input enabled: if Steam Input hides the saved physical controller and exposes only Valve's virtual gamepad (`28de:11ff`) on XInput slot 0, the runtime routes vibration to that virtual pad automatically and logs `reason=saved-controller-steam-virtual` in `controller-routing.log`. Multi-controller setups and invalid/Linux IDs still stay strictly isolated.
+- Allow clicking **Test vibration** directly in **Automatic (primary gamepad)** mode in the desktop installer on Windows and single-pad Linux setups, and explain Automatic vs saved-controller behavior under Steam Input.
+- Recognize unchanged VR support files from manual `0.13.0-preview.3` installs during installer upgrades.
+- Add a dedicated GitHub Actions **Release** workflow populated from `RELEASE.md` and add the EDUP Discord community link to `README.md`.
+
 ## 0.13.0-preview.3
 
 - Add a **Controller** tab in the desktop installer to list, vibrate-test, and save a physical gamepad (`[Controller] DeviceId`) on Windows and Linux/Proton, plus an in-app Linux guide for Xbox Elite Series 2 Bluetooth and Steam Input paddles.

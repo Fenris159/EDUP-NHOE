@@ -376,21 +376,139 @@ void Verify() {
 
 void VerifySavedSelection() {
   using S = edtrace::GameInputSubmission;
-  Device primary, chosen, duplicate;
-  primary.path = "primary";
-  chosen.path = "Target";
+  Device primary, steam_virtual, chosen, duplicate;
+  primary.vendor = 0x045e; primary.product = 0x0b12; primary.path = "primary";
+  steam_virtual.vendor = 0x28de; steam_virtual.product = 0x11ff; steam_virtual.path = "steam-virtual";
+  steam_virtual.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  chosen.vendor = 0x045e; chosen.product = 0x0b22; chosen.path = "Target";
   chosen.index_valid = false;
   chosen.motors = static_cast<gi::GameInputRumbleMotors>(15);
-  duplicate.path = "target";
+  duplicate.vendor = 0x045e; duplicate.product = 0x0b22; duplicate.path = "target";
   edtrace::GameInputOutputConfigure("win:746172676574", L"");
   Check(edtrace::GameInputOutputStartControlled(Factory) == ERROR_SUCCESS, "saved-controller runtime starts");
   runtime.Emit(gi::GameInputDeviceEventConnected, primary);
   edtrace::GameInputOutputPoll(true, true, 1);
-  const XINPUT_VIBRATION effect{65535, 0};
-  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet && primary.write_count == 0,
-        "the primary pad stays quiet while the saved pad is missing");
+  const XINPUT_VIBRATION effect{65535, 0}, zero{};
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet && primary.write_count == 0 &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback,
+        "a non-matching physical primary pad stays quiet while the saved pad is missing");
 
+  // Preconditions on sole Steam virtual pad (slot 1, invalid slot, 0 slots, 1 motor).
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, primary);
+  steam_virtual.index = 1;
+  runtime.Emit(gi::GameInputDeviceEventConnected, steam_virtual);
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet && steam_virtual.write_count == 0,
+        "Steam virtual pad on non-primary slot 1 is not used as fallback");
+  steam_virtual.index = 0; steam_virtual.index_valid = false;
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback && steam_virtual.write_count == 0,
+        "Steam virtual pad with invalid XInput slot is not used as fallback");
+  steam_virtual.index_valid = true;
+  Check(!edtrace::GameInputOutputPoll(true, true, 0) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback && steam_virtual.write_count == 0,
+        "Steam virtual fallback requires connected slot 0 in live slot mask");
+  steam_virtual.motors = gi::GameInputRumbleLowFrequency;
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback && steam_virtual.write_count == 0,
+        "Steam virtual fallback requires both main grip motors");
+
+  // 2-motor Steam virtual pad receives grip + trigger-to-grip fallback.
+  steam_virtual.motors = static_cast<gi::GameInputRumbleMotors>(3);
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        edtrace::GameInputOutputSubmit(0, zero, .5f, 1.0f) == S::Submitted &&
+        steam_virtual.Last().lowFrequency == .25f && steam_virtual.Last().highFrequency == .5f &&
+        steam_virtual.Last().leftTrigger == 0.0f && steam_virtual.Last().rightTrigger == 0.0f,
+        "2-motor sole Steam virtual pad receives trigger-to-grip fallback");
+
+  // 4-motor sole Steam virtual pad on slot 0 receives all 4 channels.
+  steam_virtual.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        steam_virtual.Last().lowFrequency == 1.0f && steam_virtual.Last().highFrequency == 0.0f &&
+        steam_virtual.Last().leftTrigger == .25f && steam_virtual.Last().rightTrigger == .75f,
+        "sole Steam Input virtual pad on slot 0 receives rumble when the saved Windows pad is hidden");
+
+  // Focus loss stops rumble and clears steam_virtual_fallback.
+  Check(!edtrace::GameInputOutputPoll(true, false, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        Zero(steam_virtual.Last()) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet,
+        "focus loss stops Steam virtual fallback and clears its routing flag");
+
+  // Multiple active XInput slots disable the single-virtual-pad fallback.
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted,
+        "Steam virtual fallback resumes on restored focus");
+  Check(!edtrace::GameInputOutputPoll(true, true, 3) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        Zero(steam_virtual.Last()) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet,
+        "multiple active XInput slots keep Steam virtual fallback quiet");
+
+  // Mid-frame Submit() revalidation: slot loss or second pad before Poll() detaches and clears flag.
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted,
+        "Steam virtual fallback active before mid-frame slot change");
+  steam_virtual.index = 1;
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet &&
+        Zero(steam_virtual.Last()) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback,
+        "mid-frame slot change on Steam virtual pad detaches and clears fallback flag");
+  steam_virtual.index = 0;
+
+  // Second physical pad disables fallback both mid-frame and on Poll().
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        !Zero(steam_virtual.Last()),
+        "Steam virtual fallback resumes when only slot 0 is connected");
+  runtime.Emit(gi::GameInputDeviceEventConnected, primary);
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        Zero(steam_virtual.Last()) && primary.write_count == 0,
+        "a second visible pad mid-frame detaches Steam virtual fallback cleanly");
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback && primary.write_count == 0,
+        "Poll confirms second visible pad disables Steam virtual fallback");
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, primary);
+
+  // Saved pad with 0 motors matches exactly and stays quiet without falling back to Steam virtual pad.
+  chosen.motors = gi::GameInputRumbleNone;
   runtime.Emit(gi::GameInputDeviceEventConnected, chosen);
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet && chosen.write_count == 0,
+        "an exact saved pad with zero motors stays quiet without Steam virtual fallback");
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, chosen);
+  chosen.motors = static_cast<gi::GameInputRumbleMotors>(15);
+
+  // Exact saved pad preempts Steam virtual pad, and mid-frame disconnect of exact pad must NOT leave stale flag.
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        !Zero(steam_virtual.Last()),
+        "Steam virtual fallback active before saved pad connects");
+  runtime.Emit(gi::GameInputDeviceEventConnected, chosen);
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        Zero(steam_virtual.Last()) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
+        chosen.Last().lowFrequency == 1.0f && chosen.Last().highFrequency == 0.0f &&
+        chosen.Last().leftTrigger == .25f && chosen.Last().rightTrigger == .75f,
+        "an exact saved controller match preempts and stops Steam virtual fallback");
+  chosen.connected = false;
+  Check(edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet &&
+        Zero(chosen.Last()) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback,
+        "mid-frame disconnect of saved pad detaches cleanly without leaving stale fallback flag");
+  chosen.connected = true;
+  Check(edtrace::GameInputOutputPoll(true, true, 1) &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted,
+        "reconnected saved pad resumes exact routing");
+
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, steam_virtual);
   Check(edtrace::GameInputOutputPoll(true, true, 0) &&
         edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Submitted &&
         chosen.Last().lowFrequency == 1.0f && chosen.Last().highFrequency == 0.0f &&
@@ -404,6 +522,34 @@ void VerifySavedSelection() {
         "ambiguous saved hardware IDs stop output without substituting another device");
 
   edtrace::GameInputOutputStop();
+  Check(runtime.references == 1 && runtime.adds == runtime.releases &&
+        primary.references == 1 && primary.adds == primary.releases &&
+        steam_virtual.references == 1 && steam_virtual.adds == steam_virtual.releases &&
+        chosen.references == 1 && chosen.adds == chosen.releases &&
+        duplicate.references == 1 && duplicate.adds == duplicate.releases &&
+        unexpected_calls == 0,
+        "saved selection session leaves balanced COM references and zero unexpected calls");
+}
+
+void VerifyInvalidSavedSelection(const char* selection_id, const wchar_t* directory) {
+  using S = edtrace::GameInputSubmission;
+  Device steam_virtual;
+  steam_virtual.vendor = 0x28de; steam_virtual.product = 0x11ff; steam_virtual.path = "steam-virtual";
+  steam_virtual.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  edtrace::GameInputOutputConfigure(selection_id, directory);
+  Check(edtrace::GameInputOutputStartControlled(Factory) == ERROR_SUCCESS, "non-Windows saved runtime starts");
+  runtime.Emit(gi::GameInputDeviceEventConnected, steam_virtual);
+  const XINPUT_VIBRATION effect{65535, 0};
+  Check(!edtrace::GameInputOutputPoll(true, true, 1) &&
+        !edtrace::GameInputOutputGetRoutingSnapshot().steam_virtual_fallback &&
+        edtrace::GameInputOutputSubmit(0, effect, .25f, .75f) == S::Quiet &&
+        steam_virtual.write_count == 0,
+        "non-Windows or invalid saved controller ID never falls back to a Steam virtual pad");
+  edtrace::GameInputOutputStop();
+  Check(runtime.references == 1 && runtime.adds == runtime.releases &&
+        steam_virtual.references == 1 && steam_virtual.adds == steam_virtual.releases &&
+        unexpected_calls == 0,
+        "non-Windows saved session leaves balanced COM references and zero unexpected calls");
 }
 
 // This is a process-deadlock backstop, not a timing expectation for production
@@ -422,13 +568,17 @@ DWORD WINAPI Watchdog(void*) {
 int wmain(int argc, wchar_t** argv) {
   HANDLE watchdog = nullptr;
   try {
-    Check(argc == 2 || (argc == 3 && std::wstring_view(argv[1]) == L"saved"), "result-file argument");
+    Check(argc == 2 || (argc == 3 && (std::wstring_view(argv[1]) == L"saved" ||
+                                      std::wstring_view(argv[1]) == L"saved-invalid" ||
+                                      std::wstring_view(argv[1]) == L"saved-linux")), "result-file argument");
     result_path = argv[argc - 1];
     finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     Check(finished != nullptr, "watchdog completion event created");
     watchdog = CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
     Check(watchdog != nullptr, "deadlock backstop created");
-    if (argc == 3) VerifySavedSelection();
+    if (argc == 3 && std::wstring_view(argv[1]) == L"saved") VerifySavedSelection();
+    else if (argc == 3 && std::wstring_view(argv[1]) == L"saved-linux") VerifyInvalidSavedSelection("linux:746172676574", L"\"");
+    else if (argc == 3) VerifyInvalidSavedSelection("invalid", L"");
     else Verify();
     SetEvent(finished);
     WaitForSingleObject(watchdog, INFINITE);

@@ -11,11 +11,16 @@ INSTALL
    session. Do not start the companion or GameInput helper manually.
 
 CONTROLLER PICKER
-In the desktop installer, open the Controller tab, select a connected gamepad,
-and click Test vibration. Click Save selection to write [Controller] DeviceId
-to nhoe.ini (or queue it for first install). Reopen the installer to change it,
-then restart Elite. DeviceId=auto follows XInput slot 0; a saved device stays
-quiet when unavailable.
+In the desktop installer, open the Controller tab and click Test vibration.
+You can test directly in Automatic mode, or select a specific connected pad
+and click Save selection to write [Controller] DeviceId to nhoe.ini (or queue
+it for first install). Reopen the installer to change it, then restart Elite.
+
+Leave Automatic selected for single-controller setups and Steam Input. Save a
+specific pad mainly for multi-controller setups. A saved physical pad stays
+quiet when unavailable—except when Steam Input hides it and exposes only
+Valve's virtual gamepad (28de:11ff) on XInput slot 0, in which case NHOE
+routes to that virtual pad automatically.
 
 The Windows picker lists vibration devices exposed by Microsoft GameInput.
 Available motors depend on the connection type and driver. For controllers

@@ -379,10 +379,11 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool f
       reason = "saved-controller-present";
     } else if ((selected_motors & 15u) == 15u) {
       route = compat.ready ? "hid-four-motor" : "gameinput-four-motor";
-      reason = compat.ready ? "verified-hid-endpoint" : "gameinput-reports-four-motors";
+      reason = compat.ready ? "verified-hid-endpoint" :
+          snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" : "gameinput-reports-four-motors";
     } else if (selected_motors & 3u) {
       route = (selected_motors & 12u) ? "gameinput-three-motor" : "gameinput-two-motor";
-      reason = "gameinput-missing-trigger-capability";
+      reason = snapshot.steam_virtual_fallback ? "saved-controller-steam-virtual" : "gameinput-missing-trigger-capability";
     } else if (snapshot.overflowed || snapshot.matches > 1) reason = "ambiguous-gameinput-device";
     else if (snapshot.explicit_choice) {
       route = "inactive";

@@ -20,7 +20,7 @@ Open the **Controller** tab to pick a specific gamepad for haptics:
 - **Windows:** Lists vibration devices exposed by Microsoft GameInput.
 - **Linux:** Lists gamepads via SDL2 and detects Xbox Bluetooth controllers with verified xpadneo descriptors and writable HID nodes.
 
-Click **Test vibration** to confirm physical output on the selected pad, then **Save selection** to write `[Controller] DeviceId` into `nhoe.ini` (or queue it for first install). `DeviceId=auto` follows XInput slot 0; a saved device stays quiet when unavailable.
+Click **Test vibration** to confirm physical output (works directly in **Automatic** mode for a single/primary pad as well as on a selected pad), then **Save selection** to write `[Controller] DeviceId` into `nhoe.ini` (or queue it for first install). `DeviceId=auto` follows XInput slot 0 and is recommended for single-controller Windows setups and Steam Input; a saved device stays quiet when unavailable, except on Windows when Steam Input hides the saved physical pad and exposes only Valve's virtual gamepad (`28de:11ff`) on XInput slot 0.
 
 On Linux, the installer also flags when a connected Xbox Elite Series 2 lacks raw HID access and provides an in-app setup guide covering both udev HID permissions and Steam Input paddle bindings. System udev rules remain outside the installer.
 
