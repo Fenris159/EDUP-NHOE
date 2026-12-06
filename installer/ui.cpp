@@ -315,6 +315,12 @@ void wrapped(std::string_view text) {
     ImGui::PopTextWrapPos();
 }
 
+void muted_wrapped(std::string_view text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    wrapped(text);
+    ImGui::PopStyleColor();
+}
+
 bool primary(const char* label) {
     ImGui::PushStyleColor(ImGuiCol_Button, blue);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.91f, 0.98f, 1));
@@ -653,6 +659,12 @@ void launch_section(App& app) {
 #ifndef _WIN32
     heading("Steam launch options");
     ImGui::Checkbox("SteamVR companion", &app.vr);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    muted_wrapped("Check only for SteamVR VR controller haptics.");
+    muted_wrapped("Starts the native Linux SteamVR bridge alongside Proton so VR controllers vibrate. "
+                  "Leave unchecked for gamepad play (including saved controllers from the Controller tab) "
+                  "or OpenXR-only VR (WiVRn, Monado, OpenComposite).");
     if (app.target.game.empty()) {
         ImGui::TextDisabled("Select a game folder to see launch options.");
     } else {
@@ -706,6 +718,17 @@ void launch_section(App& app) {
     heading("OpenXR");
     const auto registered = app.details.openxr;
     ImGui::Checkbox("Register OpenXR haptics", &app.openxr);
+#ifndef _WIN32
+    muted_wrapped("Check only if you play Elite in VR through a native Linux OpenXR runtime "
+                  "(such as WiVRn or Monado via OpenComposite/xrizer) and want VR controller haptics. "
+                  "Adds a per-user OpenXR API layer without changing your runtime or bindings. "
+                  "Leave unchecked for gamepad play or SteamVR.");
+#else
+    muted_wrapped("Check only if you play Elite in VR through an OpenXR frontend "
+                  "(such as OpenComposite) and want VR controller haptics. "
+                  "Adds a per-user OpenXR API layer without changing your runtime or bindings. "
+                  "Leave unchecked for gamepad play, SteamVR, or native Meta/Oculus VR.");
+#endif
     if (app.details.status.receipt && app.details.live && app.openxr != registered &&
         ImGui::Button(app.openxr ? "Register OpenXR" : "Remove OpenXR registration")) {
         app.run("Updating OpenXR registration…", [target = app.target, enabled = app.openxr]() -> Finish {
