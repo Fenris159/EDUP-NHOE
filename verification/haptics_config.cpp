@@ -182,7 +182,7 @@ void TestFullParsingEdgeCasesAndBoms() {
       "CausticAndThargoid=110\r\nEscapePod=125\r\n"
       "[SRV]\r\n"
       "Enabled=0\r\nStrength=35\r\nScarabTurret=125\r\nScorpionTurret=110\r\nScorpionMissile=140\r\n"
-      "SrvThrusters=95\r\nSrvCargoScoop=130\r\nSrvShields=75\r\nRhinoMiningRig=160\r\n"
+      "SrvThrusters=95\r\nSrvCargoScoop=130\r\nSrvShields=75\r\nScorpionBoarding=135\r\nRhinoMiningRig=160\r\n"
       "[Controller]\r\n"
       "Output=XINPUT\r\n";
 
@@ -251,7 +251,8 @@ void TestFullParsingEdgeCasesAndBoms() {
   Check(Near(cfg.onfoot_scales.scarab_turret, 1.25f) && Near(cfg.onfoot_scales.scorpion_turret, 1.10f) &&
         Near(cfg.onfoot_scales.scorpion_missile, 1.40f) && Near(cfg.onfoot_scales.srv_thrusters, 0.95f) &&
         Near(cfg.onfoot_scales.srv_cargo_scoop, 1.30f) && Near(cfg.onfoot_scales.srv_shields, 0.75f) &&
-        Near(cfg.onfoot_scales.rhino_mining_rig, 1.60f), "SRV aspects including Scarab/thrusters/scoop/Rhino");
+        Near(cfg.onfoot_scales.scorpion_boarding, 1.35f) &&
+        Near(cfg.onfoot_scales.rhino_mining_rig, 1.60f), "SRV aspects including Scarab/thrusters/scoop/ScorpionBoarding/Rhino");
   Check(std::strcmp(cfg.controller_output.data(), "xinput") == 0, "Output lowercased to xinput");
 
   // UTF-16LE BOM parsing check including large (>64 KiB decoded) file tail preservation
@@ -382,9 +383,9 @@ void TestOnFootSpaceSrvAndShieldScales() {
   h.Accept({edtrace::OnFootInputKind::Post, 1, 100, 63371632u, 0, 1, 1, 0});  // Sand footstep
   Check(!edtrace::HapticNonzero(h.Sample(110)), "Footsteps=0 silences footsteps");
 
-  h.Accept({edtrace::OnFootInputKind::Post, 1, 200, 1271357006u, 0, 2, 1, 0});  // Hard landing (peak low 0.65)
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 200, 1271357006u, 0, 2, 1, 0});  // Hard landing (peak low 0.72)
   const auto hl = h.Sample(220);  // inside plateau (attack 10, plateau 40)
-  Check(Near(hl.low, 0.65f * 0.60f * 1.50f, 0.01f), "HardLandings 60% * 150% boosts above 60%");
+  Check(Near(hl.low, 0.72f * 0.60f * 1.50f, 0.01f), "HardLandings 60% * 150% boosts above 60%");
 
   // 2) Space disabled -> DSS probe silent even though OnFoot is enabled!
   h.Accept({edtrace::OnFootInputKind::Post, 2, 600, edtrace::odyssey::kEvSaaFireProbe, 0, 3, 1, 0});
@@ -407,10 +408,11 @@ void TestOnFootSpaceSrvAndShieldScales() {
   Check(sh_unscaled.low > sh_scaled.low + 0.02f, "HullSizeScaling=0 removes large-hull damping on ShipShieldImpacts");
   Check(Near(sh_unscaled.low, 0.32f * 0.50f, 0.01f), "ShipShieldImpacts scales by ShipCombat master 50%");
 
-  // 5) New SRV aspect sliders: ScarabTurret, SrvCargoScoop, RhinoMiningRig & SrvThrusters
+  // 5) New SRV aspect sliders: ScarabTurret, SrvCargoScoop, ScorpionBoarding, RhinoMiningRig & SrvThrusters
   cfg.onfoot_scales.scarab_turret = 1.50f;
   cfg.onfoot_scales.srv_cargo_scoop = 0.0f;
   cfg.onfoot_scales.srv_thrusters = 1.20f;
+  cfg.onfoot_scales.scorpion_boarding = 1.50f;
   cfg.onfoot_scales.rhino_mining_rig = 0.50f;
   h.SetScales(cfg.EffectiveOnFootScales());
   h.Accept({edtrace::OnFootInputKind::Post, 3, 1400, edtrace::odyssey::kEvScarabTurretFireLod0, 0, 7, 1, 0});
@@ -422,9 +424,15 @@ void TestOnFootSpaceSrvAndShieldScales() {
   const auto rig = h.Sample(1925);  // heavy ground plop (low 0.86) * 0.50 * 0.50 = 0.215
   Check(Near(rig.low, 0.86f * 0.50f * 0.50f, 0.01f), "RhinoMiningRig=50 * SRV 50% = 25%");
   h.Accept({edtrace::OnFootInputKind::Parameter, 2, 2400, edtrace::odyssey::kRtpcSrvTriggerThruster, 0, 0, 1, 100.0f});
-  const auto thr = h.Sample(2420);  // ignition peak low 0.54 * 0.50 * 1.20 = 0.324
-  Check(Near(thr.low, 0.54f * 0.50f * 1.20f, 0.015f), "SrvThrusters=120 * SRV 50% = 60%");
+  const auto thr = h.Sample(2415);  // ignition peak low 0.32 * 0.50 * 1.20 = 0.192
+  Check(Near(thr.low, 0.32f * 0.50f * 1.20f, 0.012f), "SrvThrusters=120 * SRV 50% = 60%");
   h.Accept({edtrace::OnFootInputKind::Parameter, 2, 2440, edtrace::odyssey::kRtpcSrvTriggerThruster, 0, 0, 1, 0.0f});
+  h.Accept({edtrace::OnFootInputKind::Post, 2, 2600, edtrace::odyssey::kEvScorpionWheelsLeftStowStart, 0, 10, 1, 0});
+  const auto sb = h.Sample(4450);  // fold-in peak low 0.56 * 0.50 * 1.50 = 0.42
+  Check(Near(sb.low, 0.56f * 0.50f * 1.50f, 0.02f), "ScorpionBoarding=150 * SRV 50% = 75%");
+  cfg.onfoot_scales.scorpion_boarding = 0.0f;
+  h.SetScales(cfg.EffectiveOnFootScales());
+  Check(!edtrace::HapticNonzero(h.Sample(4460)), "ScorpionBoarding=0 silences Scorpion boarding");
 }
 
 void TestShipWeaponAndScoAspectScales() {

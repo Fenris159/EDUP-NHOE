@@ -1,7 +1,16 @@
 # Changelog
 
-## 0.13.0-preview.5
+## 0.14.0
 
+- Strengthen on-foot jump landings and fix hard-landing cue-group suppression:
+  - Raise surface-weighted landing peaks with a 28 ms plateau, fuller 165–195 ms tails, and a `0.82x..1.45x` velocity/low-G floor so low-gravity hops remain distinct without changing footsteps.
+  - Move `HardLandings` to its own cue group (52) and raise its impact peak so hard landings always fire cleanly over normal foot-contact landings on every surface.
+- Tune SRV jump-jets and suppress grounded attitude wheel thrusters:
+  - Harmonize `SrvThrusters` with native SRV boost Motion cues: deliver a brief 85 ms ignition pop with light trigger accent followed by calm grip-only sustain and zero continuous trigger buzz.
+  - Forward `wheelsOnGround_selfVehicle` (`4196473400`) to silence grounded driving-bump roll/pitch attitude thrusters while preserving pre-held attitude input across lift-off and camera view switches, fading smoothly over 110 ms on touchdown, and keeping the 1.2 s thruster watchdog bounded.
+- Add Scorpion SRV boarding, wheels-folding, and bay deploy haptics (`[SRV] ScorpionBoarding`):
+  - Synthesize hydraulic wheel fold/unfold, bay auto-rotate with double lock-in settle, and bay winch lift/lowering touchdown settle strictly on `_scorpion_internal` events (leaving native Scarab and MEV Rhino Motion cues untouched).
+  - Support Scorpion boarding and deploy on planetary surfaces, planetary port pads, and landed ships while suppressing it inside orbital station/outpost docking bays.
 - Fix silent gamepad rumble in VR when Elite Dangerous's desktop mirror window is unfocused: keep GameInput, Xbox HID compatibility, Linux relay, and XInput fallback rumble active while an active VR session (`OpenXR`, `SteamVR`, or legacy `Meta`) is focused, and stop immediately when both desktop and VR focus are lost.
 - Fix saved Windows controllers going silent after reconnecting on a different USB port or switching between USB cable and Xbox Wireless Adapter: add a unique same-`VID:PID` fallback (`reason=saved-controller-vid-pid-fallback` / `saved-ffb-vid-pid-fallback`) while keeping multi-pad setups with identical hardware strictly isolated.
 - Add broadened Windows controller and Force Feedback support for flight sticks, racing wheels, arcade sticks, and generic controllers:

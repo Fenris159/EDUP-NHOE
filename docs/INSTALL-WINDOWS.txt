@@ -1,4 +1,4 @@
-EDUP - NHOE 0.13.0 - WINDOWS MANUAL INSTALL
+EDUP - NHOE 0.14.0 - WINDOWS MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing

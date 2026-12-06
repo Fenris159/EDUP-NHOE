@@ -56,11 +56,13 @@ constexpr std::uint32_t kRtpcSpaceshipSizeSelf = 2581544578u;
 constexpr std::uint32_t kRtpcShieldStrengthSelf = 1326349511u;
 constexpr std::uint32_t kRtpcProgressDroneTask = 592520120u;
 constexpr std::uint32_t kRtpcProspectorMotherlodeProp = 545877012u;
-// All-SRV (Scarab, Scorpion, MEV Rhino) vertical jump & attitude wheel thrusters
-// (emitted exclusively by AudioVehicleInternalReporter for local player SRV).
+// All-SRV (Scarab, Scorpion, MEV Rhino) vertical jump, attitude wheel thrusters,
+// and wheel ground-contact telemetry (emitted exclusively by
+// AudioVehicleInternalReporter for local player SRV).
 constexpr std::uint32_t kRtpcSrvTriggerThruster = 1192416683u;  // TriggerThruster_selfVehicle (0..9.97 Off, >=10 On)
 constexpr std::uint32_t kRtpcSrvPitchThruster = 269521198u;     // PitchWheelThruster_selfVehicle (-100..-10 / +10..+100)
 constexpr std::uint32_t kRtpcSrvRollThruster = 4277479149u;     // RollWheelThruster_selfVehicle (-100..-10 / +10..+100)
+constexpr std::uint32_t kRtpcSrvWheelsOnGround = 4196473400u;   // wheelsOnGround_selfVehicle (0 airborne, 1..6 grounded)
 
 // --- Verified Wwise Switch Groups & Values ---
 constexpr std::uint32_t kSwFirstPerson = 1979902012u;
@@ -149,6 +151,18 @@ constexpr bool IsExcludedNativeMotionEvent(std::uint32_t id) noexcept {
     case 682275130u:
     // Faint native vehicle-side CargoScoopLowered_Vehicle / CargoScoopRetracted_Vehicle Motion195
     case 3689381450u: case 1822880502u:
+    // Native Scarab & MEV Rhino (Stag) SRV boarding/stow/deploy Motion195 events
+    // (Scarab_Int_CockpitEngines & Scarab_Ext_Data -> Motion195 308898864/604595772/590755215/
+    // 516691209/860079277). Guarded against accidental synthetic handling; Scorpion omits all 5
+    // Motion195 sources and is synthesized strictly via _scorpion_internal IDs.
+    case 610398523u: case 2037830536u: case 2081802060u: case 2785324890u:
+    case 3463932923u: case 967256946u: case 3478364368u:
+    case 3094780418u: case 2740702657u: case 4086691765u: case 783683243u:
+    case 2132161218u: case 903578979u: case 653159177u:
+    case 3115069u: case 3956806854u: case 4238250426u: case 3083953636u:
+    case 2538776317u: case 1177290028u: case 3495450110u:
+    case 593733596u: case 2485154047u: case 2665281971u: case 1304698573u:
+    case 2059309468u: case 4216566165u: case 3224378935u:
       return true;
     default:
       return false;
@@ -180,17 +194,17 @@ struct SurfaceEnvelope {
 
 inline constexpr std::array<SurfaceEnvelope, 12> kSurfaceEnvelopes{{
   {{0, 0, 0, 0}, 0, {0, 0, 0, 0}, 0},                             // None
-  {{.06f, .14f, 0, 0}, 50, {.28f, .34f, 0, 0}, 140},              // MetalSolid (NV ImpactMetal1)
-  {{.09f, .17f, 0, 0}, 62, {.34f, .40f, 0, 0}, 165},              // MetalGrate (NV ImpactMetal1 + SwitchHeavy1)
-  {{.09f, .11f, 0, 0}, 52, {.32f, .22f, 0, 0}, 145},              // RigidStone (NV Concrete1)
-  {{.09f, .14f, 0, 0}, 54, {.32f, .26f, 0, 0}, 150},              // RockGritty
-  {{.09f, .12f, 0, 0}, 62, {.30f, .24f, 0, 0}, 155},              // PlasticResonant
-  {{.07f, .15f, 0, 0}, 65, {.26f, .32f, 0, 0}, 170},              // GranularGravel (NV FootstepGravel1)
-  {{.08f, .13f, 0, 0}, 60, {.28f, .28f, 0, 0}, 160},              // IceHard (NV FootstepSnow1 crisp)
-  {{.09f, .09f, 0, 0}, 62, {.28f, .20f, 0, 0}, 165},              // SnowFrozen (damped pack)
-  {{.08f, .06f, 0, 0}, 55, {.30f, .16f, 0, 0}, 150},              // Sand (NV FootstepGrass1 / verified baseline)
-  {{.10f, .05f, 0, 0}, 62, {.30f, .14f, 0, 0}, 165},              // OrganicFungus (soft damped)
-  {{.08f, .08f, 0, 0}, 55, {.30f, .18f, 0, 0}, 150},              // Fallback17 (NV LightImpact)
+  {{.06f, .14f, 0, 0}, 50, {.40f, .44f, 0, 0}, 165},              // MetalSolid (NV ImpactMetal1)
+  {{.09f, .17f, 0, 0}, 62, {.46f, .50f, 0, 0}, 190},              // MetalGrate (NV ImpactMetal1 + SwitchHeavy1)
+  {{.09f, .11f, 0, 0}, 52, {.44f, .30f, 0, 0}, 170},              // RigidStone (NV Concrete1)
+  {{.09f, .14f, 0, 0}, 54, {.44f, .34f, 0, 0}, 175},              // RockGritty
+  {{.09f, .12f, 0, 0}, 62, {.42f, .32f, 0, 0}, 180},              // PlasticResonant
+  {{.07f, .15f, 0, 0}, 65, {.38f, .42f, 0, 0}, 195},              // GranularGravel (NV FootstepGravel1)
+  {{.08f, .13f, 0, 0}, 60, {.40f, .38f, 0, 0}, 185},              // IceHard (NV FootstepSnow1 crisp)
+  {{.09f, .09f, 0, 0}, 62, {.40f, .28f, 0, 0}, 190},              // SnowFrozen (damped pack)
+  {{.08f, .06f, 0, 0}, 55, {.42f, .24f, 0, 0}, 175},              // Sand (NV FootstepGrass1 / verified baseline)
+  {{.10f, .05f, 0, 0}, 62, {.42f, .22f, 0, 0}, 190},              // OrganicFungus (soft damped)
+  {{.08f, .08f, 0, 0}, 55, {.42f, .26f, 0, 0}, 175},              // Fallback17 (NV LightImpact)
 }};
 
 struct SurfaceEventMatch {
@@ -563,6 +577,24 @@ constexpr std::uint32_t kEvMiningRigUnpackStart = 677351325u;      // surfaceMin
 constexpr std::uint32_t kEvMiningRigUnpackStop = 677351322u;       // surfaceMiningDrill_Unpack_e
 constexpr std::uint32_t kEvMiningRigPackStart = 138697364u;        // surfaceMiningDrill_Pack_b
 constexpr std::uint32_t kEvMiningRigPackStop = 138697363u;         // surfaceMiningDrill_Pack_e
+
+// Scorpion SRV Boarding/Stow & Deploy (Scorpion_Int_CockpitEngines + AudioVehicleReporter — zero
+// native Motion195; Frontier omitted all 5 Scarab/Stag boarding Motion195 sources from Scorpion).
+// Strictly _scorpion_internal (local player cockpit emitter only; Scarab/Rhino remain 100% native).
+// Note: In both Scarab_Int_CockpitEngines and Scorpion_Int_CockpitEngines, the 4 Wheels/Origin _e_
+// events carry 0 Wwise actions (empty animation markers; only SRV_Stow_AutoRotate_e stops playback).
+constexpr std::uint32_t kEvScorpionWheelsLeftStowStart = 3833773591u;    // SRV_WheelsLeft_Stow_b_scorpion_internal
+constexpr std::uint32_t kEvScorpionWheelsLeftStowStop = 1958763364u;     // SRV_WheelsLeft_Stow_e_scorpion_internal (0 actions)
+constexpr std::uint32_t kEvScorpionWheelsLeftDeployStart = 2320605589u;  // SRV_WheelsLeft_Deploy_b_scorpion_internal
+constexpr std::uint32_t kEvScorpionWheelsLeftDeployStop = 2363959334u;   // SRV_WheelsLeft_Deploy_e_scorpion_internal (0 actions)
+constexpr std::uint32_t kEvScorpionOriginStowStart = 2791859520u;        // SRV_Origin_Stow_b_scorpion_internal
+constexpr std::uint32_t kEvScorpionOriginStowStop = 3128546059u;         // SRV_Origin_Stow_e_scorpion_internal (0 actions)
+constexpr std::uint32_t kEvScorpionOriginDeployStart = 3729631638u;      // SRV_Origin_Deploy_b_scorpion_internal
+constexpr std::uint32_t kEvScorpionOriginDeployStop = 587493125u;        // SRV_Origin_Deploy_e_scorpion_internal (0 actions)
+// Posted by AudioVehicleReporter (0x14428ed99 / 0x14428edd3) for Scorpion_internal; omitted from
+// Scorpion_Int_CockpitEngines so Wwise QueuePostEvent returns playing=0 while ObservePost still fires.
+constexpr std::uint32_t kEvScorpionAutoRotateStart = 1326234496u;        // SRV_Stow_AutoRotate_b_scorpion_internal
+constexpr std::uint32_t kEvScorpionAutoRotateStop = 1843017547u;         // SRV_Stow_AutoRotate_e_scorpion_internal
 
 // Limpets (limpets_shared_9bae9000 & limpets_specific_b9bc151c — zero native Motion195 across all 88 events)
 // Collector delivery directly into player ship cargo bay (ShipAudio)

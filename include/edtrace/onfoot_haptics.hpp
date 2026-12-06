@@ -87,6 +87,7 @@ class OnFootHaptics {
     SrvThrusters,
     SrvCargoScoop,
     SrvShields,
+    ScorpionBoarding,
     RhinoMiningRig
   };
   enum class LoopKind : std::uint8_t {
@@ -115,6 +116,10 @@ class OnFootHaptics {
     ShipShieldBeam,
     ShipShieldMultiBeam,
     SrvThrusters,
+    ScorpionWheelsStow,
+    ScorpionWheelsDeploy,
+    ScorpionBayAutoRotate,
+    ScorpionBayLift,
     MiningRigDeployCharge,
     MiningRigMechanism
   };
@@ -160,6 +165,8 @@ class OnFootHaptics {
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
   void ClearDockedLoops(std::uint64_t now) noexcept;
   bool PlayerDockedInShip() const noexcept;
+  bool PlayerDockedInOrbitalBay() const noexcept;
+  static std::uint64_t LoopFadeMs(LoopKind kind) noexcept;
   void PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
                 std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
   void PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration, HapticFrame peak,
@@ -195,8 +202,9 @@ class OnFootHaptics {
   std::array<Held, 8> held_{};
   std::array<Jetpack, 8> jetpacks_{};
   std::array<Loop, 16> loops_{};
-  std::array<std::uint64_t, 56> last_cue_{};
-  std::array<bool, 56> cue_seen_{};
+  static constexpr std::size_t kCueGroupCount = 64;
+  std::array<std::uint64_t, kCueGroupCount> last_cue_{};
+  std::array<bool, kCueGroupCount> cue_seen_{};
   std::uint32_t location_state_ = 0;
   std::uint32_t player_location_ = 0;
   std::uint32_t death_state_ = 0;
@@ -225,7 +233,10 @@ class OnFootHaptics {
   float srv_trigger_thruster_ = 0.0f;
   float srv_pitch_thruster_ = 0.0f;
   float srv_roll_thruster_ = 0.0f;
+  float srv_wheels_on_ground_ = 0.0f;
+  bool srv_wheels_on_ground_known_ = false;
   bool srv_thruster_active_ = false;
+  std::uint64_t srv_thruster_last_ms_ = 0;
   bool rig_deploy_bar_seen_ = false;
   std::uint64_t last_rig_deploy_bar_ms_ = 0;
   bool active_ = false;

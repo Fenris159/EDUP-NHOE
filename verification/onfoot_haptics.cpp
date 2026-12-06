@@ -74,8 +74,28 @@ int main() {
   {
     OnFootHaptics engine; Local(engine,7); Local(engine,8); engine.SetActive(true);
     Post(engine,7,3753075143,1000); Post(engine,8,3753075161,1015);
-    Frame(engine.Sample(1075),{.15f,.08f,0,0},"paired landing creates one decay instead of restarting twice");
-    Frame(engine.Sample(1150),{},"landing pulse ends normally");
+    Frame(engine.Sample(1020),{.42f,.24f,0,0},"paired landing holds full 28 ms plateau without restarting twice");
+    const auto mid = engine.Sample(1101);
+    Check(mid.low > 0.20f && mid.low < 0.22f && mid.high > 0.11f && mid.high < 0.13f,
+          "paired landing decays smoothly after plateau");
+    Frame(engine.Sample(1175),{},"landing pulse ends normally at 175 ms");
+
+    // Low-G landing stays weighty (>= 0.82x floor) and normal landing never blocks hard landing 10 ms later
+    Parameter(engine,7,2685955085,0.10f,2000);  // 0.1G moon
+    Parameter(engine,7,2163055706,1.0f,2000);   // gentle footplant velocity
+    Post(engine,7,3753075143,2000);
+    const auto low_g = engine.Sample(2010);
+    Check(low_g.low > 0.34f && low_g.low < 0.40f,"low-G normal landing keeps crisp tactile weight");
+    Post(engine,7,1271357006,2010);  // HUM_Shared_JumpLand_Impact_Metal 10 ms after normal landing
+    Frame(engine.Sample(2025),{.72f,.52f,.16f,.16f},
+          "hard landing uses its own cue group and supersedes normal landing within 30 ms");
+    // Hard landing also clearly outweighs even the strongest normal surface (MetalGrate 0.46/0.50) at 1.0G
+    Parameter(engine,7,2685955085,1.0f,2300);
+    Parameter(engine,7,2163055706,2.0f,2300);
+    Post(engine,7,2477942780,2300);  // Metal_Grate landing
+    Post(engine,7,1271357006,2310);  // Hard landing 10 ms later
+    Frame(engine.Sample(2325),{.72f,.52f,.16f,.16f},
+          "hard landing outweighs Metal_Grate on both low and high motors");
   }
   {
     OnFootHaptics engine; Local(engine,7); Local(engine,8); engine.SetActive(true);
@@ -220,7 +240,7 @@ int main() {
     Post(engine,7,1941504945,1600); Frame(engine.Sample(1600),{.06f,.18f,0,0},"micro-G adds magnetic-boot lock click");
     Parameter(engine,7,2685955085,1.0f,1700); Parameter(engine,7,3719105271,1.0f,1700);
     Post(engine,7,1941504945,1700); Frame(engine.Sample(1700),{.036f,.084f,0,0},"Footstep_Quiet_Mod attenuates step by 40 percent");
-    Post(engine,7,1271357006,2000); Frame(engine.Sample(2015),{.65f,.35f,.10f,.10f},"Hard landing delivers heavy impact plateau");
+    Post(engine,7,1271357006,2000); Frame(engine.Sample(2015),{.72f,.52f,.16f,.16f},"Hard landing delivers heavy impact plateau");
   }
 
   // --- Spatial proximity grenades, explosions, explicit attachedToPlayer=0 & docked-pad guards ---
@@ -780,47 +800,108 @@ int main() {
     Post(srv,1001,odyssey::kEvSrvCargoScoopDeployed,1110);
     Frame(srv.Sample(1120),{},"native vehicle cargo scoop Motion195 and unattached emitters stay silent");
 
-    // 3. All-SRV Vertical Jump & Attitude Wheel Thrusters (Trigger/Pitch/Roll_selfVehicle)
+    // 3. All-SRV Vertical Jump & Attitude Wheel Thrusters (Trigger/Pitch/Roll/wheelsOnGround_selfVehicle)
     Registered(srv,1020);  // AudioVehicleInternalReporter emitter
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,0.0f,1500);  // airborne
     Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,9.9f,1500);
     Parameter(srv,1020,odyssey::kRtpcSrvPitchThruster,-9.5f,1500);
     Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,9.5f,1500);
     Frame(srv.Sample(1510),{},"SRV thruster deadband (< 10) stays silent");
 
-    // Cross >= 10 -> ignition thump + scaled sustain
+    // Cross >= 10 -> controlled ignition thump (brief trigger accent) + calm grip-only sustain
     Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,30.0f,1600);
-    const auto ign = srv.Sample(1620);
-    Check(ign.low > 0.40f && ign.high > 0.25f && ign.left > 0.14f,
-          "SRV vertical thruster Off->On fires jump-jet ignition thump");
+    const auto ign = srv.Sample(1615);
+    Check(ign.low > 0.28f && ign.low < 0.38f && ign.high > 0.16f && ign.left > 0.05f && ign.left < 0.12f,
+          "SRV vertical thruster Off->On fires controlled jump-jet ignition pop");
     const auto low_burn = srv.Sample(1750);
     Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,1800);
     const auto full_burn = srv.Sample(1840);
-    Check(full_burn.low > low_burn.low + 0.14f && full_burn.left > low_burn.left + 0.05f,
-          "SRV vertical thruster sustain scales with TriggerThruster_selfVehicle");
+    Check(full_burn.low > low_burn.low + 0.08f && full_burn.low < 0.30f &&
+          Same(full_burn.left, 0.0f) && Same(full_burn.right, 0.0f),
+          "SRV vertical thruster sustain scales calmly on grips with zero trigger buzz");
 
-    // Release vertical, test attitude roll panning left vs right
+    // Release vertical, test airborne attitude roll panning (grip-only, zero triggers)
     Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,0.0f,1900);
     Check(HapticNonzero(srv.Sample(1950)),"SRV thruster release fades smoothly over 110 ms");
     Frame(srv.Sample(2020),{},"SRV vertical thruster reaches silence after 110 ms fade");
 
-    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,-90.0f,2100);
+    // Grounded driving bumps triggering Roll/PitchWheelThruster must stay 100% silent
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,4.0f,2050);
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,-90.0f,2060);
+    Parameter(srv,1020,odyssey::kRtpcSrvPitchThruster,85.0f,2060);
+    Frame(srv.Sample(2075),{},"grounded SRV attitude wheel thrusters stay completely silent while driving");
+    {
+      // Both UpdateSrvThrusters and LoopValue independently enforce grounded attitude suppression:
+      // (a) grounded roll/pitch must not start a hidden zombie thruster loop, and
+      // (b) grounded roll/pitch during a vertical jump-jet burn must not leak attitude rumble into sustain.
+      OnFootHaptics gnd_only, gnd_jet_a, gnd_jet_b;
+      gnd_only.SetActive(true); gnd_jet_a.SetActive(true); gnd_jet_b.SetActive(true);
+      Registered(gnd_only, 1021); Registered(gnd_jet_a, 1021); Registered(gnd_jet_b, 1021);
+      Parameter(gnd_only, 1021, odyssey::kRtpcSrvWheelsOnGround, 4.0f, 100);
+      Parameter(gnd_only, 1021, odyssey::kRtpcSrvRollThruster, -90.0f, 110);
+      Frame(gnd_only.Sample(1400), {}, "grounded attitude remains silent through watchdog window");
+      Check(gnd_only.Stats().expired_holds == 0,
+            "grounded attitude input does not start a hidden zombie thruster loop");
+      Parameter(gnd_jet_a, 1021, odyssey::kRtpcSrvWheelsOnGround, 4.0f, 100);
+      Parameter(gnd_jet_a, 1021, odyssey::kRtpcSrvTriggerThruster, 50.0f, 110);
+      Parameter(gnd_jet_b, 1021, odyssey::kRtpcSrvWheelsOnGround, 4.0f, 100);
+      Parameter(gnd_jet_b, 1021, odyssey::kRtpcSrvTriggerThruster, 50.0f, 110);
+      Parameter(gnd_jet_b, 1021, odyssey::kRtpcSrvRollThruster, -90.0f, 115);
+      const auto jet_only = gnd_jet_a.Sample(230);
+      const auto jet_plus_roll = gnd_jet_b.Sample(230);
+      Check(HapticNonzero(jet_only) && Same(jet_plus_roll.low, jet_only.low) &&
+            Same(jet_plus_roll.high, jet_only.high),
+            "grounded attitude input does not leak into vertical jump-jet sustain during LoopValue");
+    }
+
+    // M1: Lifting off while Roll was already held activates airborne attitude without needing a new Roll RTPC
+    Parameter(srv,1020,odyssey::kRtpcSrvPitchThruster,0.0f,2080);
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,0.0f,2090);
+    const auto roll_left_liftoff = srv.Sample(2100);
+    Check(roll_left_liftoff.low > 0.08f && roll_left_liftoff.high > 0.08f &&
+          Same(roll_left_liftoff.left, 0.0f) && Same(roll_left_liftoff.right, 0.0f),
+          "airborne lift-off preserves pre-held grounded roll input immediately with zero trigger output");
+
+    // Airborne attitude roll pans left/right main grips with zero trigger buzz
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,-90.0f,2110);
     const auto roll_left = srv.Sample(2130);
     Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,90.0f,2200);
     const auto roll_right = srv.Sample(2230);
-    Check(roll_left.left > roll_left.right * 1.2f && roll_right.right > roll_right.left * 1.2f,
-          "SRV roll wheel thruster subtly pans left/right balance");
+    Check(roll_left.low > roll_right.low * 1.2f && roll_right.high > roll_left.high * 1.2f &&
+          Same(roll_left.left, 0.0f) && Same(roll_left.right, 0.0f) &&
+          Same(roll_right.left, 0.0f) && Same(roll_right.right, 0.0f),
+          "airborne SRV roll wheel thruster pans main grips with zero trigger output");
 
-    // 1.2 s watchdog clears stuck thruster if RTPC stops updating
-    Check(HapticNonzero(srv.Sample(3380)),"SRV thruster stays active inside 1.2 s watchdog");
-    Frame(srv.Sample(3410),{},"SRV thruster watchdog expires cleanly at 1.2 s");
+    // L1: Touching down fades smoothly over 110 ms (captures pre-touchdown frame instead of cutting instantly)
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,4.0f,2250);
+    Check(HapticNonzero(srv.Sample(2300)),"touchdown fades active attitude thruster smoothly over 110 ms");
+    Frame(srv.Sample(2365),{},"touchdown fade reaches silence after 110 ms");
+
+    // Global UINT64_MAX wheelsOnGround_selfVehicle path also suppresses grounded attitude thrusters
+    Parameter(srv,std::numeric_limits<std::uint64_t>::max(),odyssey::kRtpcSrvWheelsOnGround,0.0f,2380);
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,90.0f,2390);
+    Check(HapticNonzero(srv.Sample(2410)),"global UINT64_MAX wheelsOnGround=0 enables airborne attitude thruster");
+    // Camera view switch on SRV emitter (keep_ship_loops) preserves wheelsOnGround_known so grounded stay quiet
+    Parameter(srv,std::numeric_limits<std::uint64_t>::max(),odyssey::kRtpcSrvWheelsOnGround,4.0f,2420);
+    Switch(srv,1020,odyssey::kSwFirstPerson,odyssey::kSwThird,2430);
+    Parameter(srv,1020,odyssey::kRtpcSrvRollThruster,90.0f,2440);
+    Frame(srv.Sample(2460),{},"grounded wheel state survives camera switch without leaking attitude rumble");
+
+    // M2: Streaming wheelsOnGround updates MUST NOT extend a stale thruster past the 1.2 s watchdog
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,0.0f,2500);
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,2500);
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,0.0f,3000);
+    Parameter(srv,1020,odyssey::kRtpcSrvWheelsOnGround,0.0f,3500);
+    Check(HapticNonzero(srv.Sample(3680)),"SRV thruster stays active inside 1.2 s watchdog");
+    Frame(srv.Sample(3710),{},"streaming wheelsOnGround updates cannot extend thruster past 1.2 s watchdog");
 
     // Explicitly unattached emitter cannot drive thrusters; unregistering SRV emitter clears immediately
-    Parameter(srv,1001,odyssey::kRtpcSrvTriggerThruster,100.0f,3500);
-    Frame(srv.Sample(3520),{},"explicitly unattached emitter cannot drive SRV thrusters");
-    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,80.0f,3600);
-    Check(HapticNonzero(srv.Sample(3620)),"SRV thruster re-ignites cleanly after watchdog");
-    srv.Accept({OnFootInputKind::Unregister,1020,3650,0,0,0,1});
-    Frame(srv.Sample(3660),{},"unregistering SRV emitter immediately clears thrusters");
+    Parameter(srv,1001,odyssey::kRtpcSrvTriggerThruster,100.0f,3750);
+    Frame(srv.Sample(3770),{},"explicitly unattached emitter cannot drive SRV thrusters");
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,80.0f,3800);
+    Check(HapticNonzero(srv.Sample(3820)),"SRV thruster re-ignites cleanly after watchdog");
+    srv.Accept({OnFootInputKind::Unregister,1020,3850,0,0,0,1});
+    Frame(srv.Sample(3860),{},"unregistering SRV emitter immediately clears thrusters");
 
     // 4. MEV Rhino Mining Rig Deploy Bar, Eject+Ground Plop, Unpack & Pack/Retract
     Registered(srv,1030);  // Rhino HUD emitter
@@ -875,22 +956,109 @@ int main() {
           "MEV Rhino rig Pack_e stops loop and fires stowed lock clunk");
     Frame(srv.Sample(7680),{},"MEV Rhino rig Pack_e finishes cleanly");
 
-    // Proximity & ownership guards: >30 m rejected, unpositioned without recent deploy bar rejected, docked rejected
-    Post(srv,1031,odyssey::kEvMiningRigSpawned,9000,1,35.0f,0.0f);
-    Post(srv,1031,odyssey::kEvMiningRigUnpackStart,9005,1,35.0f,0.0f);
-    Post(srv,1031,odyssey::kEvMiningRigSpawned,9010,1,-1.0f,0.0f);  // > 2.5 s after last deploy bar
-    Post(srv,1001,odyssey::kEvMiningRigSpawned,9015,1,3.0f,0.0f);   // explicitly unattached
-    Frame(srv.Sample(9025),{},"distant (>30 m), stale unpositioned, and unattached mining rigs stay silent");
+    // 5. Scorpion SRV Boarding/Stow & Deploy (wheels folding/unfolding, bay auto-rotate & lift)
+    Registered(srv,1040);  // Scorpion_internal cockpit emitter
+    // Orphan auto-rotate stop stays silent
+    Post(srv,1040,odyssey::kEvScorpionAutoRotateStop,7800,0);
+    Frame(srv.Sample(7820),{},"orphan Scorpion auto-rotate stop produces no thump");
 
-    // Docked-in-ship suppresses Scarab turret, SRV cargo scoop, thrusters, and Rhino mining rig
-    State(srv,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,9500);
-    State(srv,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,9500);
-    Post(srv,1000,odyssey::kEvScarabTurretFireLod0,9600);
-    Post(srv,1010,odyssey::kEvSrvCargoScoopDeployed,9605);
-    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,9610);
-    Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,9615);
-    Post(srv,1031,odyssey::kEvMiningRigSpawned,9620,1,3.0f,0.0f);
-    Frame(srv.Sample(9630),{},"docked-in-ship guard suppresses all new SRV and Rhino mining rig cues");
+    // Auto-rotate start/stop (accepts playing=0 since omitted from Scorpion_Int_CockpitEngines)
+    Post(srv,1040,odyssey::kEvScorpionAutoRotateStart,8000,0);
+    const auto rot = srv.Sample(8150);
+    Check(rot.low > 0.25f && rot.high > 0.25f,"Scorpion boarding auto-rotate produces hydraulic turn rumble");
+    Post(srv,1040,odyssey::kEvScorpionAutoRotateStop,8300,0);
+    const auto rot_lock1 = srv.Sample(8320);
+    const auto rot_lock2 = srv.Sample(8580);
+    Check(rot_lock1.low > 0.50f && rot_lock2.high > 0.45f,
+          "Scorpion auto-rotate stop delivers double lock-in settle thump");
+    Frame(srv.Sample(8820),{},"Scorpion auto-rotate settle completes cleanly");
+
+    // L2: Auto-rotate without _e_ tapers smoothly over 3.1..3.5 s and expires at 3.5 s
+    Post(srv,1040,odyssey::kEvScorpionAutoRotateStart,8900,0);
+    const auto rot_mid = srv.Sample(11900);
+    const auto rot_taper = srv.Sample(12300);
+    Check(rot_taper.low > 0.0f && rot_taper.low < rot_mid.low * 0.5f,
+          "Scorpion auto-rotate gently tapers before 3.5 s watchdog expiry");
+    Frame(srv.Sample(12410),{},"Scorpion auto-rotate watchdog expires cleanly at 3.5 s");
+
+    // M3: Wheels folding in (stow crescendo) survives empty 0-action _e_ marker and camera view switch
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStart,12500,1);
+    const auto fold_early = srv.Sample(12600);
+    Switch(srv,1040,odyssey::kSwFirstPerson,odyssey::kSwThird,13000);  // view switch keeps Scorpion boarding loop
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStop,13900,1);     // 0-action Wwise marker must NOT cut lock peak
+    const auto fold_peak = srv.Sample(14300);
+    Check(fold_early.low > 0.10f && fold_peak.low > 0.50f && fold_peak.low > fold_early.low * 3.0f,
+          "Scorpion wheels folding in builds into heavy stowed lock-in peak across 0-action _e_ marker and view switch");
+    Frame(srv.Sample(14600),{},"Scorpion wheels fold completes naturally at 2.05 s");
+
+    // Restarting stow resets cleanly from t=0
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStart,14700,1);
+    Check(HapticNonzero(srv.Sample(14800)),"Scorpion wheels stow restarts cleanly");
+    srv.Accept({OnFootInputKind::Unregister,1040,14850,0,0,0,1});
+    Frame(srv.Sample(14860),{},"unregistering Scorpion emitter immediately clears boarding loop");
+    Registered(srv,1040);
+
+    // M3: Wheels unfolding & bay deploy survive 0-action _e_ markers so lock clunk & touchdown settle always play
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftDeployStart,15000,1);
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftDeployStop,16000,1);
+    const auto unfold_peak = srv.Sample(16650);
+    Check(unfold_peak.low > 0.55f && unfold_peak.high > 0.48f,
+          "Scorpion wheels deploy ends with driving-stance lock clunk even after 0-action _e_ marker");
+    Post(srv,1040,odyssey::kEvScorpionOriginDeployStart,17000,1);
+    Check(HapticNonzero(srv.Sample(17200)),"Scorpion bay deploy plays lowering hydraulic rumble");
+    Post(srv,1040,odyssey::kEvScorpionOriginDeployStop,18200,1);  // arrives during quiet gap before touchdown
+    const auto bay_touchdown = srv.Sample(19270);
+    Check(bay_touchdown.low > 0.50f && bay_touchdown.high > 0.40f,
+          "Scorpion bay deploy delivers delayed touchdown settle thump even after 0-action _e_ marker");
+    // N4: Bay deploy settle decays continuously from plateau (2294 ms -> 2296 ms has no sudden drop)
+    const auto bay_plat = srv.Sample(19294);
+    const auto bay_post = srv.Sample(19296);
+    Check(bay_post.low > bay_plat.low * 0.95f,"Scorpion bay deploy settle decays smoothly without a step discontinuity");
+    Post(srv,1040,odyssey::kEvScorpionOriginStowStart,19600,1);
+    Check(HapticNonzero(srv.Sample(19800)),"Scorpion bay stow plays winch lift rumble");
+    Frame(srv.Sample(21850),{},"Scorpion bay stow completes naturally at 2.2 s");
+
+    // M4: Planetary port pad (kStInsideDockingBayPlanet) and landed ship (dock_status=Docked) ALLOW Scorpion boarding
+    State(srv,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,22000);
+    State(srv,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayPlanet,22000);
+    Registered(srv,1041);
+    Parameter(srv,1041,odyssey::kRtpcAttached,1.0f,22000);
+    Switch(srv,1041,odyssey::kSwDockStatus,odyssey::kSwDocked,22000);
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStart,22100,1);
+    Check(HapticNonzero(srv.Sample(22200)),
+          "Scorpion boarding works at planetary port pads and with landed ship dock_status=Docked");
+    State(srv,odyssey::kStPlayerLocation,odyssey::kStOutsideStation,22250);
+    Switch(srv,1041,odyssey::kSwDockStatus,odyssey::kSwUndocked,22250);
+    Frame(srv.Sample(24200),{},"planetary-pad Scorpion boarding completes cleanly");
+
+    // Failed bank-backed post (playing=0), unattached NPC emitter, and native Scarab/Rhino IDs stay silent
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStart,24400,0);
+    Post(srv,1001,odyssey::kEvScorpionWheelsLeftStowStart,24405,1);
+    Post(srv,1001,odyssey::kEvScorpionAutoRotateStart,24410,0);
+    Post(srv,1040,2081802060u,24415,1);  // Scarab native WheelsLeft_Stow
+    Post(srv,1040,4086691765u,24420,1);  // Rhino/Stag native WheelsLeft_Stow
+    Post(srv,1040,3463932923u,24422,1);  // Scarab native WheelsRight_Deploy
+    Post(srv,1040,610398523u,24425,1);   // Scarab native Stow_AutoRotate
+    Frame(srv.Sample(24500),{},"failed Scorpion post, NPC emitter, and native Scarab/Rhino boarding IDs stay silent");
+
+    // Proximity & ownership guards: >30 m rejected, unpositioned without recent deploy bar rejected, docked rejected
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,25000,1,35.0f,0.0f);
+    Post(srv,1031,odyssey::kEvMiningRigUnpackStart,25005,1,35.0f,0.0f);
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,25010,1,-1.0f,0.0f);  // > 2.5 s after last deploy bar
+    Post(srv,1001,odyssey::kEvMiningRigSpawned,25015,1,3.0f,0.0f);   // explicitly unattached
+    Frame(srv.Sample(25025),{},"distant (>30 m), stale unpositioned, and unattached mining rigs stay silent");
+
+    // Orbital docking bay suppresses Scarab turret, SRV cargo scoop, thrusters, Scorpion boarding, and Rhino mining rig
+    State(srv,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,25500);
+    State(srv,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,25500);
+    Post(srv,1000,odyssey::kEvScarabTurretFireLod0,25600);
+    Post(srv,1010,odyssey::kEvSrvCargoScoopDeployed,25605);
+    Parameter(srv,1020,odyssey::kRtpcSrvTriggerThruster,100.0f,25610);
+    Post(srv,1040,odyssey::kEvScorpionWheelsLeftStowStart,25612,1);
+    Post(srv,1040,odyssey::kEvScorpionAutoRotateStart,25613,0);
+    Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,25615);
+    Post(srv,1031,odyssey::kEvMiningRigSpawned,25620,1,3.0f,0.0f);
+    Frame(srv.Sample(25630),{},"orbital docking bay suppresses all new SRV, Scorpion boarding, and Rhino mining rig cues");
 
     // Latched 0..100 RTPC scaling: 1% health after >1.5% readings stays low (1%), not 100%
     OnFootHaptics latch;

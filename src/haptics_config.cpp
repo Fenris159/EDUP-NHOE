@@ -279,6 +279,7 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "SrvThrusters")) ParsePercent(value, 200, config.onfoot_scales.srv_thrusters);
     else if (EqualsIgnoreCase(key, "SrvCargoScoop")) ParsePercent(value, 200, config.onfoot_scales.srv_cargo_scoop);
     else if (EqualsIgnoreCase(key, "SrvShields")) ParsePercent(value, 200, config.onfoot_scales.srv_shields);
+    else if (EqualsIgnoreCase(key, "ScorpionBoarding")) ParsePercent(value, 200, config.onfoot_scales.scorpion_boarding);
     else if (EqualsIgnoreCase(key, "RhinoMiningRig")) ParsePercent(value, 200, config.onfoot_scales.rhino_mining_rig);
     return;
   }

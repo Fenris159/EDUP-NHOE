@@ -368,6 +368,8 @@ int wmain(int argc,wchar_t** argv) {
       const auto before_params = consumed_parameters;
       Parameter(1582950663u,0.65f,std::numeric_limits<U64>::max());
       Check(consumed_parameters == before_params + 1,"global Supercruise_SCOInterference RTPC reaches consumer");
+      Parameter(4196473400u,4.0f,778);
+      Check(consumed_parameters == before_params + 2,"wheelsOnGround_selfVehicle RTPC reaches consumer");
       const auto ext_stats = edtrace::GetOnFootEventTraceStats();
       Check(ext_stats.position_calls == 503 && ext_stats.state_calls == 2,"extended hook counters track calls accurately");
     }

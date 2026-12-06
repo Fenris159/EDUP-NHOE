@@ -115,6 +115,7 @@ struct OnFootCategoryScales {
   float srv_thrusters = 1.0f;
   float srv_cargo_scoop = 1.0f;
   float srv_shields = 1.0f;
+  float scorpion_boarding = 1.0f;
   float rhino_mining_rig = 1.0f;
 };
 
