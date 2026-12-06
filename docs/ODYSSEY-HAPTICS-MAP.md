@@ -1,39 +1,40 @@
-# Post-Horizons & Odyssey Complete Haptics Master Map
+# Post-Horizons & Odyssey Haptics Master Map
 
-Static binary (`EliteDangerous64.exe`, SHA-256 `ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63`), Cobra OVL (`EffectSelector`, `MotionGraph`, `ParticleEffect`, `AudioEmitterDefinition`, `VehiclePhysicsConfig`), and Wwise v135 `.bnk` HIRC mapping for every post-Horizons / Odyssey gameplay activity that merits haptic feedback.
+This reference documents the static binary (`EliteDangerous64.exe`, SHA-256 `ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63`), Cobra OVL (`EffectSelector`, `MotionGraph`, `ParticleEffect`, `AudioEmitterDefinition`, `VehiclePhysicsConfig`), and Wwise v135 `.bnk` HIRC mappings for post-Horizons and Odyssey haptics.
 
-- **Verified bank Event IDs in this blueprint:** **376+** (all 319+ Odyssey/on-foot/SRV-shield/ship-shield-impact/limpet/spatial IDs + 51 handheld weapon firing start/stop routes + 22 relinked native Motion195 Cannon/Railgun/Guardian weapon variants — now hull-size-scaled via `CAkMotionGenerator::Execute` alongside all 162 synthesized ship weapon/utility/countermeasure profiles!)
-- **Duplicate-Motion guard:** All added-proxy Event IDs were asserted to have **0 overlap** with the **1245** audited native Horizon Motion195 routes (all **10** native-Motion events in `vfx_explosions_shared`, **2** native Thargoid Interceptor Motion events, and native SRV `BreakShield_srv` `2559411847` are explicitly excluded).
-- **Haptic authoring references:** [Lofelt/NiceVibrations](https://github.com/Lofelt/NiceVibrations) (9 `HapticTypes` presets + continuous/frequency/emphasis `.haptic` library) and [bhaptics/haptic-guide](https://github.com/bhaptics/haptic-guide) (`LIBRARY/` + sci-fi FPS `.tact` patterns), adapted to the 4-channel GameInput motor layout `[left_main, right_main, left_trigger, right_trigger]` (and mirrored to VR).
+- **Verified Event IDs:** **376+** total (319+ Odyssey, on-foot, SRV shield, ship shield impact, limpet, and spatial IDs; 51 handheld weapon start/stop routes; and 22 relinked native Motion195 Cannon, Railgun, and Guardian variants scaled by hull size in `CAkMotionGenerator::Execute` alongside 162 synthesized ship weapon and utility profiles).
+- **Duplicate-Motion guard:** Every added proxy Event ID has **zero overlap** with the **1,245** audited native Horizon Motion195 routes. The **10** native-Motion events in `vfx_explosions_shared`, **2** native Thargoid Interceptor Motion events, and native SRV `BreakShield_srv` (`2559411847`) stay excluded.
+- **Authoring references:** Adapted from [Lofelt/NiceVibrations](https://github.com/Lofelt/NiceVibrations) (9 `HapticTypes` presets and continuous/frequency/emphasis `.haptic` curves) and [bhaptics/haptic-guide](https://github.com/bhaptics/haptic-guide) (`LIBRARY/` and sci-fi FPS `.tact` patterns) onto the four-channel GameInput layout `[left_main, right_main, left_trigger, right_trigger]` (mirrored to VR).
 
 ## 1. Authoring Translation Framework (NiceVibrations + bHaptics -> 4-Motor Gamepad + VR)
 
-| Reference Concept | Source | How It Maps to `[L_main, R_main, L_trig, R_trig]` |
+| Reference Concept | Source | Mapping to `[L_main, R_main, L_trig, R_trig]` |
 |---|---|---|
-| **Amplitude + Frequency + Emphasis** | NiceVibrations `.haptic` (`FootstepGravel1`, `Woodsaw1`, `ImpactMetal1`, `NVReload`) | Low frequency (`0.15–0.30`) biases **Left Main** (heavy/damped: sand, explosions, body hits, jetpack); high frequency (`0.45–0.65`) & `emphasis` transients bias **Right Main** (crisp/metallic/granular: gravel, metal grate, clicks, electrical buzz). |
-| **9 Semantic Presets** (`Selection`, `Success`, `Warning`, `Failure`, `Light/Medium/HeavyImpact`, `Rigid`, `Soft`) | NiceVibrations `HapticPatterns` | Standardizes UI/tool/milestone grammar: `Selection` = 28–35 ms single right-main/trigger tick; `Success` = rising light-to-medium pair; `Warning` = medium-heavy double tap; `Failure` = descending heavy double bump; `Rigid` vs `Soft` = right-main sharp attack vs left-main rounded swell. |
-| **Spatial / Multi-Track Envelopes & Directional Offsets** | bHaptics `LIBRARY/` & `GAME/` (`FragGrenadeExplosion`, `NearbyExplosion`, `Bullet_Hit_T1`, `Electric_Hit_T1`, `Heartbeat_T1`, `Scan_T1`, `MovingPlatform`, `Drill_R`) | Spatial distance via Wwise `SetPosition` drives proximity falloff `clamp(1 - d/R_max, 0, 1)^1.6`; horizontal azimuth `dot(dir, listener_right)` pans Left/Right main balance; weapon/tool hand actions route sharpness to **Right Trigger** (firing/cutting/overload) and handling/lock-on to **Left Trigger** (reloads/ADS/lock-on). |
+| **Amplitude + Frequency + Emphasis** | NiceVibrations `.haptic` (`FootstepGravel1`, `Woodsaw1`, `ImpactMetal1`, `NVReload`) | Low frequencies (`0.15–0.30`) drive **Left Main** (heavy/damped: sand, blasts, body hits, jetpack); high frequencies (`0.45–0.65`) and `emphasis` transients drive **Right Main** (crisp/granular: gravel, deck grate, clicks, arcs). |
+| **9 Semantic Presets** (`Selection`, `Success`, `Warning`, `Failure`, `Light/Medium/HeavyImpact`, `Rigid`, `Soft`) | NiceVibrations `HapticPatterns` | Standardizes UI, tool, and milestone cues: `Selection` = 28–35 ms right-main/trigger tick; `Success` = rising light-to-medium pair; `Warning` = medium-heavy double tap; `Failure` = descending heavy double bump; `Rigid` vs `Soft` = sharp right-main attack vs rounded left-main swell. |
+| **Spatial Envelopes & Directional Offsets** | bHaptics `LIBRARY/` & `GAME/` (`FragGrenadeExplosion`, `NearbyExplosion`, `Bullet_Hit_T1`, `Electric_Hit_T1`, `Heartbeat_T1`, `Scan_T1`, `MovingPlatform`, `Drill_R`) | Wwise `SetPosition` drives proximity falloff `clamp(1 - d/R_max, 0, 1)^1.6`; horizontal azimuth `dot(dir, listener_right)` pans Left/Right grip balance; weapon and tool actions route sharp feedback to **Right Trigger** (fire, cut, overload) and handling to **Left Trigger** (reloads, ADS, lock-on). |
 
-## 2. Three New Native Wwise Hooks Unlocked Statically
+## 2. Exported Wwise Hooks Used for Spatial and State Gating
 
-Beyond the five hooks already installed (`PostEvent` `0x4a23790`, `SetRTPCValue` `0x4a28ae0`, `SetSwitch` `0x4a29150`, `RegisterGameObj` `0x4a25f80`, `UnregisterGameObj` `0x4a2a3f0`), `EliteDangerous64.exe` directly exports:
+Beyond the five core hooks (`PostEvent` `0x4a23790`, `SetRTPCValue` `0x4a28ae0`, `SetSwitch` `0x4a29150`, `RegisterGameObj` `0x4a25f80`, `UnregisterGameObj` `0x4a2a3f0`), `EliteDangerous64.exe` exports three APIs used for spatial and mode gating:
 
-| Exported Wwise API | RVA | Static Proof | What It Unlocks |
+| Exported Wwise API | RVA | Static Proof | Purpose |
 |---|---:|---|---|
-| `AK::SoundEngine::SetPosition` | `0x4a28920` | Called by `0x14080eba0` (listeners) & `0x140811480` (emitters); `0x14080a480` hardcodes default player listener to **`AkGameObjectID == 1`** | Exact 3D Euclidean distance `d` (meters) & L/R azimuth for **grenade detonations, nearby explosions, bullet whizzbys, and turbolift proximity** without reading game-engine object memory. |
-| `AK::SoundEngine::SetMultiplePositions` | `0x4a284d0` | Called at `0x140811a70` | Nearest-point distance for multi-position emitters (large blasts, beams). |
-| `AK::SoundEngine::SetState` | `0x4a28fd0` | Driven by `0x1441dc7d0` & `0x1441e5190` (`OnFootLocation`, `OnFootDeath`, `Asphyxiation_Death`, `InsideAirlock`, `ConflictZone_Deploying`) | Instant native mode, airlock, and death gating/cleanup without polling `Status.json`. |
+| `AK::SoundEngine::SetPosition` | `0x4a28920` | Called by `0x14080eba0` (listeners) and `0x140811480` (emitters); `0x14080a480` pins the default player listener to **`AkGameObjectID == 1`** | Supplies exact 3D Euclidean distance `d` (meters) and L/R azimuth for grenades, blasts, bullet whizzbys, and turbolift proximity without reading game object memory. |
+| `AK::SoundEngine::SetMultiplePositions` | `0x4a284d0` | Called at `0x140811a70` | Supplies nearest-point distance for multi-position emitters (large blasts and beams). |
+| `AK::SoundEngine::SetState` | `0x4a28fd0` | Driven by `0x1441dc7d0` and `0x1441e5190` (`OnFootLocation`, `OnFootDeath`, `Asphyxiation_Death`, `InsideAirlock`, `ConflictZone_Deploying`) | Gates location, airlock, and death cleanup instantly without polling `Status.json`. |
 
-## 3. Complete Event Map by Category
+## 3. Event Map by Category
 
-### 3.1 Terrain-Aware Footsteps & Landings (All 68/68 Events in `humanoid_footsteps_a4299045` Resolved!)
+### 3.1 Terrain-Aware Footsteps & Landings (68/68 Events in `humanoid_footsteps_a4299045`)
 
-From `effectselector_cf1a4a25` + `humanoid_footsteps_a4299045/parsed.xml`, Frontier authored **16 named terrain surfaces × L/R** plus **1 unnamed 17th surface pair** for both footsteps (34 events) and landings (34 events), modulated by authored RTPC curves:
-- **`humanoid_locomotion` (`1913340400`)**: hard step threshold at **`3.0 -> 3.001`** separating walk/crouch from run/sprint!
-- **`Humanoid_speed` (`2410709172`)**: walk layer fades out `1.916 -> 4.8`, run layer fades in `0.0 -> 2.695` (keeps walking at 0%, smoothly scales run -> sprint).
-- **`Gravity` (`2685955085`)**: authored `< 0.1G` curve (`0.0 -> 0.1G`) enables subtle **magnetic-boot lock click** in micro-G / zero-G; high-G amplifies landings.
-- **`Footstep_Quiet_Mod` (`3719105271`)**: engineered Quieter Footsteps suit mod (attenuate step intensity 40%).
-- **`footplant_velocity` (`2163055706`)** & **`humanoid_momentum` (`1403217257`)**: scales normal landing intensity continuously.
+From `effectselector_cf1a4a25` and `humanoid_footsteps_a4299045/parsed.xml`, Frontier authored **16 named terrain surfaces × L/R** plus **1 unnamed 17th surface pair** for both footsteps (34 events) and landings (34 events), modulated by five RTPC curves:
+
+- **`humanoid_locomotion` (`1913340400`):** Step threshold at `3.0 -> 3.001` separates walk/crouch from run/sprint.
+- **`Humanoid_speed` (`2410709172`):** Walk layer fades out `1.916 -> 4.8`; run layer fades in `0.0 -> 2.695` (keeps walking at 0% and scales run to sprint smoothly).
+- **`Gravity` (`2685955085`):** `< 0.1G` curve (`0.0 -> 0.1G`) enables subtle **magnetic-boot lock clicks** in micro-G; higher gravity amplifies landings.
+- **`Footstep_Quiet_Mod` (`3719105271`):** Attenuates step intensity by 40% for the engineered Quieter Footsteps suit mod.
+- **`footplant_velocity` (`2163055706`)** and **`humanoid_momentum` (`1403217257`):** Scale normal landing intensity continuously.
 
 | Surface Family | Surfaces | Run Step `[L, R, LT, RT]` / ms | Landing `[L, R, LT, RT]` / ms | Design Ref & Feel |
 |---|---|---|---|---|
@@ -165,17 +166,25 @@ From `effectselector_cf1a4a25` + `humanoid_footsteps_a4299045/parsed.xml`, Front
 | **All 4 Odyssey Suits** | TacticalSuit, ExplorationSuit, UtilitySuit, FlightSuit -> all bind Humanoid_Int (0), GUI_Humanoid (0), Physics_Humanoid (0), Hpt_Weapons_Humanoid (0), Humanoid_Footsteps (0), Humanoid_Shared_Close (0), Humanoid_FOL_*Suit (0) — 100% static proof of zero native Motion195. | Add proxy haptics (0 native Motion) |
 | **Fleet Carriers** | carrierdockb_fsd_3c14c3de already has 10 native Motion195 sources (including 2 four-channel sources); CS_EscapePodSequence_b/e (2464460068/2464460067) is audio-only and eligible for added pod-launch jolt. | Preserve restored native Motion195; add only new-mechanic proxies noted |
 
-## 4. Native-Motion Deduplication Guard (`vfx_explosions_shared` & Existing Restoration)
+## 4. Native-Motion Deduplication Guard
 
-Do **not** generate synthetic proxy pulses on any of these **10 native-Motion Event IDs** in `vfx_explosions_shared` (they already fire restored Horizon Motion195 sources):
+Never generate synthetic pulses on these **10 native-Motion Event IDs** in `vfx_explosions_shared` (they already fire restored Horizon Motion195 sources):
+
 `264585204, 679473890, 770650584, 1124285812, 1334413302, 1567763997, 1984868666, 2005786566, 2251991626, 3924653942` (including `1124285812` = `VehicleExplosionPrimary_Small_s`).
-Likewise preserve the existing **1 native Motion195** in `titan_cloud`/`maelstrom`, the **2 native Thargoid Interceptor Motion195** events (`1530964248` = `ShockwaveFiring_UnkShip` [source `206254796`] and `604001568` = `HeartBreakOff_UnkShip` [source `883895446`]), the **10 native Motion195** in `carrierdockb_fsd`, and all **33 vehicle Motion195** sources inherited by Scarab, Scorpion, and MEV Rhino.
 
-## 5. Short Live Verification Checklist (Replacing Blind Logging)
+Also preserve these native Motion195 sources without duplicating them:
 
-Because 95%+ of IDs and state machines are now mapped offline, only a single short (~10–15 min) verification session is needed after implementation to confirm:
-1. `SetPosition` (`0x4a28920`) coordinate units (meters) and that Listener `1` tracks the on-foot player camera cleanly across planets, settlements, stations, and transitions.
-2. Observed live numeric ranges for `footplant_velocity`, `humanoid_locomotion`, `Supercruise_SCOInterference`, and `PowerLink_Recharge_Progress`.
-3. Exact cabin-movement vs door pair among the 4 verified Start/Stop pairs in `bb_turbolift` (`667112334..`, `2789506447..`, `3868706564`).
-4. NPC negative control on detached grenades, bullet whizzbys, and nearby tool/weapon activity.
-5. Physical controller motor feel & trigger balance across Xbox Elite Series 2 and VR mirrors.
+- **1** native source in `titan_cloud`/`maelstrom`
+- **2** native Thargoid Interceptor events: `1530964248` (`ShockwaveFiring_UnkShip`, source `206254796`) and `604001568` (`HeartBreakOff_UnkShip`, source `883895446`)
+- **10** native sources in `carrierdockb_fsd`
+- **33** vehicle sources inherited by the Scarab, Scorpion, and MEV Rhino
+
+## 5. Live Verification Checklist
+
+With static IDs and state machines mapped offline, a short (~10–15 minute) live playtest verifies the remaining runtime assumptions:
+
+1. Confirm `SetPosition` (`0x4a28920`) uses meter units and that Listener `1` tracks the on-foot player camera cleanly across planets, settlements, stations, and transitions.
+2. Check live numeric ranges for `footplant_velocity`, `humanoid_locomotion`, `Supercruise_SCOInterference`, and `PowerLink_Recharge_Progress`.
+3. Confirm cabin-travel versus door behavior in `bb_turbolift` (`1615066377` vs arrival chime `601471944` and exit doors `667112334`, `667112336`, `667112351`).
+4. Confirm NPC negative controls on detached grenades, bullet whizzbys, and nearby tool or weapon activity.
+5. Check physical motor feel and trigger balance across Xbox Elite Series 2 and VR mirrors.

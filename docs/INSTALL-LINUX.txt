@@ -1,138 +1,137 @@
-EDUP - NHOE 0.13.0 - LINUX / PROTON DRAG-AND-DROP
+EDUP - NHOE 0.13.0 - LINUX / PROTON MANUAL INSTALL
 
 INSTALL
-1. Close Elite and the Frontier launcher. Find the folder containing
-   EliteDangerous64.exe, normally Products/elite-dangerous-odyssey-64.
-2. Back up any existing files with the same names before copying. Copy the
-   CONTENTS of Copy-to-game into that folder. Keep the ed-vr-haptics subfolder
-   intact. Keep your existing nhoe.ini if you have one.
-3. In that game folder, run:
+1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
+   EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64).
+2. Back up any existing files with matching names, then copy the CONTENTS of
+   Copy-to-game into that folder. Keep the ed-vr-haptics subfolder intact and
+   keep your existing nhoe.ini if you have one.
+3. Mark the native VR companion executable from the game folder:
      chmod +x ed-vr-haptics/ed-vr-haptics
-4. Save your existing Steam Launch Options. If they are empty, use this line,
-   replacing /absolute/path/to/game with the folder containing the EXE:
+4. Save your existing Steam Launch Options. If they are empty, set them to
+   (replacing /absolute/path/to/game with the folder holding the EXE):
      WINEDLLOVERRIDES="dinput8=n,b" bash "/absolute/path/to/game/ed-vr-haptics/launch-with-vr.sh" %command%
-   If options already exist, preserve them: add dinput8=n,b to any existing
-   WINEDLLOVERRIDES list and put the bash wrapper immediately before %command%.
-   Do not duplicate or discard other DLL overrides or command arguments.
-5. Connect your headset and launch Elite normally through SteamVR. The wrapper
-   automatically starts the native haptic companion and stops its own child
-   afterward. You do not launch or configure the companion manually.
+   If you already have launch options, add dinput8=n,b to WINEDLLOVERRIDES and
+   place the bash wrapper directly before %command%. Keep all other overrides
+   and arguments intact.
+5. Connect your controller or VR headset and launch Elite normally. For SteamVR,
+   the wrapper starts the native haptic companion automatically and stops it on
+   exit. Do not start the companion manually.
 
 CONTROLLER PICKER
-In the desktop installer, open Controller, choose a connected pad and click
-Test vibration. Save selection writes [Controller] DeviceId in nhoe.ini, or
-queues the write for first installation. Reopen the installer to change the
-choice. Restart Elite to use the new setting. Automatic follows slot 0.
-A saved device stays quiet when unavailable.
-The Linux installer and native vibration helper use SDL2. For a manual ZIP,
-install your distribution's SDL2 runtime (2.0.18 or later) for an explicit
-gamepad selection. Choose the physical gamepad while Steam Input
-handles buttons and sticks. For an Xbox Bluetooth controller with a verified
-xpadneo descriptor and an accessible HID endpoint, the picker and the game
-can both drive the grip and trigger motors directly. Other device output
-depends on the motors SDL exposes for the connection.
-For USB controllers that have no serial number, selection can follow the
-USB port. Reselect the controller if you change ports or swap identical pads.
+In the desktop installer, open the Controller tab, select a connected gamepad,
+and click Test vibration. Click Save selection to write [Controller] DeviceId
+to nhoe.ini (or queue it for first install). Reopen the installer to change it,
+then restart Elite. DeviceId=auto follows XInput slot 0; a saved device stays
+quiet when unavailable.
+
+The Linux installer and native vibration helper use SDL2. For manual ZIP
+installs, install your distribution's SDL2 runtime (2.0.18 or newer) to use an
+explicit saved controller. Pick the physical gamepad while Steam Input handles
+buttons and sticks. On Xbox Bluetooth controllers with a verified xpadneo
+descriptor and writable HID node, both the picker and the game drive grip and
+trigger motors directly; other pads depend on what SDL exposes. For USB pads
+without a serial number, selection can follow the USB port—reselect the pad if
+you move ports or swap identical controllers.
 
 DIAGNOSTICS
 Find restoration-status.json in the newest session under
-%TEMP%\EDRumbleRestoration inside Elite's Proton prefix. Each launch keeps
-the four newest inactive sessions alongside the current one and removes
-older mod logs. Save a copy of a session if you need it later.
-For controller issues, share controller-routing.log from the same session.
-It records device and output changes, including HID permission failures.
+%TEMP%\EDRumbleRestoration inside Elite's Proton prefix. Each launch keeps the
+current session and the four newest inactive sessions, removing older mod logs.
+Copy a session folder if you want to keep it.
+
+For controller issues, attach controller-routing.log from the same session. It
+logs device detection, selected output, and HID permission errors.
 
 EXISTING PROXY
-The default dinput8.dll is for a clean install without another DirectInput mod.
-If upgrading OUR existing chain installation, use Existing-chain/dinput8.dll
-instead of Copy-to-game/dinput8.dll. Keep ed_rumble_dinput8_previous.dll and
-elite_dinput8.dll. The chain DLL requires that preserved bootstrap dependency.
-Do not overwrite an unrelated dinput8.dll: this package does not merge mods.
-Back up the previous proxy and restore it when uninstalling.
+Use the default Copy-to-game/dinput8.dll for a clean install with no other
+DirectInput mod.
+
+If you are upgrading OUR existing chain install, use
+Existing-chain/dinput8.dll instead, and keep ed_rumble_dinput8_previous.dll and
+elite_dinput8.dll intact. Do not overwrite an unrelated dinput8.dll—this
+package does not merge mods. Back up any existing proxy so you can restore it on
+uninstall.
 
 OPENXR
-Runtime/controller detection is automatic after the output adapter is loaded.
-OpenXR layer discovery still needs a one-time registration; see below.
-The native Linux layer and Windows-loader layer are both included because
-Proton frontends can use either route. The native SteamVR companion does not
-need OpenXR registration. No native Meta/Oculus runtime is supplied on Linux.
+Runtime detection works automatically once an adapter loads, but OpenXR still
+requires a one-time registration (see below). This ZIP ships both the native
+Linux OpenXR layer and the Windows-loader layer because Proton frontends can
+use either route. SteamVR needs no OpenXR registration, and Linux has no native
+Meta/Oculus runtime.
 
 FILES
-Copy-to-game contains the Windows game-side proxy and GameInput runtime,
-Linux VR binaries, two OpenXR layers and the support resources. Windows
-SteamVR companion binaries are omitted. Keep the resources folder intact.
-This manual ZIP contains no Steam configuration editor or driver installer;
-use the separate desktop installer if you want guided setup. Bash is used only
-to start/stop the native companion.
+Copy-to-game includes the Windows proxy and GameInput runtime, Linux VR
+binaries, both OpenXR layers, and support resources (Windows SteamVR companion
+binaries are omitted). Keep the resources folder intact. This manual ZIP edits
+no Steam configs or udev rules—use the desktop installer for guided setup. Bash
+is used only to launch and stop the native VR companion.
 
 TRIGGER ROUTING
-Both OpenXR layers send trigger channels separately when the game's existing
-negotiated Touch Pro profile and output bindings expose them. Each unavailable
-trigger falls back into its own hand. SteamVR/OpenVR uses hand-level blending.
-Thumb actuators are unused. Simple OpenXR vibration lets the runtime choose
-frequency. No button, axis, pose or trigger-pressure input is read.
-The OpenXR instance API version and enabled extension list are preserved.
+Both OpenXR layers drive impulse triggers separately when the game's negotiated
+Touch Pro profile and output bindings expose them. Any unavailable trigger
+falls back to its matching hand. SteamVR blends trigger cues into each hand.
+Thumb actuators stay unused, and simple OpenXR vibration lets the runtime pick
+frequency. The bridge never reads buttons, axes, poses, or trigger pressure,
+and keeps the OpenXR API version and extension list unchanged.
 
 SETTINGS AND CONTROLLERS
-nhoe.ini enables the added effects at 60% on a clean install.
-SCO feedback is enabled at 60%, including with a preserved older INI.
-It hooks the game's native Wwise SCOBoost switch and Supercruise_SCOInterference
-parameter directly (no Status.json polling). Engagement shakes the main motors
-unevenly and settles over 2.5 seconds, with dynamic turbulence as interference
-rises. Disengagement gives a smooth 2.5-second slowdown in supercruise.
-To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI.
+A clean install ships nhoe.ini with added effects at 60%.
+
+- SCO: Enabled at 60%, even with a preserved older INI. It hooks Wwise's native
+  SCOBoost switch and Supercruise_SCOInterference RTPC directly (no Status.json
+  polling). Engagement shakes the grips unevenly over 2.5 s with rising
+  interference turbulence; disengagement slows smoothly over 2.5 s. Adjust with
+  [SCO] Enabled=0 or Strength=0..100.
+- Native-only mode: Set Enabled=0 in [OnFoot], [ShipCombat], [SCO], [Space],
+  and [SRV], then restart Elite.
+- Controller routing: Defaults to [Controller] Output=auto (GameInput with
+  XInput fallback). Set Output=xinput and restart to force two-motor XInput for
+  troubleshooting without affecting controls. Normal gamepad output follows
+  XInput slot 0; if multiple GameInput devices claim slot 0, NHOE falls back to
+  XInput.
+- Four-motor Bluetooth on Proton: Accepts verified xpadneo descriptors for Xbox
+  Series X|S, Elite Series 2, and One S controllers when the HID node is
+  writable (a Steam virtual pad requires one unambiguous physical Xbox match).
+  Other USB, dongle, and driver paths depend on what Proton exposes. Missing
+  triggers pulse the matching idle grip at half strength. See DIAGNOSTICS when
+  output falls back.
+- On-foot gait: Walking stays silent; running and sprinting trigger contacts
+  above native humanoid-speed 2.0 (unknown gait stays silent). This inferred
+  threshold and surface coverage still need gameplay feedback.
+- VR and permissions: Initial VR output scales to 60%. Keep Steam Input and
+  controls configured normally—the VR bridge never reads input or requests
+  focus. This ZIP leaves Linux HID permissions unchanged and does not install
+  the optional Elite Series 2 udev rule.
 
 SHIP WEAPONS
-The mod adds ship-size-aware main-motor and optional trigger feedback for
-matched ship weapon cues. It uses a sustained effect for beams, a pulse for
-each multicannon shot and shorter or heavier pulses for other weapon families.
-Physical calibration and inferred variants still need gameplay verification.
+EDUP adds hull-size-scaled grip and optional trigger feedback for matched ship
+weapons: sustained vibration for beams, per-shot pulses for multicannons, and
+tuned pulses for other weapon families. Physical calibration still needs live
+gameplay testing.
 
 All 22 verified audio-only Cannon, Railgun, and Guardian Gauss/Shard Cannon
-variants are reconnected to their existing authored Motion at native gain
-(scaled by ship hull size). Any positive ShipCombat Strength enables these
-corrections. Strength=0 disables them. Positive strength values scale the added
-weapon patterns, while the linked authored cues retain native gain.
+variants also reconnect to their authored Motion cues at native gain (scaled by
+hull size). Any positive [ShipCombat] Strength enables these relinks while
+scaling only the added weapon patterns; Strength=0 disables them.
 
-New INI files enable ship feedback at 60%. If you kept an existing INI,
-add this section and restart Elite:
+New INI files enable [ShipCombat] at 60%. With an older INI, add this block
+and restart Elite (or set Enabled=0 to turn it off):
 
   [ShipCombat]
   Enabled=1
   Strength=60
 
-Set ShipCombat Enabled=0 to turn it off. For authored effects only, set
-Enabled=0 under [OnFoot], [ShipCombat], [SCO], [Space] and [SRV] and restart.
-Haptic output defaults to [Controller] Output=auto (GameInput with XInput
-fallback). Set Output=xinput and restart Elite to force the two-motor fallback
-for troubleshooting. This does not change controller input or bindings.
-Regular gamepad output follows Elite's primary XInput slot (slot 0).
-If multiple GameInput devices claim slot 0, the mod uses Elite's XInput output.
-GameInput uses each trigger channel that the chosen device exposes. The Proton
-Bluetooth fallback accepts matching xpadneo report descriptors for Microsoft
-Xbox Series X|S, Elite Series 2 and One S controllers when their HID endpoint
-is writable. A Steam virtual pad needs a unique physical Xbox match. Other
-driver, USB and receiver routes depend on the capabilities Proton exposes.
-When a trigger channel is unavailable, it can pulse its corresponding idle
-grip motor at half strength. See DIAGNOSTICS when a route falls back.
-Walking vibration is disabled. Running/sprinting contacts retain feedback
-when native humanoid-speed metadata exceeds 2.0. This inferred gait boundary
-and surface coverage need gameplay feedback; unknown gait stays silent.
-VR output is initially scaled to 60%. Keep Steam Input and your controls
-configured normally. The VR bridge does not read buttons, axes or poses, or
-request input focus. Existing Linux gamepad HID permissions are unchanged;
-this package does not install the optional Elite 2 four-motor access rule.
-
 OPTIONAL XBOX ELITE SERIES 2 BLUETOOTH SETUP
 These steps match the tested Ubuntu setup with native Steam and xpadneo 0.10.4.
-Use Part 1 for the mod's four-motor Bluetooth route. Use Part 2 if you want
-independent paddle bindings and Steam sees the physical pad as an Xbox 360 or
-leaves out the paddles. Ordinary two-motor rumble works with the Xbox 360 pad.
+Follow Part 1 for four-motor Bluetooth vibration. Follow Part 2 if you want
+independent paddle bindings and Steam detects the controller as an Xbox 360 pad
+or hides the paddles. Two-motor rumble works without either part.
 
-Part 1. How to grant Linux access to the physical controller
+Part 1. Grant Linux raw HID access to the controller
 
-1. Connect the Elite Series 2 over Bluetooth. Run this in your normal desktop
-   terminal to find the matching HID node, its driver, and its address.
+1. Connect the Elite Series 2 over Bluetooth, then run this command in a normal
+   terminal to find its HID node, driver, and Bluetooth address:
 
      for node in /sys/class/hidraw/hidraw*; do
        grep -qx 'HID_ID=0005:0000045E:00000B22' "$node/device/uevent" 2>/dev/null || continue
@@ -143,78 +142,75 @@ Part 1. How to grant Linux access to the physical controller
        fi
      done
 
-   The mod's verified route uses DRIVER=xpadneo. If nothing is listed, check
-   the Bluetooth connection and driver first. If the xpadneo node already
-   reports read/write access, skip to Part 2 or verify rumble below.
-2. Open the rule with sudoedit /etc/udev/rules.d/71-ed-gameinput-hidraw.rules.
-   Use these two lines. Replace AA:BB:CC:DD:EE:FF with the exact HID_UNIQ value
-   from step 1, including its letter case. Keep the Bluetooth address local.
+   The verified route requires DRIVER=xpadneo. If nothing prints, verify your
+   Bluetooth connection and xpadneo install first. If the node already prints
+   Read/write access OK, skip to step 4 or Part 2.
+2. Run sudoedit /etc/udev/rules.d/71-ed-gameinput-hidraw.rules and paste these
+   two lines. Replace AA:BB:CC:DD:EE:FF with the exact HID_UNIQ value from step
+   1, matching letter case. Keep your Bluetooth address private.
 
      SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", KERNELS=="0005:045E:0B22.*", IMPORT{parent}="HID_UNIQ"
      SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", KERNELS=="0005:045E:0B22.*", ENV{HID_UNIQ}=="AA:BB:CC:DD:EE:FF", TAG+="uaccess"
 
-3. Run sudo udevadm control --reload-rules. Turn the pad off and back on, then
-   repeat step 1 as your desktop user. Expect Read/write access OK. The hidraw
-   number can change after reconnecting. Linux already detects the connected
-   pad at this point. The rule grants access to its raw HID interface.
-4. With [Controller] Output=auto, launch and focus Elite. Check the newest
-   controller-routing.log for route=hid-four-motor and verify that each trigger
-   can vibrate independently. To undo the permission change, remove the rule
-   file you added, reload the rules and reconnect the controller.
+3. Run sudo udevadm control --reload-rules. Power-cycle the controller, then
+   re-run step 1 as your desktop user and confirm Read/write access OK. The
+   hidraw number can change after reconnecting. This rule grants your user
+   access to the controller's raw HID interface.
+4. Set [Controller] Output=auto, launch and focus Elite, and check the newest
+   controller-routing.log for route=hid-four-motor. Confirm that each trigger
+   vibrates independently. To undo this change, delete the rule file, reload
+   udev rules, and reconnect the controller.
 
-Part 2. How to make Steam Input expose the Elite paddles
+Part 2. Expose the Elite paddles in Steam Input
 
-1. Fully exit the Steam client from Steam > Exit. While the controller is
-   connected, start Steam from a terminal with SDL's HIDAPI disabled so Steam
-   reads the controller through Linux's input event interface.
+1. Exit Steam completely (Steam > Exit). With the controller connected, start
+   Steam from a terminal with SDL HIDAPI disabled so Steam reads the controller
+   through Linux's evdev interface:
 
      SDL_JOYSTICK_HIDAPI=0 steam
 
-2. In Steam > Settings > Controller, select the physical pad and open Test
-   Device Inputs. Look for Xbox Elite Wireless Controller Series 2 or Xbox
-   One Elite 2 Controller, then press each paddle. If they mirror face buttons,
-   try the controller's default profile with the profile LEDs off. When all
-   four register individually and Steam shows the Elite 2, continue to step 5.
-3. If Steam still shows a generic layout or omits the paddles, add the Elite 2
-   mapping directly to Steam's config/config.vdf.
+2. Open Steam > Settings > Controller, select the physical pad, and open Test
+   Device Inputs. Look for Xbox Elite Wireless Controller Series 2 or Xbox One
+   Elite 2 Controller, then test each paddle. If paddles mirror face buttons,
+   switch to the controller's default profile (profile LEDs off). If all four
+   paddles register separately and Steam shows the Elite 2 name, jump to step 5.
+3. If Steam still shows a generic pad or hides the paddles, add the Elite 2
+   mapping directly to Steam's config/config.vdf:
 
-   a. Find the SDL Mapping entry for the physical pad in logs/controller.txt
-      under the Steam installation (usually ~/.local/share/Steam). The tested
-      setup reports 045e:0b22 and SDL GUID 050018dc5e040000220b000030110000.
-      Use the row below only for that layout. If the GUID differs, use a
-      mapping for your driver and firmware. Steam's virtual Xbox 360 pad
-      supplies grip rumble and has no independent paddle inputs to map.
-   b. Fully exit Steam and back up config/config.vdf. Open the file and find
-      the quoted value of "SDL_GamepadBind". Replace the row for the matching
-      GUID, or add it on its own line inside that same quoted value. Preserve
-      the surrounding quotes and other controller rows. If the key is absent,
-      add "SDL_GamepadBind" "<mapping row>" inside "InstallConfigStore",
-      replacing <mapping row> with the full line below.
+   a. Find the physical pad's SDL Mapping entry in logs/controller.txt under
+      your Steam folder (usually ~/.local/share/Steam). The tested setup reports
+      045e:0b22 and SDL GUID 050018dc5e040000220b000030110000. Use the row
+      below only for that exact GUID; if yours differs, use a mapping matching
+      your driver and firmware. Steam's virtual Xbox 360 pad provides grip
+      rumble only and has no independent paddles to map.
+   b. Exit Steam completely and back up config/config.vdf. Find the quoted
+      "SDL_GamepadBind" value and replace the row for that GUID, or add it on
+      its own line inside the same quotes while keeping other rows intact. If
+      the key is missing, add "SDL_GamepadBind" "<mapping row>" inside
+      "InstallConfigStore" using the full line below:
 
      050018dc5e040000220b000030110000,Xbox Elite Wireless Controller Series 2,a:b0,b:b1,x:b2,y:b3,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b10,leftshoulder:b4,rightshoulder:b5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,paddle1:b12,paddle2:b11,paddle3:b14,paddle4:b13,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,
 
-4. Restart Steam with SDL_JOYSTICK_HIDAPI=0 steam and repeat the input test.
-   Confirm the Elite 2 name and four distinct paddle inputs. Steam uses the
-   physical device ID to identify the model. The saved mapping supplies the
-   Elite layout and tells Steam which input belongs to each paddle. If the
-   physical pad still reports 045e:028e in Steam's log, check the Linux driver
-   and which device Steam opened before trying another mapping.
-5. In the Steam Library, open Elite Dangerous > Properties > Controller and
-   enable Steam Input. Open the game's Controller Layout > Edit Layout >
-   Buttons and assign each detected grip or paddle. To give a paddle its own
-   game action, map it to a keyboard key and bind that key in Elite's controls.
-   Test all four assignments in game. Elite can still show an Xbox 360 pad
-   because Steam Input provides the game's virtual Xbox controller.
+4. Restart Steam with SDL_JOYSTICK_HIDAPI=0 steam and repeat Test Device Inputs
+   to confirm the Elite 2 name and four separate paddle inputs. Steam detects
+   the model from the physical device ID, and the saved row maps each paddle.
+   If Steam's log still shows 045e:028e, check your Linux driver and which
+   device Steam opened before trying another mapping.
+5. In your Steam Library, open Elite Dangerous > Properties > Controller and
+   enable Steam Input. Open Controller Layout > Edit Layout > Buttons to assign
+   each paddle. To bind a paddle to its own game action, map it to a keyboard
+   key and bind that key in Elite's controls. Test all four paddles in game.
+   Elite may still display an Xbox 360 controller because Steam Input presents
+   a virtual Xbox pad to the game.
 
-To use the same settings when starting Steam from the desktop, add
+To apply this automatically when launching Steam from the desktop, add
 SDL_JOYSTICK_HIDAPI=0 to ~/.config/environment.d/90-xbox-elite-series-2.conf.
 The tested setup also sets SDL_GAMECONTROLLERCONFIG="<mapping row>" in that
-file, using the full one-line mapping from step 3 inside the quotes. Sign out
-and back in to apply these settings. They apply to SDL apps launched in your
-desktop session.
+file using the full one-line mapping from step 3. Sign out and back in for the
+environment change to take effect across desktop SDL apps.
 
-To undo the persistent Steam setup, remove the settings you added, then sign
-out and back in. Restore your config.vdf backup if you edited it.
+To undo persistent Steam changes, delete the lines you added, sign out and back
+in, and restore your config.vdf backup if you edited it.
 
 Valve's Linux device rules
 https://github.com/ValveSoftware/steam-devices/blob/master/60-steam-input.rules#L906
@@ -224,17 +220,19 @@ Valve's Steam Input layout guide
 https://partner.steamgames.com/doc/features/steam_controller/getting_started_for_players
 
 SUPPORTED GAME
-Reference verified EliteDangerous64.exe SHA-256 (build 2026.10.23.334925):
+Reference verified EliteDangerous64.exe (build 2026.10.23.334925) SHA-256:
 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
-Check from the EXE folder: sha256sum EliteDangerous64.exe
-The runtime resolves hooks dynamically via PE tables and masked signature
-scanning so compatible updates can continue working, and fails closed if core
-signatures or converter math change.
-This package includes the capability-aware OpenXR output layers.
-Physical VR output and end-to-end headset gameplay remain untested.
+
+Verify from the EXE folder:
+  sha256sum EliteDangerous64.exe
+
+NHOE resolves hooks dynamically through PE tables and masked signature scans so
+compatible game updates keep working, failing closed if core signatures or
+converter math change. This package includes both OpenXR layers; physical VR
+headset gameplay remains untested.
 
 UNINSTALL
-Close the game/launcher. Restore your original Steam Launch Options. If you
-registered OpenXR, remove only our registration as described below.
-Remove the files you copied and restore your backups. Keep pre-existing
-configuration and preserved bootstrap DLLs. manifest.json lists our hashes.
+Close Elite and the launcher. Restore your original Steam Launch Options. If
+you registered OpenXR, remove only our registration using the steps below.
+Delete the copied mod files and restore your backups, keeping pre-existing
+configs and preserved bootstrap DLLs. manifest.json lists our file hashes.

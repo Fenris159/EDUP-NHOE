@@ -1,97 +1,97 @@
-EDUP - NHOE 0.13.0 - MAC / CROSSOVER DRAG-AND-DROP
+EDUP - NHOE 0.13.0 - MAC / CROSSOVER MANUAL INSTALL
 
-The native four-motor companion requires macOS 11.3 or newer. Its universal
-binary supports Apple silicon and Intel. A tester felt rumble in an Intel
-bottle with the controller in XInput mode. Native four-motor playback and
-ARM/FEX rumble still need hardware confirmation.
+The native four-motor companion requires macOS 11.3 or newer and ships as a
+universal Apple silicon / Intel binary. A tester felt XInput rumble in an Intel
+bottle. Native four-motor playback and ARM/FEX rumble still need hardware
+confirmation.
 
 INSTALL
-1. Close Elite and the Frontier launcher. In CrossOver, select Elite's bottle
-   and use Open C: Drive. Find the folder containing EliteDangerous64.exe,
-   normally Products/elite-dangerous-odyssey-64. Back up matching mod files.
-2. Check for an existing dinput8.dll before copying. If it belongs to another
-   mod or a chained installation, keep it in place and stop here. For a
-   standalone install or upgrade from this Mac package, copy the five loose
-   files and ed-macos-haptics.app from Copy-to-game beside EliteDangerous64.exe.
-   Keep the app intact and retain your existing nhoe.ini.
-3. In the SAME bottle, open Wine Configuration (Control Panels), Libraries.
-   Add/select dinput8, click Edit, choose Native then Builtin, and save.
-   Record any previous override before changing it. An existing correct
-   override does not need to be changed again.
-4. Connect your controller in its default XInput mode. Choose an Output value
-   from RECOMMENDED CONFIGURATION and set it under [Controller] in
-   nhoe.ini. Use the configuration beside EliteDangerous64.exe.
-5. For Output=auto or Output=macos, open ed-macos-haptics.app in Finder once.
-   The capability check allows up to three seconds for discovery and sends no
-   vibration. If macOS blocks the ad hoc signed app, use System Settings >
-   Privacy & Security > Open Anyway when offered, then open it again.
-   If it reports zero controllers, choose Retry with the controller active.
-6. Close the capability check and launch Elite normally. The native companion
-   starts automatically when enabled and exits after the game stops responding.
+1. Close Elite Dangerous and the Frontier launcher. In CrossOver, select
+   Elite's bottle, click Open C: Drive, and open the folder containing
+   EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64). Back up
+   any matching mod files.
+2. Check for an existing dinput8.dll. If it belongs to another mod or a chained
+   install, stop and leave it untouched. For a standalone install or an upgrade
+   from this Mac package, copy the five loose files and ed-macos-haptics.app
+   from Copy-to-game beside EliteDangerous64.exe. Keep the app bundle intact
+   and keep your existing nhoe.ini.
+3. In the SAME bottle, open Wine Configuration (Control Panels) > Libraries.
+   Select or add dinput8, click Edit, choose Native then Builtin, and save.
+   Note any prior override before changing it; if it already says Native then
+   Builtin, leave it as is.
+4. Connect your controller in its default XInput mode. Pick an Output value
+   from RECOMMENDED CONFIGURATION and set it under [Controller] in the nhoe.ini
+   beside EliteDangerous64.exe.
+5. For Output=auto or Output=macos, open ed-macos-haptics.app once in Finder.
+   Its capability check waits up to three seconds for controller discovery and
+   sends no vibration. If macOS blocks the ad hoc signed app, approve it under
+   System Settings > Privacy & Security > Open Anyway, then open it again. If
+   it reports zero controllers, wake the controller and click Retry.
+6. Close the capability check and launch Elite normally. When enabled, the
+   companion starts automatically and exits after the game closes.
 
-Keep your working Steam Input, controller bindings and graphics setup.
-No d3d11.dll, DXMT, DXVK or ED-UP changes are needed. Leave Wine's XInput
-libraries in use. No additional XInput override or Linux wrapper is needed.
-No Windows driver, Bluetooth scanner, input mapper or service is installed.
+Keep your existing Steam Input, controller bindings, and graphics setup (DXMT,
+DXVK, d3d11.dll, and ED-UP need no changes). Leave Wine's XInput libraries as
+default. No extra XInput override, Linux wrapper, Windows driver, Bluetooth
+scanner, input mapper, or background service is required.
 
 RECOMMENDED CONFIGURATION
-Edit the existing [Controller] section. Add it if missing. Set one Output value
-and fully restart Elite after each change.
+Edit [Controller] in nhoe.ini (add the section if missing), set one Output
+value, and fully restart Elite after any change.
 
-Use DeviceId=auto for the native macOS companion. A saved win: ID identifies a
-GameInput device inside the bottle and selects its output directly. A Linux
-device ID has no matching endpoint in CrossOver.
+Keep DeviceId=auto for the native macOS companion. A saved win: ID targets a
+GameInput device inside the bottle directly; a Linux device ID has no matching
+endpoint in CrossOver.
 
-  Intel/Rosetta bottle, or a setup that already works with auto
+  Intel/Rosetta bottle (or any setup already working with auto):
     Output=auto
-    Start here for native four-motor output with GameInput and XInput available
-    as fallbacks. This is the packaged default.
+    Tries native four-motor Core Haptics with GameInput and XInput fallback.
+    This is the packaged default.
 
-  Apple silicon ARM/FEX bottle, or GameInput fails during startup
+  Apple silicon ARM/FEX bottle (or when GameInput fails on startup):
     Output=macos
-    Start here to try native four-motor output with two-motor XInput fallback.
-    This mode skips GameInput. ARM/FEX game-side haptics are experimental.
+    Tries native four-motor Core Haptics with two-motor XInput fallback,
+    skipping GameInput. ARM/FEX game-side haptics remain experimental.
 
-  Two-motor compatibility test, or isolating native companion issues
+  Two-motor compatibility test (or isolating companion issues):
     Output=xinput
-    Use XInput vibration only. This skips GameInput and the native companion.
-    In the ARM/FEX bottle, this tests the game's two-motor route on its own.
+    Uses XInput vibration only, skipping both GameInput and the native
+    companion. On ARM/FEX, this tests the game's two-motor path alone.
 
-Keep the controller in XInput mode for all three settings. The Output setting
-changes vibration only. In the reported DInput tests on both bottle engines,
-Elite loaded the controller bindings while the buttons and sticks stayed
-inactive with or without this mod. Switch the controller back to XInput before
-testing vibration.
+Leave the controller in XInput mode for all three modes—Output changes only
+vibration. In DInput tests on both bottle engines, Elite loaded bindings while
+buttons and sticks stayed inactive even without this mod.
 
 NATIVE FOUR-MOTOR OUTPUT
-The native companion queries Apple's GameController framework. For automatic
-selection, it requires exactly one visible native controller with an Xbox
-profile, four advertised individual actuator locations, four working engines,
-and a single gamepad at XInput index 0. Multiple controllers or virtual
-duplicates keep native output unselected. A virtual XInput device can still
-meet the single-device check while macOS exposes a different physical pad.
+The native companion queries Apple's GameController framework. Automatic
+selection requires all of the following:
+- Exactly one visible native controller with an Xbox profile.
+- Four advertised individual actuator locations and four working engines.
+- Exactly one gamepad at XInput index 0.
 
-Channels map separately: low-frequency body to left handle, high-frequency
-body to right handle, left trigger to left trigger, right trigger to right
-trigger. The companion uses Core Haptics; it does not route triggers through
-XInput or invent missing actuator capabilities. Bluetooth/USB support depends
-on what macOS exposes. A mask of 15 means all four locations were advertised;
-it does not by itself prove physical vibration.
+Multiple controllers or virtual duplicates keep native output unselected. Note
+that a virtual XInput device can still satisfy the single-device check while
+macOS exposes a different physical pad.
 
-The bridge does not read buttons, axes, poses or trigger pressure, change
-bindings/player indices, or request controller input focus. Controller
-connection notifications and metadata are used only for output selection.
-It omits VR adapters, OpenXR registration and Linux HID/xpadneo code.
+Channels map one-to-one: low-frequency grip to left handle, high-frequency grip
+to right handle, left trigger to left trigger, and right trigger to right
+trigger. Core Haptics never routes triggers through XInput or invents missing
+actuators. USB and Bluetooth support depend on what macOS exposes. A mask of 15
+means macOS advertised all four locations—it does not guarantee physical motion.
+
+The bridge never reads buttons, axes, poses, or trigger pressure, changes
+bindings or player indices, or requests input focus. It uses connection
+metadata only for output selection and omits VR adapters, OpenXR registration,
+and Linux HID/xpadneo code.
 
 FALLBACK AND SAFETY
-There is a brief quiet interval during provider changes. Frames expire,
-requests are finite, and loss of the game heartbeat stops the companion.
-Repeated playback errors back off and eventually disable native attempts
-until a controller reconnect or game restart, preserving fallback usability.
-No per-session gameplay timer limits haptics.
+Provider transitions include a brief quiet pause. Frames expire, pulses stay
+bounded, and losing the game heartbeat stops the companion. Repeated playback
+errors back off and eventually disable native attempts until reconnect or
+restart so fallback stays usable. No session timer caps gameplay haptics.
 
 SETTINGS
-The supplied nhoe.ini includes:
+The packaged nhoe.ini includes:
   [OnFoot]
   Enabled=1
   Strength=60
@@ -103,102 +103,106 @@ The supplied nhoe.ini includes:
   Strength=60
   [Controller]
   Output=auto
-Use RECOMMENDED CONFIGURATION to select the Output value for your bottle.
-SCO feedback is enabled at 60%, including with a preserved older INI.
-It hooks the game's native Wwise SCOBoost switch and Supercruise_SCOInterference
-parameter directly (no Status.json polling). Engagement shakes the main motors
-unevenly and settles over 2.5 seconds, with dynamic turbulence as interference
-rises. Disengagement gives a smooth 2.5-second slowdown in supercruise.
-To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI.
+
+- SCO: Enabled at 60%, even with a preserved older INI. It hooks Wwise's native
+  SCOBoost switch and Supercruise_SCOInterference RTPC directly (no Status.json
+  polling). Engagement shakes the grips unevenly over 2.5 s with rising
+  interference turbulence; disengagement slows smoothly over 2.5 s. Adjust with
+  [SCO] Enabled=0 or Strength=0..100.
+- Native-only mode: Set Enabled=0 in [OnFoot], [ShipCombat], [SCO], [Space],
+  and [SRV], then restart Elite.
+- Noise floor and gait: Frontier's <= 0.05 PC noise floor stays intact so
+  distant exterior traffic remains quiet while docked. Walking stays silent;
+  mapped running and sprinting stay enabled.
 
 SHIP WEAPONS
-The mod adds ship-size-aware main-motor and optional trigger feedback for
-matched ship weapon cues. It uses a sustained effect for beams, a pulse for
-each multicannon shot and shorter or heavier pulses for other weapon families.
-Physical calibration and inferred variants still need gameplay verification.
+EDUP adds hull-size-scaled grip and optional trigger feedback for matched ship
+weapons: sustained vibration for beams, per-shot pulses for multicannons, and
+tuned pulses for other weapon families. Physical calibration still needs live
+gameplay testing.
 
 All 22 verified audio-only Cannon, Railgun, and Guardian Gauss/Shard Cannon
-variants are reconnected to their existing authored Motion at native gain
-(scaled by ship hull size). Any positive ShipCombat Strength enables these
-corrections. Strength=0 disables them. Positive strength values scale the added
-weapon patterns, while the linked authored cues retain native gain.
+variants also reconnect to their authored Motion cues at native gain (scaled by
+hull size). Any positive [ShipCombat] Strength enables these relinks while
+scaling only the added weapon patterns; Strength=0 disables them.
 
-New INI files enable ship feedback at 60%. If you kept an existing INI,
-add this section and restart Elite:
+New INI files enable [ShipCombat] at 60%. With an older INI, add this block
+and restart Elite (or set Enabled=0 to turn it off):
 
   [ShipCombat]
   Enabled=1
   Strength=60
 
-Set ShipCombat Enabled=0 to turn it off. For authored effects only, set
-Enabled=0 under [OnFoot], [ShipCombat], [SCO], [Space] and [SRV] and restart.
-Frontier's native <= 0.05 PC converter noise floor is preserved to keep distant
-unattached exterior traffic quiet while docked.
-Walking contacts stay disabled; running/sprinting remain enabled where mapped.
-
 DIAGNOSTICS
-Opening the app manually shows the detected device, controller count, actuator
-mask and engine readiness. During a normal game launch, check the newest
-session in the bottle's Windows temporary directory:
+Opening ed-macos-haptics.app manually reports the detected device, controller
+count, actuator mask, and engine readiness. During normal play, check the
+newest session folder in the bottle's Windows temp directory:
   %TEMP%\EDRumbleRestoration\<session>\restoration-status.json
   %TEMP%\EDRumbleRestoration\<session>\macos-haptics-status.json
-After a companion restart, macos_status_file in restoration-status.json points
-to the newer companion's numbered status file.
-Each launch keeps the four newest inactive sessions alongside the current one
-and removes older mod logs. Save a copy of a session if you need it later.
-The host reports macos-corehaptics when native output is active, macos-handoff
-during a transition, or gameinput/xinput during fallback.
-macos_helper_polls > 0 confirms the companion connected to this game session.
-startup_stage and the hook errors show where initialization stopped.
-output_restore_error reports whether a game output slot still needs cleanup
-after shutdown. The stopped proxy keeps forwarding calls if cleanup fails.
-gameinput_attempted marks when startup reaches the GameInput load attempt.
-For Output=macos or Output=xinput, expect gameinput_attempted=0. For
-Output=xinput, the native companion status file is absent by design.
 
-Native status codes: 0 = no current error (also check ready); 1 = no native controller;
-2 = multiple controllers; 3 = sole controller is not Xbox;
-4 = missing individual actuators; 5 = engine/playback failure.
+Each launch keeps the current session and the four newest inactive sessions,
+removing older mod logs. Copy a session folder if you want to keep it. After a
+companion restart, macos_status_file in restoration-status.json points to the
+newer numbered status file.
+
+Key fields in restoration-status.json:
+- output: macos-corehaptics (native active), macos-handoff (transitioning), or
+  gameinput / xinput (fallback).
+- macos_helper_polls > 0: confirms the companion connected to this session.
+- startup_stage and hook errors: show where initialization stopped.
+- output_restore_error: notes if a game output slot failed cleanup on exit
+  (the stopped proxy keeps forwarding calls when cleanup fails).
+- gameinput_attempted: 0 for Output=macos or Output=xinput (for Output=xinput,
+  macos-haptics-status.json is absent by design).
+
+Native status codes in macos-haptics-status.json:
+  0 = no current error (also check ready)
+  1 = no native controller
+  2 = multiple controllers
+  3 = sole controller is not Xbox
+  4 = missing individual actuators
+  5 = engine or playback failure
+
 failed_actuator uses 1/2 for handles and 3/4 for triggers. Engine errors and
-stop reasons are included. API success and frame counts are submission
-observations, not measurements of physical motors.
+stop reasons appear alongside frame counts. API success proves submission only,
+not physical motor movement.
 
-On ARM CrossOver, the verified game image can supply read/execute trampoline
-space if MinHook cannot allocate nearby. minhook_fallback_slots counts the
-slots in use. If the motor-sender hook still cannot allocate its trampoline,
-the game can use the verified audio frame callback. A headroom_frame_slot
-value of 1 records that fallback. A headroom value of 1 indicates that the cap
-for both authored main-motor channels is active. Check output and
-macos_helper_polls to see which route is active.
-Authored trigger negotiation requires the regular hook path.
-headroom_minhook_status records the original MinHook result.
-headroom_frame_slot_rollback_error reports a callback or page protection
-that could not be restored during startup rollback.
+ARM CrossOver hook fields:
+- minhook_fallback_slots: count of verified game-image read/execute padding
+  slots used when MinHook cannot allocate nearby.
+- headroom_frame_slot=1: records fallback to the verified audio frame callback
+  when the motor-sender hook cannot allocate its trampoline.
+- headroom=1: confirms the authored main-motor cap is active (authored trigger
+  negotiation still requires the regular hook path).
+- headroom_minhook_status: original MinHook error code.
+- headroom_frame_slot_rollback_error: flags a callback or page protection that
+  failed to restore during startup rollback.
 
-If you selected auto or macos and the native status file is missing, check
-first-launch app approval and macos_launch_error in restoration-status.json.
-If controls fail in XInput mode, compare one launch with dinput8 set to
-Builtin (Wine) in the same bottle. This bypasses the mod. Restore Native then
-Builtin afterward.
+Troubleshooting:
+- If Output=auto or macos produces no native status file, check first-launch
+  app approval and macos_launch_error in restoration-status.json.
+- If controls break in XInput mode, test one launch with dinput8 set to
+  Builtin (Wine) in the same bottle to bypass the mod, then restore Native then
+  Builtin afterward.
 
-For feedback, share the two status files if available and name any missing
-file. Include the selected Output value, Mac model and CPU, macOS and
-CrossOver versions, bottle engine, controller model and connection, Steam
-Input state, and the action tested.
+When reporting feedback, attach both status files (or note any missing file)
+plus your Output value, Mac model and CPU, macOS and CrossOver versions, bottle
+engine, controller model and connection, Steam Input state, and tested action.
 
 SUPPORTED GAME
-Reference verified EliteDangerous64.exe version: 2026.10.23.334925
-Reference SHA-256:
+Reference verified EliteDangerous64.exe (build 2026.10.23.334925) SHA-256:
 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
-The runtime resolves hooks dynamically via PE tables and masked signature
-scanning and fails closed if core signatures or converter math change.
-ARM64EC/FEX game-side hook compatibility remains experimental.
+
+NHOE resolves hooks dynamically through PE tables and masked signature scans,
+failing closed if core signatures or converter math change. ARM64EC/FEX
+game-side hook compatibility remains experimental.
 
 UNINSTALL
-Close Elite and the launcher, allow the companion to exit, then remove the
-five supplied loose files and native app, except pre-existing configuration
-you kept. Restore backed-up files and the previous dinput8 override (or remove
-the new override if none existed). manifest.json lists supplied file hashes.
+Close Elite and the launcher and wait for the companion to exit. Delete the
+five supplied loose files and ed-macos-haptics.app (keeping any pre-existing
+config you preserved). Restore backed-up files and revert the dinput8 override
+in Wine Configuration (or remove it if none existed). manifest.json lists all
+supplied file hashes.
 
 REFERENCES
 Apple controller haptics: https://developer.apple.com/videos/play/wwdc2020/10614/

@@ -2,10 +2,11 @@
 
 ## 0.13.0-preview.3
 
-- Add a Controller tab in the desktop installer to list, vibrate-test, and save a specific physical gamepad (`[Controller] DeviceId`) on Windows and Linux/Proton, plus an in-app Xbox Elite Series 2 Bluetooth and Steam Input paddle setup guide on Linux.
-- Guard SteamVR auto-launch and the SteamVR companion against OpenComposite and other non-SteamVR OpenVR runtimes on both Windows and Linux without probing `VR_IsHmdPresent`.
-- Fix focus-loss vibration silencing on Wwise slot 1, explicit saved-controller quieting when disconnected, latched 0–100 RTPC scaling at low percentages, NPC/failed stop-event isolation, and startup/shutdown race and lock-ordering hazards across the runtime, Linux controller relay, macOS companion, OpenXR layer, and Meta VR adapter.
-- Harden the desktop installer and Linux packaging: drain background jobs cleanly on exit, cache per-frame filesystem checks, run Linux file pickers asynchronously, fix Windows DPI rescaling and VDF quoted keys, pin the AppImage runtime to an immutable release, and fix AUR version sorting and license metadata.
+- Add a **Controller** tab in the desktop installer to list, vibrate-test, and save a physical gamepad (`[Controller] DeviceId`) on Windows and Linux/Proton, plus an in-app Linux guide for Xbox Elite Series 2 Bluetooth and Steam Input paddles.
+- Guard SteamVR auto-launch and the SteamVR companion against OpenComposite and other non-SteamVR OpenVR runtimes on Windows and Linux without probing `VR_IsHmdPresent`.
+- Fix runtime haptics edge cases: silence Wwise slot 1 on focus loss, keep an unavailable saved controller quiet, handle low 0–100 RTPC percentages accurately, and isolate NPC or failed stop events.
+- Fix startup/shutdown races and lock-ordering hazards across the core runtime, Linux controller relay, macOS companion, OpenXR layer, and Meta VR adapter.
+- Harden the desktop installer and Linux packaging: drain background jobs on exit, cache per-frame filesystem checks, run Linux file pickers asynchronously, fix Windows DPI rescaling and VDF quoted keys, pin the AppImage runtime to an immutable release, and fix AUR version sorting and license metadata.
 
 ## 0.13.0-preview.2
 

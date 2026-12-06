@@ -1,114 +1,117 @@
-EDUP - NHOE 0.13.0 - WINDOWS DRAG-AND-DROP
+EDUP - NHOE 0.13.0 - WINDOWS MANUAL INSTALL
 
 INSTALL
-1. Close Elite and the Frontier launcher. Find the folder containing
-   EliteDangerous64.exe, normally Products/elite-dangerous-odyssey-64.
-2. Back up any existing files with the same names before copying. Copy the
-   CONTENTS of Copy-to-game into that folder. Keep the ed-vr-haptics subfolder
-   intact. Keep your existing nhoe.ini if you have one.
-3. Connect your headset normally and launch Elite in VR. The proxy starts
-   the SteamVR companion automatically, or uses the game's existing Meta
-   session. Do not start the companion or GameInput helper yourself.
+1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
+   EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64).
+2. Back up any existing files with matching names, then copy the CONTENTS of
+   Copy-to-game into that folder. Keep the ed-vr-haptics subfolder intact and
+   keep your existing nhoe.ini if you have one.
+3. Connect your controller or VR headset normally and launch Elite. The proxy
+   starts the SteamVR companion automatically or attaches to the game's Meta
+   session. Do not start the companion or GameInput helper manually.
 
 CONTROLLER PICKER
-In the desktop installer, open Controller, choose a connected pad and click
-Test vibration. Save selection writes [Controller] DeviceId in nhoe.ini, or
-queues the write for first installation. Reopen the installer to change the
-choice. Restart Elite to use the new setting. Automatic follows slot 0.
-A saved device stays quiet when unavailable.
+In the desktop installer, open the Controller tab, select a connected gamepad,
+and click Test vibration. Click Save selection to write [Controller] DeviceId
+to nhoe.ini (or queue it for first install). Reopen the installer to change it,
+then restart Elite. DeviceId=auto follows XInput slot 0; a saved device stays
+quiet when unavailable.
+
 The Windows picker lists vibration devices exposed by Microsoft GameInput.
-The connection type and installed driver determine which motors are available.
-For controllers without a serial number, Windows can identify the device by
-its connection path. Reselect the controller after moving ports or swapping
-identical devices.
+Available motors depend on the connection type and driver. For controllers
+without a serial number, Windows may identify the pad by its USB port—reselect
+it if you move ports or swap identical controllers.
 
 EXISTING PROXY
-The default dinput8.dll is for a clean install without another DirectInput mod.
-If upgrading OUR existing chain installation, use Existing-chain/dinput8.dll
-instead of Copy-to-game/dinput8.dll. Keep ed_rumble_dinput8_previous.dll and
-elite_dinput8.dll. The chain DLL requires that preserved bootstrap dependency.
-Do not overwrite an unrelated dinput8.dll: this package does not merge mods.
-Back up the previous proxy and restore it when uninstalling.
+Use the default Copy-to-game/dinput8.dll for a clean install with no other
+DirectInput mod.
+
+If you are upgrading OUR existing chain install, use
+Existing-chain/dinput8.dll instead, and keep ed_rumble_dinput8_previous.dll and
+elite_dinput8.dll intact. Do not overwrite an unrelated dinput8.dll—this
+package does not merge mods. Back up any existing proxy so you can restore it on
+uninstall.
 
 OPENXR
-SteamVR/Meta detection needs no installer configuration on Windows.
-OpenXR is different: its loader must discover our layer before detection can
-run. Copying the layer DLL does not register it. If you use an OpenXR frontend,
-follow the one-time Windows registration section below. No runtime switching
-or controller binding edits are needed. It is not required for SteamVR/Meta.
+SteamVR and legacy Meta detection work automatically on Windows. OpenXR is
+different: the loader must discover our layer before detection runs, and
+copying the DLL alone does not register it.
+
+If you use an OpenXR frontend, run the one-time Windows registration commands
+below. Registration does not switch VR runtimes or alter controller bindings,
+and SteamVR/Meta users can skip it.
 
 FILES
-Copy-to-game contains the proxy, Microsoft's two unmodified GameInput files,
-the added-effect settings and ONE support folder. Windows binaries only.
-Resources inside the support folder are the companion's vibration bindings;
-leave them together. Our Meta adapter is compiled into the proxy.
-No installer, Python or background service is needed for the Windows package.
+Copy-to-game includes the proxy, Microsoft's two unmodified GameInput files,
+nhoe.ini, and the ed-vr-haptics folder (Windows binaries only). Keep the
+resources inside ed-vr-haptics together—they hold the companion's vibration
+bindings. The Meta adapter is compiled into the proxy. No installer, Python, or
+background service is needed.
 
 DIAGNOSTICS
 Find restoration-status.json in the newest session under
-%TEMP%\EDRumbleRestoration. Each launch keeps the four newest inactive
-sessions alongside the current one and removes older mod logs. Save a copy
-of a session if you need it later.
+%TEMP%\EDRumbleRestoration. Each launch keeps the current session and the four
+newest inactive sessions, removing older mod logs. Copy a session folder if you
+want to keep it.
 
 TRIGGER ROUTING
-OpenXR sends trigger channels separately when the game's existing negotiated
-Touch Pro profile and output bindings expose them. Each unavailable trigger
-falls back into its own hand. SteamVR/OpenVR and legacy Meta use hand-level
-blending. Thumb actuators are unused. Simple OpenXR vibration lets the runtime
-choose frequency. No button, axis, pose or trigger-pressure input is read.
-The OpenXR instance API version and enabled extension list are preserved.
+OpenXR drives impulse triggers separately when the game's negotiated Touch Pro
+profile and output bindings expose them. Any unavailable trigger falls back to
+its matching hand. SteamVR and legacy Meta blend trigger cues into each hand.
+Thumb actuators stay unused, and simple OpenXR vibration lets the runtime pick
+frequency. The bridge never reads buttons, axes, poses, or trigger pressure,
+and keeps the OpenXR API version and extension list unchanged.
 
 SETTINGS
-nhoe.ini enables the added effects at 60% on a clean install.
-SCO feedback is enabled at 60%, including with a preserved older INI.
-It hooks the game's native Wwise SCOBoost switch and Supercruise_SCOInterference
-parameter directly (no Status.json polling). Engagement shakes the main motors
-unevenly and settles over 2.5 seconds, with dynamic turbulence as interference
-rises. Disengagement gives a smooth 2.5-second slowdown in supercruise.
-To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI.
+A clean install ships nhoe.ini with added effects at 60%.
+
+- SCO: Enabled at 60%, even with a preserved older INI. It hooks Wwise's native
+  SCOBoost switch and Supercruise_SCOInterference RTPC directly (no Status.json
+  polling). Engagement shakes the grips unevenly over 2.5 s with rising
+  interference turbulence; disengagement slows smoothly over 2.5 s. Adjust with
+  [SCO] Enabled=0 or Strength=0..100.
+- Native-only mode: Set Enabled=0 in [OnFoot], [ShipCombat], [SCO], [Space],
+  and [SRV], then restart Elite.
+- Controller fallback: Defaults to [Controller] Output=auto (GameInput with
+  XInput fallback). Set Output=xinput and restart to force two-motor XInput for
+  troubleshooting. Input and bindings stay unchanged.
+- On-foot gait: Walking stays silent; running and sprinting trigger contacts
+  above native humanoid-speed 2.0 (unknown gait stays silent). This inferred
+  threshold and surface coverage still need gameplay feedback.
+- VR: Scales initial output to 60% without reading input or requesting focus.
 
 SHIP WEAPONS
-The mod adds ship-size-aware main-motor and optional trigger feedback for
-matched ship weapon cues. It uses a sustained effect for beams, a pulse for
-each multicannon shot and shorter or heavier pulses for other weapon families.
-Physical calibration and inferred variants still need gameplay verification.
+EDUP adds hull-size-scaled grip and optional trigger feedback for matched ship
+weapons: sustained vibration for beams, per-shot pulses for multicannons, and
+tuned pulses for other weapon families. Physical calibration still needs live
+gameplay testing.
 
 All 22 verified audio-only Cannon, Railgun, and Guardian Gauss/Shard Cannon
-variants are reconnected to their existing authored Motion at native gain
-(scaled by ship hull size). Any positive ShipCombat Strength enables these
-corrections. Strength=0 disables them. Positive strength values scale the added
-weapon patterns, while the linked authored cues retain native gain.
+variants also reconnect to their authored Motion cues at native gain (scaled by
+hull size). Any positive [ShipCombat] Strength enables these relinks while
+scaling only the added weapon patterns; Strength=0 disables them.
 
-New INI files enable ship feedback at 60%. If you kept an existing INI,
-add this section and restart Elite:
+New INI files enable [ShipCombat] at 60%. With an older INI, add this block
+and restart Elite (or set Enabled=0 to turn it off):
 
   [ShipCombat]
   Enabled=1
   Strength=60
 
-Set ShipCombat Enabled=0 to turn it off. For authored effects only, set
-Enabled=0 under [OnFoot], [ShipCombat], [SCO], [Space] and [SRV] and restart.
-Haptic output defaults to [Controller] Output=auto (GameInput with XInput
-fallback). Set Output=xinput and restart Elite to force the two-motor fallback
-for troubleshooting. This does not change controller input or bindings.
-Walking vibration is disabled. Running/sprinting contacts retain feedback
-when native humanoid-speed metadata exceeds 2.0. This inferred gait boundary
-and surface coverage need gameplay feedback; unknown gait stays silent.
-VR output is initially scaled to 60%. Existing controls remain in use:
-the bridge does not read buttons, axes or poses, or request input focus.
-
 SUPPORTED GAME
-Reference verified EliteDangerous64.exe SHA-256 (build 2026.10.23.334925):
+Reference verified EliteDangerous64.exe (build 2026.10.23.334925) SHA-256:
 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
-Check with PowerShell: (Get-FileHash .\EliteDangerous64.exe).Hash
-The runtime resolves hooks dynamically via PE tables and masked signature
-scanning so compatible updates can continue working, and fails closed if core
-signatures or converter math change.
-This package includes the capability-aware OpenXR output layer.
-Physical VR output and end-to-end headset gameplay remain untested.
+
+Verify in PowerShell:
+  (Get-FileHash .\EliteDangerous64.exe).Hash
+
+NHOE resolves hooks dynamically through PE tables and masked signature scans so
+compatible game updates keep working, failing closed if core signatures or
+converter math change. This package includes the capability-aware OpenXR layer;
+physical VR headset gameplay remains untested.
 
 UNINSTALL
-Close the game/launcher. If you registered OpenXR, remove only our registration
-as described below. Remove the files you copied and restore your
-backups. Keep pre-existing configuration and preserved bootstrap DLLs.
-manifest.json lists the supplied file hashes for identifying our files.
+Close Elite and the launcher. If you registered OpenXR, remove only our
+registration using the steps below. Delete the copied mod files and restore
+your backups, keeping pre-existing configs and preserved bootstrap DLLs. Use
+manifest.json to check exact supplied file hashes.

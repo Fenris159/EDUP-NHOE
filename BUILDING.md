@@ -1,6 +1,13 @@
 # Building EDUP - NHOE
 
-The Windows runtime currently requires a 64-bit MinGW-w64 C++17 compiler. Native Linux VR components use a C++17 compiler. CMake 3.20+, Ninja and Python 3.10+ are used below. Required SDK files are pinned under `third_party`; no game installation is needed to build or run the synthetic tests.
+## Prerequisites
+
+- **Build tools:** CMake 3.20+, Ninja, and Python 3.10+.
+- **Native Linux VR & tests:** A C++17 compiler.
+- **Windows runtime & VR:** A 64-bit MinGW-w64 C++17 toolchain (`cmake/mingw64.cmake`).
+- **macOS companion:** macOS with Xcode command-line tools.
+
+Required SDK files live pinned under `third_party/`. You do not need an Elite Dangerous installation to build or run the synthetic test suites.
 
 ## Native policy and OpenXR tests
 
@@ -10,11 +17,11 @@ cmake --build build/native --parallel 2
 ctest --test-dir build/native --output-on-failure
 ```
 
-These tests use synthetic events, clocks, API interfaces and runtime data. They do not send vibration or require a headset, controller or game process.
+This suite uses synthetic events, clocks, API stubs, and runtime data. It sends no vibration and requires no headset, controller, or game process.
 
 ## Windows gamepad runtime
 
-On Linux, install the MinGW-w64 x64 GCC/G++ toolchain, then:
+On Linux, install the MinGW-w64 x64 GCC/G++ toolchain, then run:
 
 ```sh
 cmake -S . -B build/windows -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -23,11 +30,13 @@ cmake --build build/windows --parallel 2
 python3 tools/verify_windows.py --build build/windows
 ```
 
-The verification command uses Wine and an isolated prefix inside the build directory. Its controller and SDK boundaries are synthetic; it never loads the supplied GameInput runtime. It creates only its own test results and fixture directories.
+`verify_windows.py` runs under Wine in an isolated prefix inside the build directory. Its controller and SDK boundaries are synthetic; it never loads the GameInput redistributable and writes only its own test outputs and fixture directories.
 
-The standalone DLL is `build/windows/restoration-dinput8/dinput8.dll`. The chain variant is `build/windows/restoration-dinput8-chain/dinput8.dll` and requires the explicitly preserved prior bootstrap described in the installation instructions. Do not treat it as an automatic merger for unrelated mods.
+This build produces three proxy DLLs:
 
-The same build creates `build/windows/crossover-dinput8/dinput8.dll`. It uses guarded game-side output slots, a token-authenticated loopback relay to the native Mac companion, and GameInput/XInput fallback. It omits VR and Linux HID compatibility hooks. Owned fixtures cover separate channels, readiness and stop handoffs, source/peer expiry, literal native-launch paths, input preservation and unchanged system XInput code. They do not establish physical Mac output.
+- **Standalone:** `build/windows/restoration-dinput8/dinput8.dll`
+- **Chain:** `build/windows/restoration-dinput8-chain/dinput8.dll` — requires the preserved prior bootstrap described in the install guides; it does not merge unrelated mods automatically.
+- **CrossOver (Mac):** `build/windows/crossover-dinput8/dinput8.dll` — uses guarded game-side output slots, a token-authenticated loopback relay to the native macOS companion, and GameInput/XInput fallback, omitting VR and Linux HID hooks. Fixtures test channel separation, readiness and stop handoffs, expiry, launch paths, input preservation, and unmodified system XInput code, but do not prove physical Mac output.
 
 ## Windows VR build
 
@@ -41,7 +50,7 @@ cmake --build build/vr-windows --parallel 2 --target \
 python3 tools/verify_windows.py --build build/windows --vr-build build/vr-windows
 ```
 
-This produces the game-side VR proxies, SteamVR companion and Windows OpenXR layer. The adapter remains haptic-only; binding/profile handling preserves the application's control setup.
+This builds the game-side VR proxies, SteamVR companion, and Windows OpenXR layer. Every adapter stays haptic-only and leaves the game's input bindings and profiles untouched.
 
 ## Native Linux VR build
 
@@ -51,9 +60,7 @@ cmake --build build/vr-linux --parallel 2
 ctest --test-dir build/vr-linux --output-on-failure
 ```
 
-Release CI builds the native Linux companion and OpenXR layer with the Debian 11
-toolchain in `cmake/steam-runtime.Dockerfile` for Steam Linux Runtime 3.0.
-A local build on a newer distribution can require a newer glibc.
+Release CI builds the native Linux companion and OpenXR layer against Debian 11 (`cmake/steam-runtime.Dockerfile`) for Steam Linux Runtime 3.0. Local builds on newer distributions may link against a newer glibc.
 
 ## Native macOS companion
 
@@ -72,11 +79,11 @@ cmake -DSOURCE_DIR="$PWD" \
   -P cmake/write_provenance.cmake
 ```
 
-CI builds both architectures with Apple's SDK, runs the no-hardware self-test and uploads `mac-native-app` as a tar archive preserving its app layout and signature. The Linux packager can consume that unpacked build directory. Never substitute a Linux executable or claim ad hoc signing is Developer ID notarization. The native helper's physical actuator and background playback behavior need testing on the target Mac.
+CI builds both `arm64` and `x86_64` against Apple's SDK, runs the no-hardware self-test, and uploads `mac-native-app` as a tar archive that preserves the app bundle and signature. The Linux packager consumes that unpacked build directory directly. Never substitute a Linux binary or present ad hoc signing as Developer ID notarization. Physical actuators and background playback still need testing on target Mac hardware.
 
 ## Assemble manual-copy packages
 
-After the builds above:
+After building all four targets above:
 
 ```sh
 python3 tools/package_preview.py \
@@ -85,13 +92,13 @@ python3 tools/package_preview.py \
 python3 tools/verify_release.py --directory dist
 ```
 
-This always creates Windows, Linux/Proton and Mac/CrossOver ZIPs under `dist`, each with `INSTALL.txt`, file hashes, dependency notices and a companion SHA-256 file. All three platforms are validated before any ZIP is written. Windows/Linux include standalone and chain proxies; Mac contains a single gamepad proxy and the universal native haptics app. It reads build artifacts and project resources only and does not locate, launch or install into a game directory. Package assembly is distinct from hardware validation; test custom builds before distributing them.
+`package_preview.py` validates all three platforms before writing any archive, then creates Windows, Linux/Proton, and Mac/CrossOver ZIPs under `dist/` with `INSTALL.txt`, file hashes, dependency notices, and companion SHA-256 files. Windows and Linux archives include standalone and chain proxies; the Mac archive contains the gamepad proxy and universal macOS app. The packager reads only build outputs and repo resources—it never touches a game folder.
 
-Run `python3 verification/package_preview.py` for hermetic checks of the manual archives.
+Run `python3 verification/package_preview.py` for hermetic checks of archive layout and contents. Package verification does not replace hardware testing; test custom builds before distributing them.
 
 ## Build and test the installer
 
-On Linux, install the SDL2, libcurl, OpenSSL, SQLite and GLib development packages. The installer CMake project fetches pinned source archives for Dear ImGui, miniz and nlohmann/json. For a local development build, supply a ZIP with `--from-zip` or choose one in the UI.
+On Linux, install development packages for SDL2 (`>= 2.0.18`), libcurl, OpenSSL, SQLite, and GLib. CMake fetches SHA-256-pinned source archives for Dear ImGui, miniz, and nlohmann/json. For local testing without an embedded archive, pass a manual ZIP via `--from-zip` or pick one in the UI.
 
 ```sh
 cmake -S installer -B build/installer-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -103,15 +110,21 @@ cmake --build build/installer-windows --parallel 2
 xvfb-run -a python3 verification/installer.py build/installer-windows/edup-nhoe-installer.exe --wine
 ```
 
-Run the Linux fixture suite in an isolated environment or with Steam closed. It exercises Steam process checks and edits a synthetic account. The Windows suite uses a new Wine prefix in the build directory.
+Run the Linux fixture suite in an isolated environment or with Steam closed; it checks Steam process detection and edits a synthetic Steam account. The Windows suite runs inside a fresh Wine prefix under the build directory.
 
-## Build and publish the release
+## Build and publish a release
 
-Run Linux release packaging on the Ubuntu 22.04 baseline after assembling the three manual-copy archives. The packaging job builds the portable EXE, AppImage, Debian package, binary tarball and AUR recipe archive.
+Run Linux release packaging on the Ubuntu 22.04 baseline after assembling the three manual ZIPs. This produces the portable Windows EXE, Linux AppImage, Debian `.deb`, Linux binary tarball, and `edup-nhoe-bin` AUR recipe archive:
 
 ```sh
 python3 tools/package_installer.py --directory dist
 python3 tools/verify_release.py --directory dist --with-installers
 ```
 
-The `release-packages` CI job tests the bundled installers and uploads `release-assets`. Use the artifact from the successful `main` run for the release commit. After review and CI, push its lightweight version tag and publish with `python3 tools/verify_release.py --directory dist --publish --notes-file RELEASE-NOTES.txt`. The publisher checks the commit and tag on public `main`, build provenance, CI results and asset checksums.
+The `release-packages` CI job tests the bundled installers and uploads `release-assets`. Publish from the artifact produced by the passing `main` run for the release commit: push the lightweight version tag, then run:
+
+```sh
+python3 tools/verify_release.py --directory dist --publish --notes-file RELEASE-NOTES.txt
+```
+
+The publisher verifies the commit and tag on public `main`, build provenance, CI status, and asset checksums before uploading.

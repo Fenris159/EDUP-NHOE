@@ -1,36 +1,35 @@
 OPTIONAL OPENXR LAYER REGISTRATION
 
-Only needed for an OpenXR frontend. SteamVR haptics and native Windows
-Meta/Oculus haptics do not need these registrations. Detecting a runtime and
-making our layer discoverable to its loader are separate operations.
+Only OpenXR frontends need this step. SteamVR and native Windows Meta/Oculus
+haptics work without it. Runtime detection and OpenXR loader discovery are
+separate: the loader must know where the layer lives before detection can run.
 
-This drag-and-drop package does not edit registry, Steam or XDG settings.
-The commands below are manual one-time registration, not a full installer.
-They do not select a VR runtime or change any controller input bindings.
+This manual ZIP edits no Windows registry, Steam, or XDG files. The commands
+below perform a one-time per-user registration without switching your VR
+runtime or altering controller bindings.
 
 WINDOWS
-After copying the files, close Elite and open 64-bit PowerShell in the folder
-containing EliteDangerous64.exe. Run these lines (no administrator rights):
+Close Elite, open 64-bit PowerShell in the folder containing
+EliteDangerous64.exe, and run (no administrator rights needed):
 
   $layer = (Resolve-Path -LiteralPath '.\ed-vr-haptics\ed-vr-openxr.json').Path
   $key = 'HKCU:\Software\Khronos\OpenXR\1\ApiLayers\Implicit'
   if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
   New-ItemProperty -LiteralPath $key -Name $layer -PropertyType DWord -Value 0 -Force | Out-Null
 
-The named value should be absent before first registration. If it already
-exists, record its current value/type before changing it; preserve that value
-when undoing registration. Other named values must remain unchanged.
-Launch Elite normally afterward.
+Before first registration, that named value should be absent. If it already
+exists, record its type and value first so you can restore it on uninstall.
+Leave all other values in that key untouched, then launch Elite normally.
 
-To undo a value you created, close Elite and run in the same folder:
+To remove a value you created, close Elite and run in the same folder:
   $layer = (Resolve-Path -LiteralPath '.\ed-vr-haptics\ed-vr-openxr.json').Path
   Remove-ItemProperty -LiteralPath 'HKCU:\Software\Khronos\OpenXR\1\ApiLayers\Implicit' -Name $layer
-If the value existed before setup, restore it instead of deleting it.
+If the value existed beforehand, restore it instead of deleting it.
 
 LINUX - NATIVE OPENXR LOADER
-After copying the files, close Elite. In the folder containing the EXE, run
-this block with Python 3. It creates only our named XDG discovery manifest;
-it refuses to overwrite an existing one. No Steam or Proton registry edits:
+Close Elite, open a terminal in the folder containing EliteDangerous64.exe, and
+run this Python 3 block. It writes only our named XDG discovery manifest,
+refuses to overwrite an existing one, and touches no Steam or Proton files:
 
 python3 - <<'PY'
 import json, os
@@ -49,24 +48,27 @@ with target.open('x') as stream:
 print('Created:', target)
 PY
 
-If this reports an existing manifest, inspect/retain that existing registration
-instead of blindly replacing it. To undo registration, remove only the named
-manifest created by this block, provided it still points to your installed
-ed-vr-haptics/libed-vr-openxr.so. Other OpenXR layers remain in place.
+If the manifest already exists, inspect and keep it rather than overwriting it.
+To undo registration, delete only that named manifest after confirming it still
+points to your installed ed-vr-haptics/libed-vr-openxr.so. Other layers stay
+untouched.
 
 LINUX - WINDOWS OPENXR LOADER INSIDE PROTON
-This is a separate loader route. Its registry lives in Elite's 359320 Proton
-prefix, not the Linux host registry. Through that prefix's registry editor,
-add the same Windows HKCU value described above, using the Windows path to
-ed-vr-haptics/ed-vr-openxr.json. For example, Wine's Z: mapping represents
-/path/to/game as Z:\path\to\game. Value type is REG_DWORD and value is zero.
-Do not use a different/system Wine runtime to edit an active Proton prefix.
-Record any pre-existing value and restore it when undoing registration.
-This manual package does not configure that prefix for you. The native and
-Windows layers arbitrate automatically when both are loaded; only one emits.
+This is a separate loader whose registry lives inside Elite's Proton prefix
+(app ID 359320), not the Linux host. Using that prefix's registry editor (never
+a separate system Wine runtime), add the same HKCU value shown in the Windows
+section above:
+- Name: Windows path to ed-vr-haptics/ed-vr-openxr.json (Wine's Z: drive maps
+  /path/to/game to Z:\path\to\game)
+- Type: REG_DWORD
+- Value: 0
+
+Record any existing value first so you can restore it on uninstall. This manual
+ZIP does not edit the Proton prefix. If both the native Linux and Windows
+layers load together, they arbitrate automatically so only one emits output.
 
 LIMITS
-A frontend bypassing API-layer discovery cannot load our layer. The game must
-also provide a usable existing OpenXR action attach/sync path. Otherwise the
-adapter stays inactive rather than taking over the game's input setup.
-Actual headset/frontend/Proton delivery remains untested.
+A frontend that skips OpenXR API-layer discovery cannot load this layer. The
+game must also expose an existing OpenXR action attach/sync path; otherwise the
+layer stays inactive instead of taking over input. End-to-end physical headset
+and Proton VR delivery remain untested.
