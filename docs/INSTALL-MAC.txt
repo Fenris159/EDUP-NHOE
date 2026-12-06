@@ -1,4 +1,4 @@
-EDUP - NHOE 0.12.1-PREVIEW.8 - MAC / CROSSOVER DRAG-AND-DROP
+EDUP - NHOE 0.13.0 - MAC / CROSSOVER DRAG-AND-DROP
 
 The native four-motor companion requires macOS 11.3 or newer. Its universal
 binary supports Apple silicon and Intel. A tester felt rumble in an Intel
@@ -112,15 +112,16 @@ rises. Disengagement gives a smooth 2.5-second slowdown in supercruise.
 To change it, edit or add [SCO] Enabled=0 or Strength=0 to 100 in the INI.
 
 SHIP WEAPONS
-The preview adds main-motor feedback for matched ship weapon cues. It uses
-a sustained effect for beams, a pulse for each multicannon shot and
-shorter or heavier pulses for other weapon families. Physical calibration
-and the inferred variants still need gameplay verification.
+The mod adds ship-size-aware main-motor and optional trigger feedback for
+matched ship weapon cues. It uses a sustained effect for beams, a pulse for
+each multicannon shot and shorter or heavier pulses for other weapon families.
+Physical calibration and inferred variants still need gameplay verification.
 
-The small fixed railgun and medium fixed cannon corrections use their existing
-authored Motion at native gain. Any positive ShipCombat Strength enables
-these corrections. Strength=0 disables them. Positive strength values scale
-the added weapon patterns, while the linked authored cues retain native gain.
+All 22 verified audio-only Cannon, Railgun, and Guardian Gauss/Shard Cannon
+variants are reconnected to their existing authored Motion at native gain
+(scaled by ship hull size). Any positive ShipCombat Strength enables these
+corrections. Strength=0 disables them. Positive strength values scale the added
+weapon patterns, while the linked authored cues retain native gain.
 
 New INI files enable ship feedback at 60%. If you kept an existing INI,
 add this section and restart Elite:
@@ -130,7 +131,7 @@ add this section and restart Elite:
   Strength=60
 
 Set ShipCombat Enabled=0 to turn it off. For authored effects only, set
-Enabled=0 under [OnFoot], [SCO] and [ShipCombat].
+Enabled=0 under [OnFoot], [ShipCombat], [SCO], [Space] and [SRV] and restart.
 Frontier's native <= 0.05 PC converter noise floor is preserved to keep distant
 unattached exterior traffic quiet while docked.
 Walking contacts stay disabled; running/sprinting remain enabled where mapped.
@@ -186,11 +187,12 @@ CrossOver versions, bottle engine, controller model and connection, Steam
 Input state, and the action tested.
 
 SUPPORTED GAME
-EliteDangerous64.exe version: 2026.10.23.334925
-Required SHA-256:
+Reference verified EliteDangerous64.exe version: 2026.10.23.334925
+Reference SHA-256:
 ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
-Unsupported executables leave restoration disabled. ARM64EC/FEX game-side
-hook compatibility remains experimental.
+The runtime resolves hooks dynamically via PE tables and masked signature
+scanning and fails closed if core signatures or converter math change.
+ARM64EC/FEX game-side hook compatibility remains experimental.
 
 UNINSTALL
 Close Elite and the launcher, allow the companion to exit, then remove the

@@ -147,9 +147,12 @@ def publish(directory, notes):
                         "--source-ref", "refs/heads/main", "--source-digest", commit,
                         "--signer-workflow", f"{REPOSITORY}/.github/workflows/ci.yml"],
                        cwd=ROOT, check=True)
-    subprocess.run(["gh", "release", "create", tag, *map(str, assets), "--repo", REPOSITORY,
-                    "--verify-tag", "--prerelease", "--title", f"EDUP - NHOE {VERSION}",
-                    "--notes-file", str(notes)], cwd=ROOT, check=True)
+    release_args = ["gh", "release", "create", tag, *map(str, assets), "--repo", REPOSITORY,
+                    "--verify-tag", "--title", f"EDUP - NHOE {VERSION}",
+                    "--notes-file", str(notes)]
+    if "-" in VERSION:
+        release_args.append("--prerelease")
+    subprocess.run(release_args, cwd=ROOT, check=True)
 
 
 def main():
