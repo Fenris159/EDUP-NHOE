@@ -1,7 +1,7 @@
 #include "edtrace/vr_auto_launch.hpp"
+#include <tlhelp32.h>
 #include <array>
 #include <atomic>
-#include <cstring>
 #include <string>
 
 namespace edtrace { namespace {
@@ -11,15 +11,24 @@ std::atomic<DWORD> error{ERROR_NOT_READY};
 std::atomic<bool> wine{false},child_running{false};
 std::atomic<std::uint64_t> attempts{0};
 
-bool HmdPresent() noexcept {
-  HMODULE module=nullptr;
-  // Add a temporary module reference so a normal runtime unload cannot race
-  // this read-only query. Do not load a runtime that the game has not loaded.
-  if(!GetModuleHandleExW(0,L"openvr_api.dll",&module)) return false;
-  const auto raw=GetProcAddress(module,"VR_IsHmdPresent");
-  using Present=bool (__cdecl*)(); Present present=nullptr;
-  static_assert(sizeof(present)==sizeof(raw)); std::memcpy(&present,&raw,sizeof(raw));
-  const bool result=present&&present(); FreeLibrary(module); return result;
+bool SteamVrServerRunning() noexcept {
+  DWORD session=0;
+  if(!ProcessIdToSessionId(GetCurrentProcessId(),&session)) return false;
+  const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+  if(snapshot==INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W entry{};
+  entry.dwSize=sizeof(entry);
+  bool running=false;
+  for(BOOL found=Process32FirstW(snapshot,&entry);found;found=Process32NextW(snapshot,&entry)) {
+    DWORD server_session=0;
+    if(_wcsicmp(entry.szExeFile,L"vrserver.exe")==0&&
+       ProcessIdToSessionId(entry.th32ProcessID,&server_session)&&server_session==session) {
+      running=true;
+      break;
+    }
+  }
+  CloseHandle(snapshot);
+  return running;
 }
 bool PayloadPath(std::wstring& path,std::wstring& directory) {
   std::array<wchar_t,32768> text{};
@@ -52,7 +61,11 @@ void VrAutoLaunchPoll(bool steamvr_allowed) noexcept {
     wine.store(ntdll&&GetProcAddress(ntdll,"wine_get_version"),std::memory_order_release);
     // Proton uses the native Linux companion installed in its per-game launch
     // wrapper. A second Windows VR client would address the wrong runtime.
-    if(wine.load()||!steamvr_allowed||!HmdPresent()) { SetLastError(incoming); return; }
+    // The game's OpenVR DLL can be OpenComposite. Its HMD probe can create
+    // an OpenXR instance, so only check for the module without calling it.
+    if(wine.load()||!steamvr_allowed||!GetModuleHandleW(L"openvr_api.dll")||!SteamVrServerRunning()) {
+      SetLastError(incoming); return;
+    }
     std::wstring executable,directory;
     if(!PayloadPath(executable,directory)) { error.store(ERROR_FILE_NOT_FOUND); SetLastError(incoming); return; }
     const auto pid=std::to_wstring(GetCurrentProcessId());

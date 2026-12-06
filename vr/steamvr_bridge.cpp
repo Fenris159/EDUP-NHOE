@@ -69,6 +69,17 @@ class SteamVr {
 public:
   ~SteamVr() { if(system_) vr::VR_Shutdown(); }
   void Start(const std::filesystem::path& manifest) {
+#ifdef _WIN32
+    // The bundled Valve loader can resolve a system-wide OpenComposite
+    // runtime. Check the resolved SteamVR installation before loading it.
+    std::array<char,32768> runtime{};
+    uint32_t required=0;
+    std::error_code path_error;
+    if(!vr::VR_GetRuntimePath(runtime.data(),static_cast<uint32_t>(runtime.size()),&required)||
+       required<=1||required>runtime.size()||
+       !std::filesystem::is_regular_file(std::filesystem::u8path(runtime.data())/"bin/win64/vrserver.exe",path_error))
+      throw std::runtime_error("OpenVR is not configured for SteamVR");
+#endif
     vr::EVRInitError error=vr::VRInitError_None;
     system_=vr::VR_Init(&error,vr::VRApplication_Background);
     if(error!=vr::VRInitError_None||!system_) throw std::runtime_error(vr::VR_GetVRInitErrorAsEnglishDescription(error));

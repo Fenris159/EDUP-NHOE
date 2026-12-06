@@ -36,7 +36,8 @@ cmake -S vr -B build/vr-windows -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw64.cmake"
 cmake --build build/vr-windows --parallel 2 --target \
   ed_vr_haptics dinput_vr_proxy dinput_vr_chain_proxy ed_vr_openxr \
-  vr_mirror_verification vr_publisher_verification vr_broker_verification
+  vr_mirror_verification vr_publisher_verification vr_broker_verification \
+  vr_runtime_client_fixture
 python3 tools/verify_windows.py --build build/windows --vr-build build/vr-windows
 ```
 
