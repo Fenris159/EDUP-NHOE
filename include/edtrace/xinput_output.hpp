@@ -30,7 +30,7 @@ void XInputOutputRequireScopedWwiseFrames() noexcept;
 // gain_enabled includes the chosen haptic route's focus. Gamepad focus is
 // separate: a focused VR session must not enable background XInput fallback.
 void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool gamepad_focused = true,
-                         bool unique_gamepad = true) noexcept;
+                         bool unique_gamepad = true, bool explicit_quiet = false) noexcept;
 // Keep the verified authored writer quiet on both original and routed slots
 // until native gain restoration completes. Other callers retain forwarding.
 void XInputOutputBeginShutdown() noexcept;

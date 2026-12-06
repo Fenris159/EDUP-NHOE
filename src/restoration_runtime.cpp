@@ -43,6 +43,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 namespace edtrace { namespace {
 INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 HANDLE stop_event = nullptr, done_event = nullptr, error_event = nullptr;
+std::atomic<bool> events_ready{false};
 std::atomic<DWORD> shutdown_error{0};
 std::atomic<DWORD> start_error{ERROR_NOT_READY};
 std::atomic<bool> profile_match{false}, stopped{false};
@@ -197,22 +198,29 @@ void ApplyNativeConfig(const HapticsConfig& config) noexcept {
   SetNativeMotionCategoryScales(config.native);
 }
 void SaveStatus() noexcept {
+  if (log_directory.empty()) return;
   try {
     const auto s = RestorationGetStatus();
+    const auto routing = GameInputOutputGetRoutingSnapshot();
     const auto supplemental = GetOnFootRuntimeStats();
     const auto trace_stats = GetOnFootEventTraceStats();
 #ifdef ED_CROSSOVER_COMPAT
     const auto mac = MacOutputGetStats();
 #endif
+    const char* active_output = "xinput";
+    if (routing.linux_output && routing.linux_motors) {
+      active_output = routing.linux_direct_hid ? "linux-hid" : "linux-sdl";
+    } else if (s.gameinput_selected) {
+      active_output = s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput";
+    } else if (routing.explicit_choice) {
+      active_output = "saved-quiet";
+    }
+#ifdef ED_CROSSOVER_COMPAT
+    if (mac.active) active_output = "macos-corehaptics";
+    else if (mac.blocks_fallback) active_output = "macos-handoff";
+#endif
     const std::string text = std::string("{\"schema\":8,\"build\":\"" EDUP_BUILD_IDENTITY "\",\"host\":\"dinput8\",\"output\":\"") +
-#ifdef ED_CROSSOVER_COMPAT
-      (mac.active ? "macos-corehaptics" : mac.blocks_fallback ? "macos-handoff" :
-#endif
-      (s.gameinput_selected ? (s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput") : "xinput")
-#ifdef ED_CROSSOVER_COMPAT
-      )
-#endif
-      + "\",\"profile_match\":" + std::to_string(s.profile_match) +
+      active_output + "\",\"profile_match\":" + std::to_string(s.profile_match) +
       ",\"resolution_mode\":\"" + resolution_mode + "\"" +
       ",\"resolution_stage\":\"" + resolution_stage + "\"" +
       ",\"exact_hash_match\":" + std::to_string(exact_hash_match.load(std::memory_order_acquire)) +
@@ -315,7 +323,7 @@ void SaveStatus() noexcept {
 #endif
       + "}\n";
     HANDLE file = CreateFileW((log_directory + L"\\restoration-status.json").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file != INVALID_HANDLE_VALUE) { DWORD count = 0; WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &count, nullptr); CloseHandle(file); }
   } catch (...) { /* Diagnostic I/O cannot change forwarding. */ }
 }
@@ -438,8 +446,9 @@ DWORD WINAPI Run(void*) noexcept {
     FILETIME time{}; GetSystemTimeAsFileTime(&time);
     const auto stamp = (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     const auto session = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(stamp);
-    log_directory = parent + L"\\" + session;
-    if (!CreateDirectoryW(log_directory.c_str(), nullptr)) throw GetLastError();
+    const auto candidate_directory = parent + L"\\" + session;
+    if (!CreateDirectoryW(candidate_directory.c_str(), nullptr)) throw GetLastError();
+    log_directory = candidate_directory;
     PruneDiagnosticSessions(parent, session);
     const auto executable = Path(nullptr);
     const std::string exe_sha256 = Hash(executable);
@@ -631,7 +640,7 @@ DWORD WINAPI Run(void*) noexcept {
       DWORD foreground_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
       const bool focused = foreground_pid == GetCurrentProcessId();
       const bool output_bound = XInputOutputRefresh();
-      bool connected = explicit_controller || (slot_mask & 1u) != 0;
+      bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
 #ifndef ED_CROSSOVER_COMPAT
       connected = GameInputOutputPoll(gain.enabled && output_bound, focused, slot_mask) || connected;
 #endif
@@ -648,10 +657,12 @@ DWORD WINAPI Run(void*) noexcept {
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
 #endif
-      AuthoredTriggersSetReady(gain.enabled && output_connected && haptic_focused && output_bound);
-      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, focused, connected_slots == 1);
+      XInputOutputSetReady(gain.enabled && haptic_focused && output_bound, output_connected, focused,
+                           connected_slots == 1, explicit_controller);
+      const bool route_ready = XInputOutputGetStats().ready;
+      AuthoredTriggersSetReady(route_ready);
       if (!control_ticks) SaveControllerRouting(controller_log, slot_mask, focused, gain.enabled && output_bound);
-      const bool feedback_ready = gain.enabled && output_connected && haptic_focused && output_bound;
+      const bool feedback_ready = route_ready;
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
                          sco_allowed && feedback_ready);
@@ -698,7 +709,7 @@ DWORD WINAPI Run(void*) noexcept {
             status_changed = true;
           }
           if (trigger_capture_active &&
-              (!request_active || trigger_capture.time_limit_reached ||
+              (!request_active || trigger_capture.limit_reached || trigger_capture.time_limit_reached ||
                trigger_capture.logging_error || trigger_capture.stopped)) {
             if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
             trigger_capture_active = false;
@@ -798,10 +809,23 @@ BOOL CALLBACK Start(PINIT_ONCE, PVOID context, PVOID*) noexcept {
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                          reinterpret_cast<LPCWSTR>(self), &pinned)) { start_error.store(GetLastError()); return TRUE; }
   wchar_t name[100]{};
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Stop"); stop_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Done"); done_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Error"); error_event = CreateEventW(nullptr, TRUE, FALSE, name);
-  if (!stop_event || !done_event || !error_event) { start_error.store(GetLastError()); return TRUE; }
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Stop");
+  HANDLE local_stop = CreateEventW(nullptr, TRUE, FALSE, name);
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Done");
+  HANDLE local_done = CreateEventW(nullptr, TRUE, FALSE, name);
+  EdTraceEventName(name, 100, GetCurrentProcessId(), L"Error");
+  HANDLE local_error = CreateEventW(nullptr, TRUE, FALSE, name);
+  if (!local_stop || !local_done || !local_error) {
+    start_error.store(GetLastError());
+    if (local_stop) CloseHandle(local_stop);
+    if (local_done) CloseHandle(local_done);
+    if (local_error) CloseHandle(local_error);
+    return TRUE;
+  }
+  stop_event = local_stop;
+  done_event = local_done;
+  error_event = local_error;
+  events_ready.store(true, std::memory_order_release);
   HANDLE thread = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr);
   if (thread) CloseHandle(thread);
   else { start_error.store(GetLastError()); SetEvent(error_event); SetEvent(done_event); }
@@ -814,7 +838,8 @@ void RequestRestorationStart(HMODULE self) noexcept {
   const auto incoming = GetLastError(); InitOnceExecuteOnce(&once, Start, self, nullptr); SetLastError(incoming);
 }
 DWORD RestorationStop(DWORD timeout_ms) noexcept {
-  if (!stop_event || !done_event) return ERROR_NOT_READY;
+  if (!events_ready.load(std::memory_order_acquire) || !stop_event || !done_event || !error_event)
+    return ERROR_NOT_READY;
   SetEvent(stop_event);
   const HANDLE events[]{done_event,error_event};
   const DWORD wait = WaitForMultipleObjects(2,events,FALSE,timeout_ms);

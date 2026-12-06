@@ -46,6 +46,7 @@ HapticFrame onfoot_frame{};
 std::uint64_t mixed_mac_generation=0;
 #endif
 bool gamepad_focused = true;
+bool explicit_quiet_mode = false;
 std::atomic<bool> fallback_active{false};
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 
@@ -112,6 +113,12 @@ DWORD ClearFallbackSlot0Locked() noexcept {
   XINPUT_VIBRATION zero{};
   const DWORD result = fn(0, &zero);
   if (FallbackStopSettled(result)) fallback_active.store(false, std::memory_order_release);
+  return result;
+}
+DWORD WINAPI ClearFallbackSlot0Callback(DWORD, XINPUT_VIBRATION*) noexcept {
+  AcquireSRWLockExclusive(&original_slot_lock);
+  const DWORD result = ClearFallbackSlot0Locked();
+  ReleaseSRWLockExclusive(&original_slot_lock);
   return result;
 }
 DWORD ServiceShutdown() noexcept {
@@ -241,7 +248,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     return result;
   }
   const bool enabled = ready.load(std::memory_order_acquire);
-  if (wwise && known && !enabled && !gamepad_focused && RoutedIndex(enabled,writer,index) == 0) {
+  if (wwise && known && !enabled && (!gamepad_focused || explicit_quiet_mode) && RoutedIndex(true, writer, index) == 0) {
     ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming); return ERROR_SUCCESS;
   }
   const bool saved_known = selected_request_known, saved_override = selected_override; const auto saved_request = selected_request;
@@ -341,17 +348,19 @@ bool XInputOutputRefresh() noexcept {
   return true;
 #endif
 }
-void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool focused, bool unique_gamepad) noexcept {
+void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool focused, bool unique_gamepad,
+                          bool explicit_quiet) noexcept {
   const DWORD incoming = GetLastError();
   AcquireSRWLockExclusive(&mixer_lock);
-  const bool enabled = installed.load(std::memory_order_acquire) && gain_enabled && controller_connected
+  const bool base_ready = installed.load(std::memory_order_acquire) && gain_enabled
 #ifdef ED_CROSSOVER_COMPAT
     && OutputSlotsReady()
 #endif
     ;
   gamepad_focused = focused;
+  explicit_quiet_mode = explicit_quiet;
 #ifdef ED_CROSSOVER_COMPAT
-  MacOutputSelect(enabled&&focused&&unique_gamepad);
+  MacOutputSelect(base_ready && controller_connected && focused && unique_gamepad);
   const auto generation=MacOutputGetStats().generation;
   if(mixed_mac_generation!=generation) {
     mixed_mac_generation=generation;
@@ -360,7 +369,8 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   const bool mac_owned=MacOutputBlocksFallback();
   // Backend handoff and output submissions share the mixer's order. Native
   // Core Haptics must stop (or expire) before either fallback can resume.
-  GameInputOutputPoll(enabled&&!mac_owned,focused);
+  const bool gi_active = GameInputOutputPoll(base_ready && (controller_connected || explicit_quiet) && !mac_owned, focused);
+  const bool enabled = base_ready && (controller_connected || gi_active);
   if(mac_owned&&fallback_active.load(std::memory_order_acquire)) {
     AcquireSRWLockExclusive(&original_slot_lock);
     ClearFallbackSlot0Locked();
@@ -368,15 +378,13 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   }
 #else
   (void)unique_gamepad;
+  const bool enabled = base_ready && controller_connected;
 #endif
   ready.store(enabled, std::memory_order_release);
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
   if ((!enabled || !focused) && fallback_active.load(std::memory_order_acquire)) {
-    AcquireSRWLockExclusive(&original_slot_lock);
     XINPUT_VIBRATION zero{};
-    const auto dispatched = DispatchOwnedMotor(original.load(std::memory_order_acquire), true, true, Writer::OnFoot, 0, &zero, true, zero);
-    if (FallbackStopSettled(dispatched.result)) fallback_active.store(false, std::memory_order_release);
-    ReleaseSRWLockExclusive(&original_slot_lock);
+    DispatchOwnedMotor(&ClearFallbackSlot0Callback, true, true, Writer::OnFoot, 0, &zero, true, zero);
   }
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }

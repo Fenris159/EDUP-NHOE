@@ -314,6 +314,8 @@ void ProcessLine(std::string_view raw_line, ParseState& state, HapticsConfig& co
       const std::size_t n = std::min(sec.size(), state.section_buf.size());
       for (std::size_t i = 0; i < n; ++i) state.section_buf[i] = sec[i];
       state.section_len = n;
+    } else {
+      state.section_len = 0;
     }
     return;
   }

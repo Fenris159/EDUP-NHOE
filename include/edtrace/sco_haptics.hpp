@@ -34,6 +34,7 @@ class ScoHaptics {
   std::uint64_t active_start_ = 0;
   std::uint64_t active_deadline_ = 0;
   float interference_ = 0.0f;
+  bool interference_percent_scale_ = false;
   bool active_ = false;
   ScoCategoryScales scales_{};
 };

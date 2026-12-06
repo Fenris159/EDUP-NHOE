@@ -103,6 +103,7 @@ void ScoHaptics::Reset() noexcept {
   active_start_ = 0;
   active_deadline_ = 0;
   interference_ = 0.0f;
+  interference_percent_scale_ = false;
 }
 
 void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
@@ -133,7 +134,8 @@ void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
       interference_ = 0.0f;
       return;
     }
-    interference_ = input.value > 1.5f ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
+    if (input.value > 1.5f) interference_percent_scale_ = true;
+    interference_ = interference_percent_scale_ ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
     if (phase_ == Phase::Active) active_deadline_ = Deadline(input.milliseconds, kActiveWatchdogMs);
     return;
   }

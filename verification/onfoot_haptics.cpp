@@ -891,6 +891,37 @@ int main() {
     Post(srv,1030,odyssey::kEvMiningRigDeployBarStart,9615);
     Post(srv,1031,odyssey::kEvMiningRigSpawned,9620,1,3.0f,0.0f);
     Frame(srv.Sample(9630),{},"docked-in-ship guard suppresses all new SRV and Rhino mining rig cues");
+
+    // Latched 0..100 RTPC scaling: 1% health after >1.5% readings stays low (1%), not 100%
+    OnFootHaptics latch;
+    latch.SetActive(true);
+    const std::uint64_t suit = 2000;
+    Registered(latch, suit);
+    Parameter(latch, suit, odyssey::kRtpcAttached, 1.0f, 1000);
+    Parameter(latch, suit, odyssey::kRtpcInside, 1.0f, 1000);
+    Parameter(latch, suit, odyssey::kRtpcHealthLevel, 50.0f, 1010);  // latches 0..100 scale
+    Parameter(latch, suit, odyssey::kRtpcHealthLevel, 1.0f, 1020);   // 1% health (below 25% heartbeat threshold)
+    bool heartbeat_seen = false;
+    for (std::uint64_t t = 1020; t <= 1600; t += 10) {
+      if (HapticNonzero(latch.Sample(t))) { heartbeat_seen = true; break; }
+    }
+    Check(heartbeat_seen, "latched 0..100 health RTPC at 1.0 remains 1% and keeps low-health heartbeat active");
+
+    // Failed (playing==0) and explicitly non-player stop posts must not cancel active player sustain cues
+    OnFootHaptics stop_guard;
+    stop_guard.SetActive(true);
+    const std::uint64_t ship = 3000, npc = 3001;
+    Registered(stop_guard, ship);
+    Registered(stop_guard, npc);
+    Parameter(stop_guard, npc, odyssey::kRtpcAttached, 0.0f, 1000);
+    Parameter(stop_guard, ship, odyssey::kRtpcScoopingRate, 80.0f, 1000);
+    Post(stop_guard, ship, odyssey::kEvFuelReplenishStart, 1000);
+    Check(HapticNonzero(stop_guard.Sample(1050)), "fuel scooping starts active sustain");
+    Post(stop_guard, ship, odyssey::kEvFuelReplenishStop, 1060, 0);  // failed post
+    Post(stop_guard, npc, odyssey::kEvFuelReplenishStop, 1070, 1);   // non-player emitter
+    Check(HapticNonzero(stop_guard.Sample(1100)), "failed and non-player stop events cannot cancel active fuel scoop");
+    Post(stop_guard, ship, odyssey::kEvFuelReplenishStop, 1110, 1);  // real player stop
+    Frame(stop_guard.Sample(1240), {}, "valid player stop event cancels active fuel scoop");
   }
   std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction & channel mixing");
 }

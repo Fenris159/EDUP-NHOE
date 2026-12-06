@@ -355,6 +355,14 @@ int wmain(int argc, wchar_t** argv) {
     SetLastError(0x55667788);
     Check(wwise(0,&pulse) == 0 && GetLastError() == 0x55667788,"background authored request is quiet success"); read(&snapshot);
     Check(snapshot.set_calls == quiet_calls,"background authored frames cannot restart fallback vibration");
+    SetLastError(0x66778899);
+    Check(wwise(1,&pulse) == 0 && GetLastError() == 0x66778899,"background authored slot-1 request is quiet success"); read(&snapshot);
+    Check(snapshot.set_calls == quiet_calls,"background authored slot-1 frames cannot leak to fallback hardware");
+    edtrace::XInputOutputSetReady(false,false,true,false,true);
+    SetLastError(0x778899aa);
+    Check(wwise(1,&pulse) == 0 && GetLastError() == 0x778899aa,"disconnected saved controller slot-1 request is quiet success"); read(&snapshot);
+    Check(snapshot.set_calls == quiet_calls,"disconnected saved controller never leaks Wwise frames to XInput");
+    edtrace::XInputOutputSetReady(false,true,false);
     // A focused VR session can remain ready while the desktop gamepad is quiet.
     edtrace::XInputOutputSetReady(true,true,false);
     Check(wwise(1,&pulse) == 0,"focused VR output can coexist with quiet desktop fallback"); read(&snapshot);

@@ -511,6 +511,7 @@ void DisableHook() noexcept {
       hook_mask.fetch_and(~kEventActionHook,std::memory_order_release);
   }
   for (std::size_t i = 0; i < extended_targets.size(); ++i) {
+    if (i == 2 && state_observer.load(std::memory_order_acquire) != nullptr) continue;
     const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
     if (!(hook_mask.load(std::memory_order_acquire) & bit)) continue;
     const auto status = MH_DisableHook(extended_targets[i]);
@@ -571,7 +572,7 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
     const Address target = fixture ? fixture->addresses[i] : image + base_rvas[i];
     const Address expected_index =
         (resolved_events && resolved_events->wwise_index_global &&
-         resolved_events->wwise_index_global <= size - 8)
+         size >= 8 && resolved_events->wwise_index_global <= size - 8)
             ? (image + resolved_events->wwise_index_global)
             : 0;
     const std::size_t max_queue_bytes =
@@ -739,6 +740,10 @@ bool OnFootEventTraceOwnsSetState() noexcept {
 }
 void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept {
   state_observer.store(observer, std::memory_order_release);
+  if (!observer && !numeric_consumer.load(std::memory_order_acquire) &&
+      (gate.load(std::memory_order_acquire) & kClosed) != 0) {
+    DisableHook();
+  }
 }
 bool ShipMotionStopReady() noexcept {
   return original_event_action.load(std::memory_order_acquire) != nullptr &&
