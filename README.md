@@ -2,7 +2,7 @@
 
 **Native Haptics Odyssey Expanded** restores Elite Dangerous's muted native controller vibration and adds mapped haptic feedback for Odyssey, ship combat, Supercruise Overdrive, SRVs, and exploration.
 
-[Releases and checksums](https://github.com/Fenris159/EDUP-NHOE/releases) · [Changelog](CHANGELOG.md) · [Testing guide](docs/TESTING.md) · [Report feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose)
+[Releases and checksums](https://github.com/Fenris159/EDUP-NHOE/releases) · [Changelog](CHANGELOG.md) · [Testing guide](docs/TESTING.md) · [Report feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
 ## About
 
@@ -94,6 +94,10 @@ At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState
 Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions. Physical VR output and macOS four-motor playback still need hardware confirmation.
 
 When reporting feedback, test one action at a time and include the package version, OS/runtime version, controller and connection, Steam Input state, and which motors or hands you actually felt. See the [Testing guide](docs/TESTING.md).
+
+## Community
+
+Join the [EDUP Discord](https://discord.gg/YaqbMTE7z) to get setup help, share hardware feedback, or hang out with the community and follow EDUP updates.
 
 ## Roadmap
 
