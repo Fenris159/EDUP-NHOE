@@ -104,7 +104,7 @@ struct Session {
   bool attached=false,synchronized=false,bound=false,focused=false;
   bool closing=false,failed=false,claimed=false,reported=false;
   std::array<bool,4> emitting{},outputs{};
-  std::array<bool,2> trigger_fault{};
+  std::array<bool,2> body_fault{},trigger_fault{};
   std::array<XrPath,2> profiles{};
   std::array<std::uint64_t,4> last_submission{};
 };
@@ -193,7 +193,25 @@ bool TargetProcess() noexcept {
 edtrace::VrFrameRead Reader() noexcept {
   if(auto reader=bridge_reader.load(std::memory_order_acquire)) return reader;
 #ifdef _WIN32
-  const auto host=GetModuleHandleW(L"dinput8.dll");
+  HMODULE host=nullptr;
+  std::array<wchar_t,32768> executable{};
+  const auto count=GetModuleFileNameW(nullptr,executable.data(),static_cast<DWORD>(executable.size()));
+  if(count&&count<executable.size()) {
+    try {
+      const auto expected=(std::filesystem::path(std::wstring(executable.data(),count)).parent_path()/L"dinput8.dll").lexically_normal();
+      host=GetModuleHandleW(expected.c_str());
+      if(!host) {
+        if(const auto fallback=GetModuleHandleW(L"dinput8.dll")) {
+          std::array<wchar_t,32768> dll{};
+          const auto dll_count=GetModuleFileNameW(fallback,dll.data(),static_cast<DWORD>(dll.size()));
+          if(dll_count&&dll_count<dll.size()) {
+            const auto actual=std::filesystem::path(std::wstring(dll.data(),dll_count)).lexically_normal();
+            if(_wcsicmp(expected.c_str(),actual.c_str())==0||SameFile(expected,actual)) host=fallback;
+          }
+        }
+      }
+    } catch(...) {}
+  }
   if(!host) return nullptr;
   const auto raw=GetProcAddress(host,"EDVRReadFrame");
   if(!raw) return nullptr;
@@ -348,7 +366,10 @@ void Submit(Session& s) noexcept {
   }
   if(frame.size!=sizeof(frame)||frame.version!=1) { Release(s); s.failed=true; UpdateStatus(s); return; }
   auto available=s.outputs;
-  for(unsigned hand=0;hand<2;++hand) available[hand+2]=available[hand+2]&&!s.trigger_fault[hand];
+  for(unsigned hand=0;hand<2;++hand) {
+    available[hand]=available[hand]&&!s.body_fault[hand];
+    available[hand+2]=available[hand+2]&&!s.trigger_fault[hand];
+  }
   // Submit localized outputs first so a rejected trigger can fall back into
   // its main hand during this same frame, without changing other endpoints.
   constexpr unsigned order[]{2,3,0,1};
@@ -363,9 +384,14 @@ void Submit(Session& s) noexcept {
     vibration.amplitude=amplitudes[output];
     const auto result=instance.next.ApplyHapticFeedback(s.handle,&info,reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
     if(result!=XR_SUCCESS) {
-      if(output>=2&&result!=XR_SESSION_NOT_FOCUSED&&result!=XR_ERROR_SESSION_LOST&&
-         result!=XR_ERROR_INSTANCE_LOST&&result!=XR_ERROR_HANDLE_INVALID&&result!=XR_SESSION_LOSS_PENDING) {
-        StopOutput(s,output); s.trigger_fault[output-2]=true; available[output]=false; continue;
+      const bool fatal=result==XR_SESSION_NOT_FOCUSED||result==XR_ERROR_SESSION_LOST||
+                       result==XR_ERROR_INSTANCE_LOST||result==XR_ERROR_HANDLE_INVALID||
+                       result==XR_SESSION_LOSS_PENDING;
+      if(!fatal) {
+        StopOutput(s,output);
+        if(output>=2) s.trigger_fault[output-2]=true;
+        else s.body_fault[output]=true;
+        available[output]=false; continue;
       }
       if(result==XR_SESSION_NOT_FOCUSED) { s.focused=false; s.synchronized=false; }
       else s.failed=true;
@@ -448,8 +474,10 @@ XrResult XRAPI_CALL LayerEndFrame(XrSession handle,const XrFrameEndInfo* info) n
   if(!state) { const auto original=Fallback<PFN_xrEndFrame>(XR_NULL_HANDLE,"xrEndFrame");
     if(!original) return XR_ERROR_FUNCTION_UNSUPPORTED;
     error.Before(); const auto result=original(handle,info); error.After(); return result; }
+  const auto original=state->instance->next.EndFrame;
+  error.Before(); const auto result=original(handle,info); error.After();
   std::lock_guard<std::recursive_mutex> lock(state->mutex);
-  error.Before(); const auto result=state->instance->next.EndFrame(handle,info); error.After();
+  if(state->closing) return result;
   if(result==XR_SUCCESS) Submit(*state);
   else { Release(*state); state->synchronized=false; }
   return result;
@@ -517,7 +545,7 @@ XrResult XRAPI_CALL LayerAttach(XrSession handle,const XrSessionActionSetsAttach
     error.Before(); const auto result=original(handle,info); error.After(); return result;
   }
   std::lock_guard<std::recursive_mutex> lock(state->mutex);
-  if(state->failed||state->closing) { error.Before(); const auto result=original(handle,info); error.After(); return result; }
+  if(state->attached||state->failed||state->closing) { error.Before(); const auto result=original(handle,info); error.After(); return result; }
   try {
     std::vector<XrActionSet> sets;
     if(info->countActionSets) sets.assign(info->actionSets,info->actionSets+info->countActionSets);
@@ -540,15 +568,23 @@ XrResult XRAPI_CALL LayerSync(XrSession handle,const XrActionsSyncInfo* info) no
      (info->countActiveActionSets&&!info->activeActionSets)) {
     error.Before(); const auto result=original(handle,info); error.After(); return result;
   }
-  std::lock_guard<std::recursive_mutex> lock(state->mutex);
-  if(!state->attached||state->failed||state->closing) { error.Before(); const auto result=original(handle,info); error.After(); return result; }
+  bool active_layer=false;
+  {
+    std::lock_guard<std::recursive_mutex> lock(state->mutex);
+    active_layer=state->attached&&!state->failed&&!state->closing;
+  }
+  if(!active_layer) { error.Before(); const auto result=original(handle,info); error.After(); return result; }
   try {
     std::vector<XrActiveActionSet> sets;
     if(info->countActiveActionSets) sets.assign(info->activeActionSets,info->activeActionSets+info->countActiveActionSets);
     sets.push_back({state->instance->action_set,XR_NULL_PATH});
     auto combined=*info; combined.countActiveActionSets=static_cast<std::uint32_t>(sets.size()); combined.activeActionSets=sets.data();
     error.Before(); auto result=original(handle,&combined); error.After();
-    if(XR_FAILED(result)) { error.Before(); result=original(handle,info); error.After(); state->synchronized=false; Release(*state); }
+    bool sync_failed=false;
+    if(XR_FAILED(result)) { error.Before(); result=original(handle,info); error.After(); sync_failed=true; }
+    std::lock_guard<std::recursive_mutex> lock(state->mutex);
+    if(state->closing) return result;
+    if(sync_failed) { state->synchronized=false; Release(*state); }
     else state->synchronized=result==XR_SUCCESS;
     std::array<bool,4> available{};
     if(state->synchronized) {
@@ -560,16 +596,23 @@ XrResult XRAPI_CALL LayerSync(XrSession handle,const XrActionsSyncInfo* info) no
           if(instance.next.GetCurrentInteractionProfile(handle,instance.hands[hand],&profile)!=XR_SUCCESS) profile.interactionProfile=XR_NULL_PATH;
         const auto kind=ProProfile(instance,profile.interactionProfile);
         available[hand+2]=kind>=0&&(instance.localized_suggested.load(std::memory_order_acquire)&(1u<<kind))&&OutputBound(*state,hand+2);
+        if(state->profiles[hand]!=profile.interactionProfile||state->outputs[hand]!=available[hand]) state->body_fault[hand]=false;
         if(state->profiles[hand]!=profile.interactionProfile||state->outputs[hand+2]!=available[hand+2]) state->trigger_fault[hand]=false;
         state->profiles[hand]=profile.interactionProfile;
       }
     }
     for(unsigned output=0;output<4;++output) if(!available[output]) StopOutput(*state,output);
     state->outputs=available;
-    state->bound=available[0]||available[1]||(available[2]&&!state->trigger_fault[0])||(available[3]&&!state->trigger_fault[1]);
+    state->bound=(available[0]&&!state->body_fault[0])||(available[1]&&!state->body_fault[1])||
+                 (available[2]&&!state->trigger_fault[0])||(available[3]&&!state->trigger_fault[1]);
     if(!state->synchronized||!state->bound) Release(*state);
     UpdateStatus(*state); return result;
-  } catch(...) { error.Before(); const auto result=original(handle,info); error.After(); state->synchronized=false; Release(*state); return result; }
+  } catch(...) {
+    error.Before(); const auto result=original(handle,info); error.After();
+    std::lock_guard<std::recursive_mutex> lock(state->mutex);
+    if(!state->closing) { state->synchronized=false; Release(*state); UpdateStatus(*state); }
+    return result;
+  }
 }
 
 XrResult XRAPI_CALL LayerGetInstanceProcAddr(XrInstance handle,const char* name,PFN_xrVoidFunction* function) noexcept {
@@ -642,9 +685,9 @@ extern "C" ED_XR_EXPORT XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(c
      loader->structType!=XR_LOADER_INTERFACE_STRUCT_LOADER_INFO||loader->structVersion!=XR_LOADER_INFO_STRUCT_VERSION||loader->structSize<sizeof(*loader)||
      request->structType!=XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST||request->structVersion!=XR_API_LAYER_INFO_STRUCT_VERSION||request->structSize<sizeof(*request)||
      loader->minInterfaceVersion>XR_CURRENT_LOADER_API_LAYER_VERSION||loader->maxInterfaceVersion<XR_CURRENT_LOADER_API_LAYER_VERSION||
-     loader->maxApiVersion<XR_MAKE_VERSION(1,0,0)||loader->minApiVersion>XR_MAKE_VERSION(1,1,0)) return XR_ERROR_INITIALIZATION_FAILED;
+     loader->maxApiVersion<XR_MAKE_VERSION(1,0,0)||loader->minApiVersion>XR_CURRENT_API_VERSION) return XR_ERROR_INITIALIZATION_FAILED;
   request->layerInterfaceVersion=XR_CURRENT_LOADER_API_LAYER_VERSION;
-  request->layerApiVersion=loader->maxApiVersion<XR_MAKE_VERSION(1,1,0)?loader->maxApiVersion:XR_MAKE_VERSION(1,1,0);
+  request->layerApiVersion=loader->maxApiVersion<XR_CURRENT_API_VERSION?loader->maxApiVersion:XR_CURRENT_API_VERSION;
   request->getInstanceProcAddr=&LayerGetInstanceProcAddr;
   request->createApiLayerInstance=&LayerCreateApiInstance;
   return XR_SUCCESS;

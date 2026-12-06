@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #include <windows.h>
 
 extern "C" __declspec(dllexport) void* VRClientCoreFactory(const char*, int*) {
@@ -12,3 +13,16 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
   }
   return TRUE;
 }
+#else
+#include <cstdio>
+
+extern "C" __attribute__((visibility("default"))) void* VRClientCoreFactory(const char*, int*) {
+  return nullptr;
+}
+
+__attribute__((constructor)) static void RecordLoad() {
+  if (std::FILE* marker = std::fopen("runtime-loaded.txt", "wb")) {
+    std::fclose(marker);
+  }
+}
+#endif

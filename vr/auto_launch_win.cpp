@@ -57,8 +57,12 @@ void VrAutoLaunchPoll(bool steamvr_allowed) noexcept {
     const auto now=GetTickCount64();
     if(now<next_check) { SetLastError(incoming); return; }
     next_check=now+5000;
+#ifdef ED_VR_AUTO_LAUNCH_FIXTURE
+    wine.store(false,std::memory_order_release);
+#else
     const HMODULE ntdll=GetModuleHandleW(L"ntdll.dll");
     wine.store(ntdll&&GetProcAddress(ntdll,"wine_get_version"),std::memory_order_release);
+#endif
     // Proton uses the native Linux companion installed in its per-game launch
     // wrapper. A second Windows VR client would address the wrong runtime.
     // The game's OpenVR DLL can be OpenComposite. Its HMD probe can create
@@ -80,7 +84,7 @@ void VrAutoLaunchPoll(bool steamvr_allowed) noexcept {
       child=process.hProcess; CloseHandle(process.hThread);
       child_running.store(true,std::memory_order_release); error.store(ERROR_SUCCESS);
     } else { error.store(GetLastError()); ReleaseChild(); }
-  } catch(...) { error.store(ERROR_NOT_ENOUGH_MEMORY); }
+  } catch(...) { ReleaseChild(); error.store(ERROR_NOT_ENOUGH_MEMORY); }
   SetLastError(incoming);
 }
 void VrAutoLaunchStop() noexcept {

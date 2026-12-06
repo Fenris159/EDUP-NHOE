@@ -69,17 +69,29 @@ class SteamVr {
 public:
   ~SteamVr() { if(system_) vr::VR_Shutdown(); }
   void Start(const std::filesystem::path& manifest) {
-#ifdef _WIN32
-    // The bundled Valve loader can resolve a system-wide OpenComposite
-    // runtime. Check the resolved SteamVR installation before loading it.
+    // The bundled Valve loader can resolve a non-SteamVR runtime (for example,
+    // OpenComposite or xrizer). Check the resolved SteamVR installation before
+    // loading it.
     std::array<char,32768> runtime{};
     uint32_t required=0;
     std::error_code path_error;
-    if(!vr::VR_GetRuntimePath(runtime.data(),static_cast<uint32_t>(runtime.size()),&required)||
-       required<=1||required>runtime.size()||
-       !std::filesystem::is_regular_file(std::filesystem::u8path(runtime.data())/"bin/win64/vrserver.exe",path_error))
-      throw std::runtime_error("OpenVR is not configured for SteamVR");
+#ifdef _WIN32
+    const auto server_rel=std::filesystem::path("bin")/"win64"/"vrserver.exe";
+#else
+    const auto server_rel=std::filesystem::path("bin")/"linux64"/"vrserver";
 #endif
+    if(!vr::VR_GetRuntimePath(runtime.data(),static_cast<uint32_t>(runtime.size()),&required)||
+       required<=1||required>runtime.size()||runtime[required-1]!='\0')
+      throw std::runtime_error("OpenVR is not configured for SteamVR");
+    const std::string runtime_text(runtime.data(),required-1);
+    const auto server_path=
+#ifdef _WIN32
+      std::filesystem::u8path(runtime_text)/server_rel;
+#else
+      std::filesystem::path(runtime_text)/server_rel;
+#endif
+    if(!std::filesystem::is_regular_file(server_path,path_error))
+      throw std::runtime_error("OpenVR is not configured for SteamVR");
     vr::EVRInitError error=vr::VRInitError_None;
     system_=vr::VR_Init(&error,vr::VRApplication_Background);
     if(error!=vr::VRInitError_None||!system_) throw std::runtime_error(vr::VR_GetVRInitErrorAsEnglishDescription(error));
@@ -133,12 +145,21 @@ public:
   }
   void Submit(edtrace::vrbridge::HandFrame value) {
     const edtrace::vrbridge::HandPulse pulses[]{value.left,value.right};
+    vr::EVRInputError fatal=vr::VRInputError_None;
     for(unsigned i=0;i<2;++i) {
       if(!available_[i]) continue;
       const auto& p=pulses[i];
-      Check(vr::VRInput()->TriggerHapticVibrationAction(actions_[i],0,edtrace::vrbridge::kPulseSeconds,
-        p.frequency_hz>0?p.frequency_hz:80,p.amplitude,hands_[i]));
+      const auto err=vr::VRInput()->TriggerHapticVibrationAction(actions_[i],0,edtrace::vrbridge::kPulseSeconds,
+        p.frequency_hz>0?p.frequency_hz:80,p.amplitude,hands_[i]);
+      if(err==vr::VRInputError_None) continue;
+      if(err==vr::VRInputError_IPCError||err==vr::VRInputError_InvalidHandle||
+         err==vr::VRInputError_NoSteam||err==vr::VRInputError_MismatchedActionManifest) {
+        fatal=err;
+      } else {
+        available_[i]=false;
+      }
     }
+    Check(fatal);
   }
 private:
   static void Check(vr::EVRInputError error) {
@@ -233,7 +254,7 @@ int main(int argc,char** argv) {
         WaitRetry(lifetime);
       }
     }
-    if(vr&&was_owned) vr->Submit({});
+    if(vr&&was_owned) { try { vr->Submit({}); } catch(...) {} }
     std::cout<<"Stopped. replies="<<received<<" missed="<<missed<<'\n'; return 0;
   } catch(const std::exception& error) {
     std::cerr<<"VR bridge stopped: "<<error.what()<<'\n'; return 1;

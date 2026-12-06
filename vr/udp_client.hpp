@@ -4,7 +4,8 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
-#include <sys/select.h>
+#include <cerrno>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -25,7 +26,11 @@ public:
     WSADATA data{};
     if(WSAStartup(MAKEWORD(2,2),&data)!=0) throw std::runtime_error("Winsock unavailable");
 #endif
+#ifdef _WIN32
     socket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+#else
+    socket_=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,IPPROTO_UDP);
+#endif
     sockaddr_in address{}; address.sin_family=AF_INET;
     address.sin_port=htons(kPort); address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(!Valid()||connect(socket_,reinterpret_cast<sockaddr*>(&address),sizeof(address))!=0) {
@@ -43,11 +48,21 @@ public:
     for(unsigned i=0;i<32;++i) {
       const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
       if(elapsed>=static_cast<long long>(kPollDeadlineMs)) return false;
+#ifdef _WIN32
       fd_set read{}; FD_ZERO(&read); FD_SET(socket_,&read);
       timeval timeout{0,static_cast<long>((kPollDeadlineMs-elapsed)*1000)};
       if(select(static_cast<int>(socket_)+1,&read,nullptr,nullptr,&timeout)<=0) return false;
+#else
+      pollfd pending{socket_,POLLIN,0};
+      const int ready=poll(&pending,1,static_cast<int>(kPollDeadlineMs-elapsed));
+      if(ready<0&&errno==EINTR) continue;
+      if(ready<=0) return false;
+#endif
       unsigned char bytes[kPacketSize+1]{};
       const auto count=recv(socket_,reinterpret_cast<char*>(bytes),sizeof(bytes),0);
+#ifndef _WIN32
+      if(count<0&&errno==ECONNREFUSED) return false;
+#endif
       Message message{};
       const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
       if(count>0&&Decode(bytes,static_cast<std::size_t>(count),message)&&MatchesPoll(message,nonce,sequence,static_cast<std::uint64_t>(age))) {

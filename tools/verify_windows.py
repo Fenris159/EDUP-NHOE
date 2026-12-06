@@ -158,6 +158,8 @@ def main():
                 [windows(vr_chain / "dinput8.dll"), "chain"], result=True, status_build=vr_identity)
             run("vr_mirror", vr / "vr_mirror_verification.exe", [backend, "verified"], result=True)
             run("vr_broker", vr / "vr_broker_verification.exe")
+            run("vr_auto_launch_no_hmd_probe", vr / "vr_auto_launch_verification.exe",
+                [windows(vr / "verification/vr-auto-launch/openvr_api.dll")], result=True)
             verify_steamvr_start(prefix, env, vr, owned)
             runs.append({"name": "steamvr_runtime_preflight", "returncode": 0})
             print("PASS steamvr_runtime_preflight", flush=True)
