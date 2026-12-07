@@ -7,7 +7,7 @@
 namespace edtrace {
 
 inline constexpr std::size_t kProxyChainPathCapacity = 128;
-inline constexpr std::string_view kEarlyChainTargetName = "dinput8_othermod.dll";
+inline constexpr std::string_view kEarlyChainTargetName = "dinput8_previous.dll";
 inline constexpr std::string_view kLegacyEarlyChainTargetName = "ed_rumble_dinput8_previous.dll";
 inline constexpr std::string_view kInputChainSubdir = "inputchain";
 

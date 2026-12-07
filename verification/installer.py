@@ -31,7 +31,7 @@ def sha(data):
 
 
 def fake_pe(proxy=False, chain=False, major=4, identity=True, *, dll=False, dinput8=False,
-            chain_target="dinput8_othermod.dll", tag=b""):
+            chain_target="dinput8_previous.dll", tag=b""):
     # The fixture supplies PE headers and import/export data. It has no executable code.
     is_dll = proxy or dll or dinput8 or chain
     data = bytearray(1024)
@@ -74,7 +74,7 @@ def fake_pe(proxy=False, chain=False, major=4, identity=True, *, dll=False, dinp
 
 
 def release(path, platform, version, *, missing_hash=False, traversal=False, legacy=False,
-            chain_target="dinput8_othermod.dll"):
+            chain_target="dinput8_previous.dll"):
     files = {f"Copy-to-game/{name}": f"fixture file {name} {version}\n".encode() for name in GAME_FILES}
     for name in PLATFORM_FILES[platform]:
         files[f"Copy-to-game/ed-vr-haptics/{name}"] = f"fixture file {name} {version}\n".encode()
@@ -412,28 +412,28 @@ def suite(installer, root, platform, bundled):
     assert customization.read_bytes() == b"custom actions"
     assert proxy.read_bytes() == legacy_chain_proxy
     assert (game / "ed_rumble_dinput8_previous.dll").read_bytes() == foreign_shim
-    assert not (game / "dinput8_othermod.dll").exists()
+    assert not (game / "dinput8_previous.dll").exists()
     customization.unlink()
 
-    # Adopting a legacy chain upgrades and migrates ed_rumble_dinput8_previous.dll to dinput8_othermod.dll.
+    # Adopting a legacy chain upgrades and migrates ed_rumble_dinput8_previous.dll to dinput8_previous.dll.
     installer.call("install", "--game", game, "--from-zip", newer)
     adopted_status = installer.json("status", "--game", game)
     assert adopted_status["proxy"] == "chain"
-    assert adopted_status["chain_target"] == "dinput8_othermod.dll"
-    assert (game / "dinput8_othermod.dll").read_bytes() == foreign_shim
+    assert adopted_status["chain_target"] == "dinput8_previous.dll"
+    assert (game / "dinput8_previous.dll").read_bytes() == foreign_shim
     assert not (game / "ed_rumble_dinput8_previous.dll").exists()
     assert installer.json("verify", "--game", game) == {"verified": True, "problems": []}
     uninstalled = installer.json("uninstall", "--game", game)
     assert not proxy.exists()
-    assert (game / "dinput8_othermod.dll").read_bytes() == foreign_shim
+    assert (game / "dinput8_previous.dll").read_bytes() == foreign_shim
     assert (game / "elite_dinput8.dll").read_bytes() == fake_pe(dinput8=True, tag=b"base")
-    assert any("dinput8_othermod.dll" in note for note in uninstalled["preserved"]), uninstalled
+    assert any("dinput8_previous.dll" in note for note in uninstalled["preserved"]), uninstalled
 
     test_chaining(installer, root, platform, newer)
 
 
 def test_chaining(installer, root, platform, newer):
-    # Case A: --chain-foreign moves a valid x64 DirectInput 8 DLL to dinput8_othermod.dll and restores on uninstall.
+    # Case A: --chain-foreign moves a valid x64 DirectInput 8 DLL to dinput8_previous.dll and restores on uninstall.
     chain_game = fixture_game(root / "Chain foreign install")
     foreign_dinput = fake_pe(dinput8=True, tag=b"foreign-mod-v1")
     (chain_game / "dinput8.dll").write_bytes(foreign_dinput)
@@ -444,17 +444,17 @@ def test_chaining(installer, root, platform, newer):
                    status=1, contains="not both")
     installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign")
     post = installer.json("status", "--game", chain_game)
-    assert post["proxy"] == "chain" and post["chain_target"] == "dinput8_othermod.dll", post
-    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert post["proxy"] == "chain" and post["chain_target"] == "dinput8_previous.dll", post
+    assert (chain_game / "dinput8_previous.dll").read_bytes() == foreign_dinput
     assert (chain_game / "dinput8.dll").read_bytes() == fake_pe(proxy=True, chain=True)
     assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
-    (chain_game / "dinput8_othermod.dll").unlink()
-    assert "Missing dinput8_othermod.dll" in installer.json("verify", "--game", chain_game, status=2)["problems"]
+    (chain_game / "dinput8_previous.dll").unlink()
+    assert "Missing dinput8_previous.dll" in installer.json("verify", "--game", chain_game, status=2)["problems"]
     installer.call("uninstall", "--game", chain_game, status=1, contains="missing or changed")
-    (chain_game / "dinput8_othermod.dll").write_bytes(foreign_dinput)
+    (chain_game / "dinput8_previous.dll").write_bytes(foreign_dinput)
     installer.call("uninstall", "--game", chain_game)
     assert (chain_game / "dinput8.dll").read_bytes() == foreign_dinput
-    assert not (chain_game / "dinput8_othermod.dll").exists()
+    assert not (chain_game / "dinput8_previous.dll").exists()
 
     # Non-DirectInput foreign DLL cannot be auto-chained, only backed up and replaced.
     non_dinput = fake_pe(dll=True, dinput8=False, tag=b"not-dinput")
@@ -478,8 +478,8 @@ def test_chaining(installer, root, platform, newer):
     assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
     installer.call("install", "--game", chain_game, "--from-zip", newer)
     migrated_status = installer.json("status", "--game", chain_game)
-    assert migrated_status["proxy"] == "chain" and migrated_status["chain_target"] == "dinput8_othermod.dll"
-    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert migrated_status["proxy"] == "chain" and migrated_status["chain_target"] == "dinput8_previous.dll"
+    assert (chain_game / "dinput8_previous.dll").read_bytes() == foreign_dinput
     assert not (chain_game / "ed_rumble_dinput8_previous.dll").exists()
     installer.call("uninstall", "--game", chain_game)
     assert (chain_game / "dinput8.dll").read_bytes() == foreign_dinput
@@ -492,12 +492,12 @@ def test_chaining(installer, root, platform, newer):
     assert any("ed_rumble_dinput8_previous.dll" in p for p in orphan_verify["problems"]), orphan_verify
     installer.call("repair", "--game", chain_game, "--from-zip", newer)
     healed = installer.json("status", "--game", chain_game)
-    assert healed["proxy"] == "chain" and healed["chain_target"] == "dinput8_othermod.dll", healed
-    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert healed["proxy"] == "chain" and healed["chain_target"] == "dinput8_previous.dll", healed
+    assert (chain_game / "dinput8_previous.dll").read_bytes() == foreign_dinput
     assert not (chain_game / "ed_rumble_dinput8_previous.dll").exists()
     assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
     installer.call("uninstall", "--game", chain_game)
-    (chain_game / "dinput8_othermod.dll").unlink()
+    (chain_game / "dinput8_previous.dll").unlink()
 
     # Case B: single root dinput8_<mod>.dll auto-wires [Proxy] ChainDll and respects explicit opt-out.
     ini_game = fixture_game(root / "Dynamic chain install")

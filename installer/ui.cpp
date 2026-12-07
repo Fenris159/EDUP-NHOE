@@ -805,12 +805,12 @@ void actions(App& app) {
         ImGui::PopStyleColor();
         if (status.can_chain_foreign && status.can_replace_foreign) {
             ImGui::RadioButton("Chain alongside EDUP-NHOE (recommended)", &app.foreign_action, 1);
-            muted_wrapped("Renames the existing dinput8.dll to dinput8_othermod.dll so both mods load.");
+            muted_wrapped("Renames the existing dinput8.dll to dinput8_previous.dll so both mods load.");
             ImGui::RadioButton("Back up and replace dinput8.dll", &app.foreign_action, 2);
             muted_wrapped("Disables the other mod and keeps a backup for uninstall.");
         } else if (status.can_chain_foreign) {
             bool chain_checked = app.foreign_action == 1;
-            if (ImGui::Checkbox("Chain existing dinput8.dll as dinput8_othermod.dll", &chain_checked)) {
+            if (ImGui::Checkbox("Chain existing dinput8.dll as dinput8_previous.dll", &chain_checked)) {
                 app.foreign_action = chain_checked ? 1 : 0;
             }
         } else if (status.can_replace_foreign) {
@@ -823,7 +823,7 @@ void actions(App& app) {
         if (!status.chain_target.empty()) {
             if (status.chain_target == "ed_rumble_dinput8_previous.dll") {
                 muted_wrapped("Legacy early DirectInput chain detected (ed_rumble_dinput8_previous.dll). "
-                              "Updating migrates it to dinput8_othermod.dll.");
+                              "Updating migrates it to dinput8_previous.dll.");
             } else {
                 muted_wrapped("Early DirectInput chain active (" + status.chain_target + ").");
             }

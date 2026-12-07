@@ -190,12 +190,12 @@ void ResolveOptionalExports(HMODULE module) noexcept {
 BOOL CALLBACK Initialize(PINIT_ONCE, PVOID, PVOID*) noexcept {
   try {
 #ifdef ED_DINPUT_EARLY_CHAIN
-    // A static PE import of DirectInput8Create by name from dinput8_othermod.dll
+    // A static PE import of DirectInput8Create by name from dinput8_previous.dll
     // preserves the previous proxy's PROCESS_ATTACH timing and THREAD_ATTACH
     // notifications while remaining compatible with any x64 DirectInput proxy
     // regardless of export ordinals or omitted optional COM exports.
     create = &DirectInput8Create;
-    HMODULE previous = GetModuleHandleW(L"dinput8_othermod.dll");
+    HMODULE previous = GetModuleHandleW(L"dinput8_previous.dll");
     ResolveOptionalExports(previous);
     if (!get_class || !can_unload || !register_server || !unregister_server) {
       DWORD fallback_error = ERROR_SUCCESS;

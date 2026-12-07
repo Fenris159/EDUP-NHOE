@@ -40,11 +40,11 @@ launcher shim), EDUP-NHOE supports two chaining modes:
 - Automatic early chain (recommended when the other mod needs to initialize at
   process startup): The desktop installer detects an existing dinput8.dll and
   offers to chain it automatically (CLI: --chain-foreign), renaming it to
-  dinput8_othermod.dll in the game folder and installing Existing-chain/dinput8.dll.
-  For manual installs, rename the other mod's dinput8.dll to dinput8_othermod.dll
+  dinput8_previous.dll in the game folder and installing Existing-chain/dinput8.dll.
+  For manual installs, rename the other mod's dinput8.dll to dinput8_previous.dll
   in the game folder (static PE imports cannot use subfolders) and copy
   Existing-chain/dinput8.dll as dinput8.dll. Legacy chain installs using
-  ed_rumble_dinput8_previous.dll are migrated to dinput8_othermod.dll
+  ed_rumble_dinput8_previous.dll are migrated to dinput8_previous.dll
   automatically when upgrading with the installer.
 - Dynamic chain via nhoe.ini (for custom-named mods or subfolder organization):
   Use the standard Copy-to-game/dinput8.dll, rename the other DirectInput 8 mod

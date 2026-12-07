@@ -814,7 +814,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             const auto legacy_hash = current_hash(contained(game, legacy_chain_target));
             if (new_hash != legacy_hash) {
                 throw std::runtime_error(
-                    "Both dinput8_othermod.dll and ed_rumble_dinput8_previous.dll are present with different contents. "
+                    "Both dinput8_previous.dll and ed_rumble_dinput8_previous.dll are present with different contents. "
                     "Keep only the DirectInput mod you want chained.");
             }
             source_chain_name = target_chain_name;

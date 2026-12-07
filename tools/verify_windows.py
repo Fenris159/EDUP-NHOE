@@ -152,13 +152,13 @@ def main():
         chain = owned / "chain"
         chain.mkdir()
         shutil.copyfile(build / "restoration-dinput8-chain/dinput8.dll", chain / "dinput8.dll")
-        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", chain / "dinput8_othermod.dll")
+        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", chain / "dinput8_previous.dll")
         run("dinput_chain", build / "dinput_proxy_verification.exe", [windows(chain / "dinput8.dll"), "chain"],
             result=True, status_build=identity)
         chain_min = owned / "chain-minimal"
         chain_min.mkdir()
         shutil.copyfile(build / "restoration-dinput8-chain/dinput8.dll", chain_min / "dinput8.dll")
-        shutil.copyfile(build / "verification/dinput/minimal/dinput8_minimal_mock.dll", chain_min / "dinput8_othermod.dll")
+        shutil.copyfile(build / "verification/dinput/minimal/dinput8_minimal_mock.dll", chain_min / "dinput8_previous.dll")
         run("dinput_chain_minimal", build / "dinput_proxy_verification.exe",
             [windows(chain_min / "dinput8.dll"), "chain-minimal"], result=True, status_build=identity)
         ini_root = owned / "ini-chain-root"
@@ -193,7 +193,7 @@ def main():
             vr_chain = owned / "vr-chain"
             vr_chain.mkdir()
             shutil.copyfile(vr / "experimental-chain-proxy/dinput8.dll", vr_chain / "dinput8.dll")
-            shutil.copyfile(chain / "dinput8_othermod.dll", vr_chain / "dinput8_othermod.dll")
+            shutil.copyfile(chain / "dinput8_previous.dll", vr_chain / "dinput8_previous.dll")
             run("dinput_vr_chain", build / "dinput_proxy_verification.exe",
                 [windows(vr_chain / "dinput8.dll"), "chain"], result=True, status_build=vr_identity)
             run("vr_mirror", vr / "vr_mirror_verification.exe", [backend, "verified"], result=True)

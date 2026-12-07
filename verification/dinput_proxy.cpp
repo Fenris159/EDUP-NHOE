@@ -38,7 +38,7 @@ int wmain(int argc, wchar_t** argv) {
   HMODULE proxy = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   Check(proxy != nullptr, "dinput proxy loads");
   if (early_chain) {
-    const auto dependency = GetModuleHandleW(L"dinput8_othermod.dll");
+    const auto dependency = GetModuleHandleW(L"dinput8_previous.dll");
     Check(dependency != nullptr, "previous proxy is loaded before first forwarded export");
     DInputSnapshot before{}; Symbol<DInputReadFn>(dependency, "DInputRead")(&before);
     Check(before.process_attach_thread == GetCurrentThreadId(), "previous proxy attaches on the original loading thread");
@@ -60,7 +60,7 @@ int wmain(int argc, wchar_t** argv) {
   Check(create(instance, 0x800, iid, &object, nullptr) == S_OK && object != nullptr, "original DirectInput create succeeds");
   if (!system) {
     Check(GetLastError() == 0x55667788, "DirectInput backend LastError preserved");
-    const wchar_t* backend_name = early_chain ? L"dinput8_othermod.dll"
+    const wchar_t* backend_name = early_chain ? L"dinput8_previous.dll"
                                               : (ini_chain ? ini_module.c_str() : L"ed_real_dinput8.dll");
     const auto backend = GetModuleHandleW(backend_name); Check(backend != nullptr, "controlled backend loaded");
     const auto read = Symbol<DInputReadFn>(backend, "DInputRead");
@@ -105,7 +105,7 @@ int wmain(int argc, wchar_t** argv) {
         "diagnostic status is written before restoration shutdown returns");
   if (early_chain) {
     DInputSnapshot after{};
-    Symbol<DInputReadFn>(GetModuleHandleW(L"dinput8_othermod.dll"), "DInputRead")(&after);
+    Symbol<DInputReadFn>(GetModuleHandleW(L"dinput8_previous.dll"), "DInputRead")(&after);
     Check(after.thread_attach_count > 0, "previous proxy still receives new thread notifications");
   }
   std::puts("PASS dinput exports, original interfaces/arguments/results, and disabled restoration on unknown build");

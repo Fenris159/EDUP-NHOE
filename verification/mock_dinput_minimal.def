@@ -1,4 +1,4 @@
-LIBRARY dinput8_othermod
+LIBRARY dinput8_previous
 EXPORTS
     DirectInput8Create @7
     DInputRead
