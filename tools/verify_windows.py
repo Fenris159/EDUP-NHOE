@@ -152,9 +152,39 @@ def main():
         chain = owned / "chain"
         chain.mkdir()
         shutil.copyfile(build / "restoration-dinput8-chain/dinput8.dll", chain / "dinput8.dll")
-        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", chain / "ed_rumble_dinput8_previous.dll")
+        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", chain / "dinput8_othermod.dll")
         run("dinput_chain", build / "dinput_proxy_verification.exe", [windows(chain / "dinput8.dll"), "chain"],
             result=True, status_build=identity)
+        chain_min = owned / "chain-minimal"
+        chain_min.mkdir()
+        shutil.copyfile(build / "restoration-dinput8-chain/dinput8.dll", chain_min / "dinput8.dll")
+        shutil.copyfile(build / "verification/dinput/minimal/dinput8_minimal_mock.dll", chain_min / "dinput8_othermod.dll")
+        run("dinput_chain_minimal", build / "dinput_proxy_verification.exe",
+            [windows(chain_min / "dinput8.dll"), "chain-minimal"], result=True, status_build=identity)
+        ini_root = owned / "ini-chain-root"
+        ini_root.mkdir()
+        shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_root / "dinput8.dll")
+        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", ini_root / "dinput8_custommod.dll")
+        (ini_root / "nhoe.ini").write_text("[Proxy]\r\nChainDll=dinput8_custommod.dll\r\n")
+        run("dinput_ini_chain_root", build / "dinput_proxy_verification.exe",
+            [windows(ini_root / "dinput8.dll"), "ini-chain:dinput8_custommod.dll"], result=True, status_build=identity)
+        ini_sub = owned / "ini-chain-subfolder"
+        (ini_sub / "inputchain").mkdir(parents=True)
+        shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_sub / "dinput8.dll")
+        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll",
+                        ini_sub / "inputchain/dinput8_devreorder.dll")
+        (ini_sub / "nhoe.ini").write_text("[Proxy]\r\nChainDll=inputchain/dinput8_devreorder.dll\r\n")
+        run("dinput_ini_chain_subfolder", build / "dinput_proxy_verification.exe",
+            [windows(ini_sub / "dinput8.dll"), "ini-chain:dinput8_devreorder.dll"], result=True, status_build=identity)
+        ini_bad = owned / "ini-chain-fallback"
+        ini_bad.mkdir()
+        shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_bad / "dinput8.dll")
+        (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=../escape.dll\r\n")
+        run("dinput_ini_chain_invalid_fallback", build / "dinput_proxy_verification.exe",
+            [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
+        (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=dinput8_missing.dll\r\n")
+        run("dinput_ini_chain_missing_fallback", build / "dinput_proxy_verification.exe",
+            [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
         if args.vr_build:
             vr = args.vr_build.resolve()
             vr_identity = build_identity(vr / "core/generated/edup_build_identity.hpp")
@@ -163,7 +193,7 @@ def main():
             vr_chain = owned / "vr-chain"
             vr_chain.mkdir()
             shutil.copyfile(vr / "experimental-chain-proxy/dinput8.dll", vr_chain / "dinput8.dll")
-            shutil.copyfile(chain / "ed_rumble_dinput8_previous.dll", vr_chain / "ed_rumble_dinput8_previous.dll")
+            shutil.copyfile(chain / "dinput8_othermod.dll", vr_chain / "dinput8_othermod.dll")
             run("dinput_vr_chain", build / "dinput_proxy_verification.exe",
                 [windows(vr_chain / "dinput8.dll"), "chain"], result=True, status_build=vr_identity)
             run("vr_mirror", vr / "vr_mirror_verification.exe", [backend, "verified"], result=True)

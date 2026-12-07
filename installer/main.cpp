@@ -23,7 +23,8 @@ Run without arguments to open the desktop installer.
   inspect --game FOLDER
   status --game FOLDER
   install --game FOLDER [--from-zip ZIP | --latest] [--stable-only]
-                       [--replace-foreign] [--reset-config]
+                       [--chain-foreign | --replace-foreign] [--chain-dll PATH|none]
+                       [--reset-config]
   verify --game FOLDER
   repair --game FOLDER [--from-zip ZIP]
   uninstall --game FOLDER [--remove-config] [--remove-vr-wrapper]
@@ -48,10 +49,10 @@ struct Arguments {
 
     explicit Arguments(const std::vector<std::string>& arguments) : command(arguments.front()) {
         const std::set<std::string> options = {
-            "--game", "--from-zip", "--steam-root", "--account", "--expect"
+            "--game", "--from-zip", "--steam-root", "--account", "--expect", "--chain-dll"
         };
         const std::set<std::string> switches = {
-            "--latest", "--stable-only", "--replace-foreign", "--reset-config",
+            "--latest", "--stable-only", "--replace-foreign", "--chain-foreign", "--reset-config",
             "--remove-config", "--remove-vr-wrapper", "--disable", "--vr"
         };
         for (std::size_t i = 1; i < arguments.size(); ++i) {
@@ -165,8 +166,10 @@ int cli(const Arguments& args) {
     } else if (command == "status") {
         const auto current = install_status(game);
         emit({{"game", utf8(game)}, {"receipt", current.receipt}, {"version", current.version},
-              {"proxy", current.proxy}, {"foreign_proxy", current.foreign}, {"legacy_settings", current.legacy_config},
-              {"recovery_pending", current.recovery_pending}});
+              {"proxy", current.proxy}, {"foreign_proxy", current.foreign},
+              {"can_chain_foreign", current.can_chain_foreign}, {"chain_target", current.chain_target},
+              {"saved_chain_dll", current.saved_chain_dll}, {"detected_chain_dlls", current.detected_chain_dlls},
+              {"legacy_settings", current.legacy_config}, {"recovery_pending", current.recovery_pending}});
     } else if (command == "install" || command == "repair") {
         VerifiedPackage source{fs::u8path(args.option("--from-zip")), {}};
         if (args.flag("--latest")) {
@@ -191,7 +194,15 @@ int cli(const Arguments& args) {
         if (args.flag("--stable-only") && parse_version(package.version).preview) {
             throw std::runtime_error("No eligible stable package is available.");
         }
-        install(game, package, {args.flag("--replace-foreign"), args.flag("--reset-config"), command == "repair"});
+        InstallOptions options{};
+        options.replace_foreign = args.flag("--replace-foreign");
+        options.chain_foreign = args.flag("--chain-foreign");
+        options.reset_config = args.flag("--reset-config");
+        options.repair = command == "repair";
+        if (args.values.count("--chain-dll")) {
+            options.chain_dll = args.option("--chain-dll");
+        }
+        install(game, package, options);
         emit({{"installed", package.version}});
     } else if (command == "verify") {
         const auto problems = verify_install(game);

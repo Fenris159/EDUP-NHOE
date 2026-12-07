@@ -30,47 +30,62 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def fake_pe(proxy=False, chain=False, major=4, identity=True):
+def fake_pe(proxy=False, chain=False, major=4, identity=True, *, dll=False, dinput8=False,
+            chain_target="dinput8_othermod.dll", tag=b""):
     # The fixture supplies PE headers and import/export data. It has no executable code.
+    is_dll = proxy or dll or dinput8 or chain
     data = bytearray(1024)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 60, 128)
-    struct.pack_into("<IHH12xHH", data, 128, 0x4550, 0x8664, 1, 240, 0x2000 if proxy else 0)
+    struct.pack_into("<IHH12xHH", data, 128, 0x4550, 0x8664, 1, 240, 0x2000 if is_dll else 0)
     struct.pack_into("<H", data, 152, 0x20B)
     struct.pack_into("<I", data, 152 + 108, 16)
-    data[392:400] = b".rdata\0\0" if proxy or not identity else b".rsrc\0\0\0"
+    data[392:400] = b".rdata\0\0" if is_dll or not identity else b".rsrc\0\0\0"
     struct.pack_into("<IIII", data, 400, 512, 4096, 512, 512)
-    if not proxy and identity:
+    if not is_dll and identity:
         version = "VS_VERSION_INFO\0".encode("utf-16le")
         name = "Elite Dangerous: Odyssey\0".encode("utf-16le")
         data[520:520 + len(version)] = version
         struct.pack_into("<6I", data, 552, 0xfeef04bd, 65536, 0, 0, major << 16, 0)
         data[600:600 + len(name)] = name
+    exports = []
     if proxy:
+        exports.append(b"EdRumbleRestorationGetStatus")
+    if proxy or dinput8:
+        exports.append(b"DirectInput8Create")
+    if exports:
         struct.pack_into("<II", data, 152 + 112, 4096, 128)
-        struct.pack_into("<I", data, 512 + 24, 1)
+        struct.pack_into("<I", data, 512 + 24, len(exports))
         struct.pack_into("<I", data, 512 + 32, 4096 + 64)
-        struct.pack_into("<I", data, 512 + 64, 4096 + 72)
-        name = b"EdRumbleRestorationGetStatus\0"
-        data[584:584 + len(name)] = name
+        string_rva = 4096 + 64 + 4 * len(exports)
+        for index, symbol in enumerate(exports):
+            struct.pack_into("<I", data, 512 + 64 + 4 * index, string_rva)
+            file_offset = 512 + (string_rva - 4096)
+            data[file_offset:file_offset + len(symbol) + 1] = symbol + b"\0"
+            string_rva += len(symbol) + 1
     if chain:
-        struct.pack_into("<II", data, 152 + 120, 4096 + 128, 40)
-        struct.pack_into("<I", data, 512 + 128 + 12, 4096 + 200)
-        name = b"ed_rumble_dinput8_previous.dll\0"
-        data[712:712 + len(name)] = name
+        struct.pack_into("<II", data, 152 + 120, 4096 + 160, 40)
+        struct.pack_into("<I", data, 512 + 160 + 12, 4096 + 220)
+        name = chain_target.encode("ascii") + b"\0"
+        data[512 + 220:512 + 220 + len(name)] = name
+    if tag:
+        data[-len(tag):] = tag
     return bytes(data)
 
 
-def release(path, platform, version, *, missing_hash=False, traversal=False, legacy=False):
+def release(path, platform, version, *, missing_hash=False, traversal=False, legacy=False,
+            chain_target="dinput8_othermod.dll"):
     files = {f"Copy-to-game/{name}": f"fixture file {name} {version}\n".encode() for name in GAME_FILES}
     for name in PLATFORM_FILES[platform]:
         files[f"Copy-to-game/ed-vr-haptics/{name}"] = f"fixture file {name} {version}\n".encode()
-    files["Copy-to-game/dinput8.dll"] = fake_pe()
-    files["Existing-chain/dinput8.dll"] = fake_pe(proxy=True, chain=True)
+    files["Copy-to-game/dinput8.dll"] = fake_pe(proxy=True)
+    files["Existing-chain/dinput8.dll"] = fake_pe(proxy=True, chain=True, chain_target=chain_target)
+    files["Copy-to-game/nhoe.ini"] = f"[Controller]\r\nDeviceId=auto\r\n[Proxy]\r\nChainDll=none\r\n; fixture {version}\r\n".encode()
     files["Copy-to-game/ed-vr-haptics/ed-vr-openxr.json"] = b'{"api_layer":{"name":"XR_APILAYER_ED_haptics","library_path":"./ed-vr-openxr.dll"}}'
     config_name = "ed-onfoot-haptics.ini" if legacy else "nhoe.ini"
     if legacy:
-        files["Copy-to-game/" + config_name] = files.pop("Copy-to-game/nhoe.ini")
+        files["Copy-to-game/" + config_name] = f"fixture file {config_name} {version}\n".encode()
+        files.pop("Copy-to-game/nhoe.ini")
     files["INSTALL.txt"] = b"Installer fixture\n"
     for name in ("GameInput", "MinHook", "OpenVR", "OpenXR"):
         files[f"notices/{name}.txt"] = b"Fixture notice\n"
@@ -314,7 +329,7 @@ def suite(installer, root, platform, bundled):
     assert proxy.read_bytes() == foreign
     assert not (game / "dinput8.dll.edup-nhoe-backup").exists()
     installer.call("install", "--game", game, "--from-zip", older, "--replace-foreign")
-    assert proxy.read_bytes() == fake_pe()
+    assert proxy.read_bytes() == fake_pe(proxy=True)
     assert ini.read_bytes() == user_config
     assert installer.json("status", "--game", game)["version"] == "0.13.0-preview.1"
     assert installer.json("verify", "--game", game) == {"verified": True, "problems": []}
@@ -328,9 +343,8 @@ def suite(installer, root, platform, bundled):
     assert ini.read_bytes() == user_config
     proxy.write_bytes(b"corrupted installed proxy")
     installer.call("repair", "--game", game, "--from-zip", newer)
-    assert proxy.read_bytes() == fake_pe()
-    other_proxy = bytearray(fake_pe(proxy=True))
-    other_proxy[584:588] = b"Else"
+    assert proxy.read_bytes() == fake_pe(proxy=True)
+    other_proxy = fake_pe(dinput8=True, tag=b"other")
     proxy.write_bytes(other_proxy)
     installer.call("repair", "--game", game, "--from-zip", newer, status=1, contains="Another dinput8.dll")
     assert proxy.read_bytes() == other_proxy
@@ -385,24 +399,169 @@ def suite(installer, root, platform, bundled):
     assert ini.read_bytes() == b"[Legacy settings]\nEnabled=0\n"
 
     # A manual install's customized support files are protected during upgrade.
-    proxy.write_bytes(fake_pe(proxy=True, chain=True))
-    for name in ("ed_rumble_dinput8_previous.dll", "elite_dinput8.dll"):
-        (game / name).write_bytes(fake_pe(proxy=True))
+    legacy_chain_proxy = fake_pe(proxy=True, chain=True, chain_target="ed_rumble_dinput8_previous.dll")
+    foreign_shim = fake_pe(dinput8=True, tag=b"shim")
+    proxy.write_bytes(legacy_chain_proxy)
+    (game / "ed_rumble_dinput8_previous.dll").write_bytes(foreign_shim)
+    (game / "elite_dinput8.dll").write_bytes(fake_pe(dinput8=True, tag=b"base"))
     customization = game / "ed-vr-haptics/resources/actions.json"
     customization.parent.mkdir(parents=True, exist_ok=True)
     customization.write_bytes(b"custom actions")
     installer.call("install", "--game", game, "--from-zip", newer, status=1,
                    contains="A file from another installation")
     assert customization.read_bytes() == b"custom actions"
-    assert proxy.read_bytes() == fake_pe(proxy=True, chain=True)
+    assert proxy.read_bytes() == legacy_chain_proxy
+    assert (game / "ed_rumble_dinput8_previous.dll").read_bytes() == foreign_shim
+    assert not (game / "dinput8_othermod.dll").exists()
     customization.unlink()
 
-    # An owned chain uses the chain release member and keeps both bootstrap files.
+    # Adopting a legacy chain upgrades and migrates ed_rumble_dinput8_previous.dll to dinput8_othermod.dll.
     installer.call("install", "--game", game, "--from-zip", newer)
-    assert installer.json("status", "--game", game)["proxy"] == "chain"
-    installer.call("uninstall", "--game", game)
+    adopted_status = installer.json("status", "--game", game)
+    assert adopted_status["proxy"] == "chain"
+    assert adopted_status["chain_target"] == "dinput8_othermod.dll"
+    assert (game / "dinput8_othermod.dll").read_bytes() == foreign_shim
+    assert not (game / "ed_rumble_dinput8_previous.dll").exists()
+    assert installer.json("verify", "--game", game) == {"verified": True, "problems": []}
+    uninstalled = installer.json("uninstall", "--game", game)
     assert not proxy.exists()
-    assert (game / "elite_dinput8.dll").read_bytes() == fake_pe(proxy=True)
+    assert (game / "dinput8_othermod.dll").read_bytes() == foreign_shim
+    assert (game / "elite_dinput8.dll").read_bytes() == fake_pe(dinput8=True, tag=b"base")
+    assert any("dinput8_othermod.dll" in note for note in uninstalled["preserved"]), uninstalled
+
+    test_chaining(installer, root, platform, newer)
+
+
+def test_chaining(installer, root, platform, newer):
+    # Case A: --chain-foreign moves a valid x64 DirectInput 8 DLL to dinput8_othermod.dll and restores on uninstall.
+    chain_game = fixture_game(root / "Chain foreign install")
+    foreign_dinput = fake_pe(dinput8=True, tag=b"foreign-mod-v1")
+    (chain_game / "dinput8.dll").write_bytes(foreign_dinput)
+    pre = installer.json("status", "--game", chain_game)
+    assert pre["foreign_proxy"] is True and pre["can_chain_foreign"] is True, pre
+    installer.call("install", "--game", chain_game, "--from-zip", newer, status=1, contains="--chain-foreign")
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign", "--replace-foreign",
+                   status=1, contains="not both")
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign")
+    post = installer.json("status", "--game", chain_game)
+    assert post["proxy"] == "chain" and post["chain_target"] == "dinput8_othermod.dll", post
+    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert (chain_game / "dinput8.dll").read_bytes() == fake_pe(proxy=True, chain=True)
+    assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
+    (chain_game / "dinput8_othermod.dll").unlink()
+    assert "Missing dinput8_othermod.dll" in installer.json("verify", "--game", chain_game, status=2)["problems"]
+    installer.call("uninstall", "--game", chain_game, status=1, contains="missing or changed")
+    (chain_game / "dinput8_othermod.dll").write_bytes(foreign_dinput)
+    installer.call("uninstall", "--game", chain_game)
+    assert (chain_game / "dinput8.dll").read_bytes() == foreign_dinput
+    assert not (chain_game / "dinput8_othermod.dll").exists()
+
+    # Non-DirectInput foreign DLL cannot be auto-chained, only backed up and replaced.
+    non_dinput = fake_pe(dll=True, dinput8=False, tag=b"not-dinput")
+    (chain_game / "dinput8.dll").write_bytes(non_dinput)
+    non_di_status = installer.json("status", "--game", chain_game)
+    assert non_di_status["foreign_proxy"] is True and non_di_status["can_chain_foreign"] is False, non_di_status
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign",
+                   status=1, contains="cannot be chained")
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--replace-foreign")
+    installer.call("uninstall", "--game", chain_game)
+    assert (chain_game / "dinput8.dll").read_bytes() == non_dinput
+
+    # Legacy release ZIP keeps ed_rumble_dinput8_previous.dll; upgrading to a new ZIP migrates it atomically.
+    legacy_chain_zip = root / "legacy-chain.zip"
+    release(legacy_chain_zip, platform, "0.13.0-preview.1", chain_target="ed_rumble_dinput8_previous.dll")
+    (chain_game / "dinput8.dll").write_bytes(foreign_dinput)
+    installer.call("install", "--game", chain_game, "--from-zip", legacy_chain_zip, "--chain-foreign")
+    legacy_status = installer.json("status", "--game", chain_game)
+    assert legacy_status["proxy"] == "chain" and legacy_status["chain_target"] == "ed_rumble_dinput8_previous.dll"
+    assert (chain_game / "ed_rumble_dinput8_previous.dll").read_bytes() == foreign_dinput
+    assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
+    installer.call("install", "--game", chain_game, "--from-zip", newer)
+    migrated_status = installer.json("status", "--game", chain_game)
+    assert migrated_status["proxy"] == "chain" and migrated_status["chain_target"] == "dinput8_othermod.dll"
+    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert not (chain_game / "ed_rumble_dinput8_previous.dll").exists()
+    installer.call("uninstall", "--game", chain_game)
+    assert (chain_game / "dinput8.dll").read_bytes() == foreign_dinput
+    (chain_game / "dinput8.dll").unlink()
+
+    # Broken standalone install alongside an orphaned legacy chain target is flagged by verify and healed on repair.
+    installer.call("install", "--game", chain_game, "--from-zip", newer)
+    (chain_game / "ed_rumble_dinput8_previous.dll").write_bytes(foreign_dinput)
+    orphan_verify = installer.json("verify", "--game", chain_game, status=2)
+    assert any("ed_rumble_dinput8_previous.dll" in p for p in orphan_verify["problems"]), orphan_verify
+    installer.call("repair", "--game", chain_game, "--from-zip", newer)
+    healed = installer.json("status", "--game", chain_game)
+    assert healed["proxy"] == "chain" and healed["chain_target"] == "dinput8_othermod.dll", healed
+    assert (chain_game / "dinput8_othermod.dll").read_bytes() == foreign_dinput
+    assert not (chain_game / "ed_rumble_dinput8_previous.dll").exists()
+    assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
+    installer.call("uninstall", "--game", chain_game)
+    (chain_game / "dinput8_othermod.dll").unlink()
+
+    # Case B: single root dinput8_<mod>.dll auto-wires [Proxy] ChainDll and respects explicit opt-out.
+    ini_game = fixture_game(root / "Dynamic chain install")
+    devreorder = fake_pe(dinput8=True, tag=b"devreorder")
+    (ini_game / "dinput8_devreorder.dll").write_bytes(devreorder)
+    # Another NHOE proxy named dinput8_nhoe.dll must be ignored by auto-discovery and rejected explicitly.
+    (ini_game / "dinput8_nhoe.dll").write_bytes(fake_pe(proxy=True))
+    pre_b = installer.json("status", "--game", ini_game)
+    assert pre_b["detected_chain_dlls"] == ["dinput8_devreorder.dll"], pre_b
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "dinput8_nhoe.dll",
+                   status=1, contains="another EDUP-NHOE")
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "../escape.dll",
+                   status=1, contains="valid relative")
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "dinput8.dll",
+                   status=1, contains="valid relative")
+    installer.call("install", "--game", ini_game, "--from-zip", newer)
+    post_b = installer.json("status", "--game", ini_game)
+    assert post_b["proxy"] == "standalone" and post_b["saved_chain_dll"] == "dinput8_devreorder.dll", post_b
+    assert "ChainDll=dinput8_devreorder.dll" in (ini_game / "nhoe.ini").read_text()
+    assert installer.json("verify", "--game", ini_game) == {"verified": True, "problems": []}
+
+    # Explicit opt-out to none is preserved across subsequent installs.
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "none")
+    assert installer.json("status", "--game", ini_game)["saved_chain_dll"] == "none"
+    installer.call("install", "--game", ini_game, "--from-zip", newer)
+    assert installer.json("status", "--game", ini_game)["saved_chain_dll"] == "none"
+
+    # Upgrading an older nhoe.ini without [Proxy] auto-appends the single unambiguous candidate.
+    (ini_game / "nhoe.ini").write_text("[SCO]\r\nEnabled=0\r\n")
+    installer.call("install", "--game", ini_game, "--from-zip", newer)
+    ini_text = (ini_game / "nhoe.ini").read_text()
+    assert "[SCO]" in ini_text and "[Proxy]" in ini_text and "ChainDll=dinput8_devreorder.dll" in ini_text, ini_text
+
+    # Subfolder inputchain/dinput8_<mod>.dll auto-wiring and multiple-candidate disambiguation.
+    (ini_game / "inputchain").mkdir()
+    (ini_game / "inputchain/dinput8_specialk.dll").write_bytes(fake_pe(dinput8=True, tag=b"specialk"))
+    multi_status = installer.json("status", "--game", ini_game)
+    assert multi_status["detected_chain_dlls"] == [
+        "dinput8_devreorder.dll", "inputchain/dinput8_specialk.dll"
+    ], multi_status
+    installer.call("uninstall", "--game", ini_game, "--remove-config")
+    if (ini_game / "nhoe.ini").exists():
+        (ini_game / "nhoe.ini").unlink()
+    # With two candidates, fresh install does not guess.
+    installer.call("install", "--game", ini_game, "--from-zip", newer)
+    assert installer.json("status", "--game", ini_game)["saved_chain_dll"] == "none"
+    # Explicit --chain-dll selects the inputchain/ subfolder DLL and verify validates it.
+    installer.call("install", "--game", ini_game, "--from-zip", newer,
+                   "--chain-dll", "inputchain/dinput8_specialk.dll")
+    assert installer.json("status", "--game", ini_game)["saved_chain_dll"] == "inputchain/dinput8_specialk.dll"
+    assert installer.json("verify", "--game", ini_game) == {"verified": True, "problems": []}
+    (ini_game / "inputchain/dinput8_specialk.dll").unlink()
+    missing_b = installer.json("verify", "--game", ini_game, status=2)
+    assert any("inputchain/dinput8_specialk.dll" in p for p in missing_b["problems"]), missing_b
+    # Single inputchain/ candidate auto-wires cleanly on fresh install.
+    (ini_game / "dinput8_devreorder.dll").unlink()
+    (ini_game / "inputchain/dinput8_specialk.dll").write_bytes(fake_pe(dinput8=True, tag=b"specialk"))
+    installer.call("uninstall", "--game", ini_game, "--remove-config")
+    if (ini_game / "nhoe.ini").exists():
+        (ini_game / "nhoe.ini").unlink()
+    installer.call("install", "--game", ini_game, "--from-zip", newer)
+    assert installer.json("status", "--game", ini_game)["saved_chain_dll"] == "inputchain/dinput8_specialk.dll"
+    assert installer.json("verify", "--game", ini_game) == {"verified": True, "problems": []}
+    installer.call("uninstall", "--game", ini_game, "--remove-config")
 
 
 def main():

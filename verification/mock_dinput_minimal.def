@@ -1,0 +1,5 @@
+LIBRARY dinput8_othermod
+EXPORTS
+    DirectInput8Create @7
+    DInputRead
+    DInputObject

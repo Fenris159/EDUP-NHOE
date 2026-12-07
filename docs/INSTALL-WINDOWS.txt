@@ -34,11 +34,27 @@ EXISTING PROXY
 Use the default Copy-to-game/dinput8.dll for a clean install with no other
 DirectInput mod.
 
-If you are upgrading OUR existing chain install, use
-Existing-chain/dinput8.dll instead, and keep ed_rumble_dinput8_previous.dll and
-elite_dinput8.dll intact. Do not overwrite an unrelated dinput8.dll—this
-package does not merge mods. Back up any existing proxy so you can restore it on
-uninstall.
+If you already use another 64-bit dinput8.dll mod (for example, devreorder or a
+launcher shim), EDUP-NHOE supports two chaining modes:
+
+- Automatic early chain (recommended when the other mod needs to initialize at
+  process startup): The desktop installer detects an existing dinput8.dll and
+  offers to chain it automatically (CLI: --chain-foreign), renaming it to
+  dinput8_othermod.dll in the game folder and installing Existing-chain/dinput8.dll.
+  For manual installs, rename the other mod's dinput8.dll to dinput8_othermod.dll
+  in the game folder (static PE imports cannot use subfolders) and copy
+  Existing-chain/dinput8.dll as dinput8.dll. Legacy chain installs using
+  ed_rumble_dinput8_previous.dll are migrated to dinput8_othermod.dll
+  automatically when upgrading with the installer.
+- Dynamic chain via nhoe.ini (for custom-named mods or subfolder organization):
+  Use the standard Copy-to-game/dinput8.dll, rename the other DirectInput 8 mod
+  to dinput8_<mod>.dll in the game folder or in an inputchain/ subfolder (for
+  example, inputchain/dinput8_devreorder.dll), and set [Proxy] ChainDll in
+  nhoe.ini. When a single dinput8_*.dll candidate is present, the installer wires
+  [Proxy] ChainDll automatically (CLI: --chain-dll PATH|none).
+
+Keep any third-party companion files (such as a mod's INI or helper DLLs)
+intact. Back up any existing proxy before making manual changes.
 
 OPENXR
 SteamVR and legacy Meta detection work automatically on Windows. OpenXR is

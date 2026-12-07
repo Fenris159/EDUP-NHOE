@@ -320,6 +320,18 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
         std::transform(id.begin(), id.end(), config.ffb_mirror_device.begin(), ControllerLower);
       }
     }
+    return;
+  }
+  if (EqualsIgnoreCase(section, "Proxy")) {
+    if (EqualsIgnoreCase(key, "ChainDll")) {
+      config.proxy_chain_dll.fill('\0');
+      if (value.empty() || EqualsIgnoreCase(value, "none")) {
+        constexpr std::string_view none = "none";
+        std::copy(none.begin(), none.end(), config.proxy_chain_dll.begin());
+      } else {
+        NormalizeProxyChainDllPath(value, config.proxy_chain_dll);
+      }
+    }
   }
 }
 

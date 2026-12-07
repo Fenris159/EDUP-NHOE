@@ -179,6 +179,10 @@ if(BUILD_TESTING)
   trace_settings(mock_dinput)
   set_target_properties(mock_dinput PROPERTIES PREFIX "" OUTPUT_NAME ed_real_dinput8
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/verification/dinput/backend")
+  add_library(mock_dinput_minimal SHARED verification/mock_dinput.cpp verification/mock_dinput_minimal.def)
+  trace_settings(mock_dinput_minimal)
+  set_target_properties(mock_dinput_minimal PROPERTIES PREFIX "" OUTPUT_NAME dinput8_minimal_mock
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/verification/dinput/minimal")
   add_library(mock_xinput SHARED verification/mock_xinput.cpp verification/mock_xinput.def)
   trace_settings(mock_xinput)
   set_target_properties(mock_xinput PROPERTIES PREFIX "" OUTPUT_NAME ed_rumble_real_xinput9_1_0

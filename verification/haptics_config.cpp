@@ -86,6 +86,38 @@ void TestForceFeedbackConfig() {
   Check(std::strcmp(none_cfg.ffb_mirror_device.data(), "none") == 0, "MirrorDeviceId=auto resolves to none");
 }
 
+void TestProxyChainConfig() {
+  const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
+  Check(std::strcmp(empty.proxy_chain_dll.data(), "none") == 0, "missing INI ChainDll defaults to none");
+
+  const struct {
+    const char* raw;
+    const char* expected;
+  } cases[] = {
+      {"none", "none"},
+      {"NONE", "none"},
+      {"", "none"},
+      {"dinput8_devreorder.dll", "dinput8_devreorder.dll"},
+      {"inputchain/dinput8_specialk.dll", "inputchain/dinput8_specialk.dll"},
+      {"inputchain\\dinput8_x360ce.dll", "inputchain/dinput8_x360ce.dll"},
+      {"dinput8.dll", "invalid"},
+      {"DINPUT8.DLL", "invalid"},
+      {"../dinput8_escape.dll", "invalid"},
+      {"inputchain/../dinput8_escape.dll", "invalid"},
+      {"/abs/dinput8_abs.dll", "invalid"},
+      {"C:\\Windows\\System32\\dinput8.dll", "invalid"},
+      {"dinput8_bad.txt", "invalid"},
+      {"inputchain/", "invalid"},
+      {"inputchain//dinput8_dup.dll", "invalid"},
+  };
+  for (const auto& entry : cases) {
+    const std::string ini = std::string("[Proxy]\r\nChainDll=") + entry.raw + "\r\n";
+    const auto parsed = edtrace::ParseHapticsConfigIni(ini.data(), ini.size());
+    Check(std::strcmp(parsed.proxy_chain_dll.data(), entry.expected) == 0,
+          "Proxy ChainDll parses and validates strictly");
+  }
+}
+
 void TestMissingAndLegacyDefaults() {
   const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
   Check(!empty.onfoot_enabled, "missing INI keeps OnFoot disabled");
@@ -487,6 +519,7 @@ void TestShipWeaponAndScoAspectScales() {
 int main(int argc, char** argv) {
   TestControllerDeviceIds();
   TestForceFeedbackConfig();
+  TestProxyChainConfig();
   TestMissingAndLegacyDefaults();
   TestFullParsingEdgeCasesAndBoms();
   if (argc > 1 && argv[1] && argv[1][0]) TestShippedTemplateFile(argv[1]);
