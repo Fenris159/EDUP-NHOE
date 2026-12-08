@@ -5,14 +5,15 @@
 
 namespace nhoe {
 
-// Published Windows and Linux/Proton preview support files from 0.10.1-preview.1
-// through 0.13.0-preview.4, plus known Linux test builds. Manual-install upgrades
+// Published Windows and Linux/Proton release support files from 0.10.1-preview.1
+// through 0.14.0, plus known Linux test builds. Manual-install upgrades
 // can adopt these exact files when the new payload supplies a different version.
 inline constexpr std::pair<std::string_view, std::string_view> prior_release_support[] = {
     {"ed-vr-haptics/ed-vr-haptics", "38c43c49cfc5f556253f02d489623ff39161e184c29418fc957f7f621c96fad0"},
     {"ed-vr-haptics/ed-vr-haptics", "c11a8f2fd5e452ab33b36dbb3d569318e1424b3ef5ed3927748d72f931b005f0"},
     {"ed-vr-haptics/ed-vr-haptics", "8eade5de763db7fed2f49bde276df3ac3375ce720474977de7fcb0d8bcf405a7"},
     {"ed-vr-haptics/ed-vr-haptics", "79858c3cb92435df7688994bd56e5d5d2c43c4dc311e43feb4b07b4914ee0fa7"},
+    {"ed-vr-haptics/ed-vr-haptics", "854cf2db8215ee1e000af48d6ae9794626eeb7b70c814e30b53589532a5e1d3e"},
     {"ed-vr-haptics/ed-vr-haptics.exe", "6a1db7276dcc67d7593cb6ae085b9f3d2b7cbc6518899c24a11b84b4ea39f9d0"},
     {"ed-vr-haptics/ed-vr-haptics.exe", "ccffc8017c8103f35ecc7f7c8ec4a604e18535a0842bcfda9b3ed9e53d8e5220"},
     {"ed-vr-haptics/ed-vr-haptics.exe", "a44d6eb78e5f2981224a9f4d74ef4f7b77a920ce4332e9e16501ac5de33e96a6"},
