@@ -21,6 +21,7 @@ void StartOnFootFeedback(float strength, bool ship_enabled = false, float ship_s
 void SetOnFootFeedbackStrength(float strength) noexcept;
 void SetShipWeaponFeedbackStrength(float strength) noexcept;
 void SetScoFeedbackStrength(float strength) noexcept;
+void SetOnFootTelemetrySink(OnFootTelemetrySink sink) noexcept;
 // Applies all per-domain and per-aspect multipliers from nhoe.ini live on the
 // policy worker (safe to call on startup and hot-reload).
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept;
@@ -34,5 +35,9 @@ void QueueOnFootInput(const OnFootInput& input) noexcept;
 void TickOnFootFeedback(bool ready, std::uint64_t milliseconds, HapticFrame travel = {},
                         bool ship_ready = false, bool sco_ready = false) noexcept;
 bool StopOnFootFeedback() noexcept;
+// Resets queue, flags, and policy engines while no Wwise sources are attached
+// so a subsequent StartOnFootFeedback (e.g. after a startup failure or live
+// telemetry enable) can re-initialize cleanly.
+void ResetOnFootFeedback() noexcept;
 OnFootRuntimeStats GetOnFootRuntimeStats() noexcept;
 }  // namespace edtrace

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.15.0 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.15.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,9 @@ if(BUILD_TESTING)
   add_executable(onfoot_haptics_verification verification/onfoot_haptics.cpp src/onfoot_haptics.cpp)
   trace_settings(onfoot_haptics_verification)
   add_test(NAME onfoot_haptics COMMAND onfoot_haptics_verification)
+  add_executable(event_bridge_verification verification/event_bridge.cpp src/onfoot_haptics.cpp)
+  trace_settings(event_bridge_verification)
+  add_test(NAME event_bridge COMMAND event_bridge_verification)
   add_executable(ship_weapon_motion_verification verification/ship_weapon_motion.cpp src/ship_weapon_haptics.cpp src/haptics_config.cpp)
   trace_settings(ship_weapon_motion_verification)
   add_test(NAME ship_weapon_motion COMMAND ship_weapon_motion_verification)
@@ -95,7 +98,7 @@ trace_settings(gameinput_native_compat)
 
 set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp src/session_retention.cpp src/xinput_output.cpp
   src/gameinput_output.cpp src/dinput_ffb.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
-  src/authored_trigger_trace.cpp src/haptics_config.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+  src/authored_trigger_trace.cpp src/haptics_config.cpp src/event_bridge_win.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 set(EDUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/edup_build_identity.hpp")
 add_custom_target(generate_edup_build_identity
@@ -215,4 +218,8 @@ if(BUILD_TESTING)
   target_compile_definitions(mac_output_verification PRIVATE ED_MAC_OUTPUT_FIXTURE=1)
   target_link_libraries(mac_output_verification PRIVATE ws2_32 bcrypt)
   target_link_options(mac_output_verification PRIVATE -municode)
+  add_executable(event_bridge_win_verification verification/event_bridge_win.cpp src/event_bridge_win.cpp
+    src/onfoot_runtime.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
+  trace_settings(event_bridge_win_verification)
+  target_link_options(event_bridge_win_verification PRIVATE -municode)
 endif()

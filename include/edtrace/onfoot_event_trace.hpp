@@ -43,6 +43,10 @@ DWORD StartOnFootEventSources(std::uintptr_t image, std::size_t image_size, bool
                              OnFootInputConsumer consumer, ShipWeaponBegin ship_begin = nullptr,
                              const WwiseEventTargets* resolved_events = nullptr,
                              const char* game_sha256 = nullptr) noexcept;
+// Attach a numeric consumer to already-installed event trace hooks (for example
+// when hot-enabling telemetry after a capture-only trace was already started).
+// Re-enables any disabled hooks after verifying their captured signatures.
+DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept;
 // Clear before final Stop to disable all hooks. While a consumer remains,
 // StopOnFootEventTrace closes only the recorder and retains forwarding hooks.
 void ClearOnFootEventConsumer() noexcept;

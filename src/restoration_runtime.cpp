@@ -27,6 +27,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/authored_triggers.hpp"
 #include "edtrace/authored_trigger_trace.hpp"
 #include "edtrace/haptics_config.hpp"
+#include "edtrace/event_bridge_win.hpp"
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/onfoot_runtime.hpp"
 #ifdef ED_VR_HAPTICS_MIRROR
@@ -217,6 +218,7 @@ void SaveStatus() noexcept {
     const auto gi_stats = GameInputOutputGetStats();
     const auto supplemental = GetOnFootRuntimeStats();
     const auto trace_stats = GetOnFootEventTraceStats();
+    const auto event_bridge = EventBridgeGetStats();
 #ifndef ED_CROSSOVER_COMPAT
     const auto di_ffb = DInputFfbGetStats();
 #endif
@@ -342,7 +344,11 @@ void SaveStatus() noexcept {
       ",\"ship_motion_posts\":" + std::to_string(supplemental.ship_motion_posts) +
       ",\"ship_motion_rejected\":" + std::to_string(supplemental.ship_motion_rejected) +
       ",\"sco_configured\":" + std::to_string(supplemental.sco_configured) +
-      ",\"sco_active\":" + std::to_string(supplemental.sco_active)
+      ",\"sco_active\":" + std::to_string(supplemental.sco_active) +
+      ",\"event_bridge_enabled\":" + std::to_string(event_bridge.enabled) +
+      ",\"event_bridge_active\":" + std::to_string(event_bridge.active) +
+      ",\"event_bridge_error\":" + std::to_string(event_bridge.error) +
+      ",\"event_bridge_published\":" + std::to_string(event_bridge.published)
 #ifdef ED_VR_HAPTICS_MIRROR
       + ",\"vr_listening\":" + std::to_string(VrOutputGetStats().listening)
       + ",\"vr_error\":" + std::to_string(VrOutputGetStats().error)
@@ -657,24 +663,31 @@ DWORD WINAPI Run(void*) noexcept {
     const bool ship_requested = config.ship_combat_enabled;
     const bool sco_requested = config.sco_enabled;
     const bool supplemental_requested = config.AnySupplementalEnabled();
+    bool telemetry_requested = config.telemetry_publish_events;
+    bool wwise_sources_active = false;
+    unsigned event_bridge_retry_ticks = 0;
     capture_claim = ClaimCaptureRequest(onfoot_marker.c_str());
     bool feedback_allowed = feedback_requested;
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
     const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
+    const bool wwise_sources_requested = supplemental_requested || telemetry_requested;
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
     // onfoot_event_trace is always the single owner of Wwise SetState
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
-    if (supplemental_requested && targets.wwise_events_ready) {
+    if (wwise_sources_requested && targets.wwise_events_ready) {
       StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
                           feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
                           sco_requested, config.sco_strength);
       ApplyHapticsConfig(config);
+    } else if (telemetry_requested && !targets.wwise_events_ready) {
+      EventBridgeSetError(ERROR_REVISION_MISMATCH);
+      telemetry_requested = false;
     }
-    const auto consumer = (supplemental_requested && targets.wwise_events_ready) ? &QueueOnFootInput : nullptr;
+    const auto consumer = (wwise_sources_requested && targets.wwise_events_ready) ? &QueueOnFootInput : nullptr;
     const auto ship_begin = (ship_requested && targets.wwise_events_ready) ? &BeginShipWeaponInput : nullptr;
     const DWORD source_result = !targets.wwise_events_ready
-        ? ((supplemental_requested || capture_claim) ? DWORD(ERROR_REVISION_MISMATCH) : DWORD(ERROR_SUCCESS))
+        ? ((wwise_sources_requested || capture_claim) ? DWORD(ERROR_REVISION_MISMATCH) : DWORD(ERROR_SUCCESS))
         : (consumer ? StartOnFootEventSources(image, size, true, consumer, ship_begin,
                                               &targets.wwise_events, active_sha_cstr)
                     : StartOnFootEventTrace(image, size, true, static_cast<bool>(capture_claim),
@@ -682,7 +695,17 @@ DWORD WINAPI Run(void*) noexcept {
     const DWORD recording_result = !source_result && consumer && capture_claim ?
         StartOnFootEventRecording(log_directory.c_str()) : source_result;
     onfoot_trace_error.store(recording_result);
-    if (source_result && supplemental_requested && targets.wwise_events_ready) StopOnFootFeedback();
+    wwise_sources_active = wwise_sources_requested && targets.wwise_events_ready && !source_result;
+    if (wwise_sources_active && telemetry_requested) {
+      EventBridgeStart();
+      SetOnFootTelemetrySink(&EventBridgePublish);
+    } else if (source_result && wwise_sources_requested && targets.wwise_events_ready) {
+      SetOnFootTelemetrySink(nullptr);
+      EventBridgeStop();
+      if (telemetry_requested) EventBridgeSetError(source_result);
+      ResetOnFootFeedback();
+      telemetry_requested = false;
+    }
     // Diagnostic source/audio reads are opt-in, separate from authored motor
     // routing. Each native writer also enforces its own monotonic deadline.
     bool onfoot_capture_active = capture_claim && targets.wwise_events_ready && !recording_result;
@@ -786,11 +809,70 @@ DWORD WINAPI Run(void*) noexcept {
         const auto reload_status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, false);
         if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
-          if (supplemental_requested) {
+          if (wwise_sources_active) {
             ApplyHapticsConfig(config);
             feedback_allowed = feedback_requested && config.AnyOnFootEngineEnabled();
             ship_allowed = ship_requested && config.ship_combat_enabled;
             sco_allowed = sco_requested && config.sco_enabled;
+          }
+          if (config.telemetry_publish_events != telemetry_requested) {
+            if (config.telemetry_publish_events) {
+              if (!wwise_sources_active) {
+                if (!targets.wwise_events_ready) {
+                  EventBridgeSetError(ERROR_REVISION_MISMATCH);
+                  SaveStatus();
+                } else {
+                  StartOnFootFeedback(0.0f, false, 0.0f, false, nullptr, nullptr, false, 0.0f);
+                  const auto trace_stats = GetOnFootEventTraceStats();
+                  const DWORD hot_source = trace_stats.started
+                      ? AttachOnFootEventConsumer(&QueueOnFootInput)
+                      : StartOnFootEventSources(image, size, true, &QueueOnFootInput, nullptr,
+                                                &targets.wwise_events, active_sha_cstr);
+                  if (!hot_source) {
+                    wwise_sources_active = true;
+                  } else {
+                    ResetOnFootFeedback();
+                    EventBridgeSetError(hot_source);
+                    SaveStatus();
+                  }
+                }
+              }
+              if (wwise_sources_active) {
+                if (GetOnFootRuntimeStats().faulted) {
+                  EventBridgeSetError(ERROR_OPERATION_ABORTED);
+                  SaveStatus();
+                } else {
+                  telemetry_requested = true;
+                  event_bridge_retry_ticks = 0;
+                  EventBridgeStart();
+                  SetOnFootTelemetrySink(&EventBridgePublish);
+                  SaveStatus();
+                }
+              }
+            } else {
+              telemetry_requested = false;
+              event_bridge_retry_ticks = 0;
+              SetOnFootTelemetrySink(nullptr);
+              EventBridgeStop();
+              SaveStatus();
+            }
+          }
+        }
+        if (telemetry_requested && wwise_sources_active) {
+          if (GetOnFootRuntimeStats().faulted) {
+            telemetry_requested = false;
+            event_bridge_retry_ticks = 0;
+            SetOnFootTelemetrySink(nullptr);
+            EventBridgeStop();
+            EventBridgeSetError(ERROR_OPERATION_ABORTED);
+            SaveStatus();
+          } else if (EventBridgeGetStats().active) {
+            event_bridge_retry_ticks = 0;
+            EventBridgeHeartbeat();
+          } else if (++event_bridge_retry_ticks >= 5) {
+            event_bridge_retry_ticks = 0;
+            EventBridgeStart();
+            if (EventBridgeGetStats().active) SaveStatus();
           }
         }
         const auto capture = GetOnFootEventTraceStats();
@@ -844,6 +926,8 @@ DWORD WINAPI Run(void*) noexcept {
   catch (...) { result = ERROR_NOT_ENOUGH_MEMORY; }
   if (result) start_error.store(result, std::memory_order_release);
   // Never remove a live trampoline. Inactive hooks forward until process exit.
+  SetOnFootTelemetrySink(nullptr);
+  EventBridgeStop();
   ClearOnFootEventConsumer();
   XInputOutputBeginShutdown();
   XInputOutputSetReady(false, false, false);

@@ -158,6 +158,19 @@ void TestMissingAndLegacyDefaults() {
   Check(Near(empty.native.trigger_motors, 1.0f), "missing INI Native triggers 100%");
   Check(empty.ship_scales.hull_size_scaling, "missing INI HullSizeScaling on");
   Check(empty.ship_scales.trigger_strength == 0.0f, "old configs keep weapon trigger kick off");
+  Check(!empty.telemetry_publish_events, "missing INI keeps [Telemetry] PublishEvents off by default");
+  const char* tel_off = "[Telemetry]\r\nPublishEvents=0\r\n";
+  Check(!edtrace::ParseHapticsConfigIni(tel_off, std::strlen(tel_off)).telemetry_publish_events,
+        "[Telemetry] PublishEvents=0 keeps event publishing off");
+  const char* tel_one = "[Telemetry]\r\nPublishEvents=1\r\n";
+  Check(edtrace::ParseHapticsConfigIni(tel_one, std::strlen(tel_one)).telemetry_publish_events,
+        "[Telemetry] PublishEvents=1 enables event publishing");
+  const char* tel_false = "[Telemetry]\nPublishEvents=false\n";
+  Check(!edtrace::ParseHapticsConfigIni(tel_false, std::strlen(tel_false)).telemetry_publish_events,
+        "[Telemetry] PublishEvents=false disables event publishing");
+  const char* tel_on = "[Telemetry]\nPublishEvents=true\n";
+  Check(edtrace::ParseHapticsConfigIni(tel_on, std::strlen(tel_on)).telemetry_publish_events,
+        "[Telemetry] PublishEvents=true enables event publishing");
   Check(std::strcmp(empty.controller_output.data(), "auto") == 0, "missing INI Output=auto");
 
   // Legacy minimal 4-section native-only INI
@@ -355,6 +368,9 @@ void TestShippedTemplateFile(const char* path) {
   Check(data.find("[Proxy]\r\nChainDll=none\r\n") != std::string::npos &&
             std::strcmp(cfg.proxy_chain_dll.data(), "none") == 0,
         "shipped INI sets [Proxy] ChainDll=none with CRLF");
+  Check(data.find("[Telemetry]\r\nPublishEvents=0\r\n") != std::string::npos &&
+            !cfg.telemetry_publish_events,
+        "shipped INI sets [Telemetry] PublishEvents=0 with CRLF");
 }
 
 void TestNativeCategoriesAndBufferScaling() {

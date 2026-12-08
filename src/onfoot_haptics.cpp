@@ -183,7 +183,28 @@ void OnFootHaptics::Reset() noexcept {
   srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
   srv_thruster_active_ = false; srv_thruster_last_ms_ = 0;
   rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
+  ClearTelemetryTransientState(true);
+  telemetry_rig_spawned_ms_ = 0; telemetry_rig_spawned_seen_ = false;
+  docked_actor_count_ = 0;
   active_ = false;
+}
+
+void OnFootHaptics::ClearTelemetryTransientState(bool clear_autorotate) noexcept {
+  telemetry_rig_deploy_bar_seen_ = false;
+  telemetry_rig_deploy_bar_ms_ = 0;
+  telemetry_rig_active_object_ = 0;
+  telemetry_rig_active_deadline_ms_ = 0;
+  if (clear_autorotate) {
+    telemetry_scorpion_autorotate_active_ = false;
+    telemetry_scorpion_autorotate_ms_ = 0;
+  }
+}
+
+void OnFootHaptics::UpdateDockedActorCount(const Actor& actor, bool next_attached, bool next_docked) noexcept {
+  const bool was_counted = actor.registered && actor.attached && actor.docked;
+  const bool now_counted = actor.registered && next_attached && next_docked;
+  if (was_counted && !now_counted && docked_actor_count_ > 0) --docked_actor_count_;
+  else if (!was_counted && now_counted) ++docked_actor_count_;
 }
 
 OnFootHaptics::Actor* OnFootHaptics::Find(std::uint64_t object) noexcept {
@@ -253,6 +274,7 @@ void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {
   srv_thruster_active_ = false;
   srv_thruster_last_ms_ = 0;
   rig_deploy_bar_seen_ = false;
+  ClearTelemetryTransientState(PlayerDockedInOrbitalBay());
 }
 
 bool OnFootHaptics::PlayerDockedInOrbitalBay() const noexcept {
@@ -288,10 +310,7 @@ bool OnFootHaptics::PlayerDockedInShip() const noexcept {
       player_location_ == odyssey::kStInsideDockingBayPlanet) {
     return true;
   }
-  for (const auto& actor : actors_) {
-    if (actor.registered && actor.attached && actor.docked) return true;
-  }
-  return false;
+  return docked_actor_count_ > 0;
 }
 
 HapticFrame OnFootHaptics::JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept {
@@ -971,6 +990,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
       srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
       srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ClearTelemetryTransientState(true);
     }
     return;
   }
@@ -984,6 +1004,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
       srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
       srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ClearTelemetryTransientState(true);
       if (entering_death && active_ && effects_permitted && Cue(input.milliseconds, 24, 250)) {
         PulseFor(0, input.milliseconds, 340, {.85f, .50f, 0, 0}, 12, 45, Aspect::VitalsAndHeartbeat);
         ++stats_.accepted;
@@ -1013,6 +1034,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
       srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
       srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ClearTelemetryTransientState(true);
     }
     if (entering_shutdown && active_ && effects_permitted) {
       if (Cue(input.milliseconds, 25, 250)) {
@@ -2097,12 +2119,24 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   auto* actor = Find(input.object);
   if (input.kind == OnFootInputKind::Register) {
     if (input.result != 1) return;
-    if (actor) { ClearOwner(input.object); *actor = {}; }
+    if (actor) {
+      if (actor->registered && actor->attached && actor->docked && docked_actor_count_ > 0) --docked_actor_count_;
+      if (telemetry_rig_active_object_ == input.object) {
+        telemetry_rig_active_object_ = 0;
+        telemetry_rig_active_deadline_ms_ = 0;
+      }
+      ClearOwner(input.object); *actor = {};
+    }
     else for (auto& candidate : actors_) if (!candidate.registered) { actor = &candidate; break; }
     if (!actor) { ++stats_.actor_overflows; return; }
     *actor = {}; actor->object = input.object; actor->registered = true; return;
   }
   if (input.kind == OnFootInputKind::Unregister) {
+    if (input.result == 1 && actor && actor->attached && actor->docked && docked_actor_count_ > 0) --docked_actor_count_;
+    if (input.result == 1 && telemetry_rig_active_object_ == input.object) {
+      telemetry_rig_active_object_ = 0;
+      telemetry_rig_active_deadline_ms_ = 0;
+    }
     if (input.result == 1 && actor) { ClearOwner(input.object); *actor = {}; }
     return;
   }
@@ -2111,8 +2145,10 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   if (input.kind == OnFootInputKind::Parameter) {
     if (input.result != 1 || !std::isfinite(input.value)) return;
     if (input.id == kAttached) {
+      const bool next_attached = input.value == 1;
+      UpdateDockedActorCount(*actor, next_attached, actor->docked);
       actor->attached_known = true;
-      actor->attached = input.value == 1;
+      actor->attached = next_attached;
       if (!actor->attached) ClearOwner(input.object, false);
     }
     if (input.id == kInside) {
@@ -2261,9 +2297,11 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       actor->first = first; actor->vehicle_view = vehicle;
     } else if (input.id == odyssey::kSwDockStatus) {
       if (input.state == odyssey::kSwDocked) {
+        UpdateDockedActorCount(*actor, actor->attached, true);
         actor->docked = true;
         if (PlayerDockedInShip()) ClearDockedLoops(input.milliseconds);
       } else if (input.state == odyssey::kSwUndocked) {
+        UpdateDockedActorCount(*actor, actor->attached, false);
         actor->docked = false;
       }
     } else if (input.id == odyssey::kSwGrenadeType) {
@@ -2524,5 +2562,304 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
     if (eff > 0.0f) result = HapticMaximum(result, ScaleGain(LoopValue(loop, now), eff));
   }
   return result;
+}
+
+void OnFootHaptics::AcceptTelemetryMetadata(const OnFootInput& input) noexcept {
+  if (input.kind == OnFootInputKind::State) {
+    if (input.result != 1) return;
+    if (input.id == odyssey::kStPlayerLocation) {
+      player_location_ = input.state;
+      if (PlayerDockedInShip()) ClearTelemetryTransientState(PlayerDockedInOrbitalBay());
+    } else if (input.id == odyssey::kStOnFootLocation) {
+      location_state_ = input.state;
+      if (input.state == odyssey::kStSocialSpace || input.state == odyssey::kStHangar) {
+        ClearTelemetryTransientState(true);
+      }
+    } else if (input.id == odyssey::kStOnFootDeath || input.id == odyssey::kStOnFootDeathSlow) {
+      death_state_ = input.state;
+      if (IsDeathStateValue(input.state)) ClearTelemetryTransientState(true);
+    } else if (input.id == odyssey::kStPlayerVesselShutdown) {
+      vessel_shutdown_state_ = input.state;
+      if (input.state == odyssey::kStShutDown) ClearTelemetryTransientState(true);
+    }
+    return;
+  }
+  if (!ValidObject(input.object)) return;
+  auto* actor = Find(input.object);
+  if (input.kind == OnFootInputKind::Register) {
+    if (input.result != 1) return;
+    if (actor) {
+      if (actor->registered && actor->attached && actor->docked && docked_actor_count_ > 0) --docked_actor_count_;
+      if (telemetry_rig_active_object_ == input.object) {
+        telemetry_rig_active_object_ = 0;
+        telemetry_rig_active_deadline_ms_ = 0;
+      }
+      *actor = {};
+    } else {
+      for (auto& candidate : actors_) {
+        if (!candidate.registered) { actor = &candidate; break; }
+      }
+      if (!actor) {
+        // Evict an unattached/non-docked slot first so telemetry-only mode never
+        // overflows or drops the player's own docked/attached emitters.
+        actor = &actors_[0];
+        for (auto& candidate : actors_) {
+          if (!candidate.attached && !candidate.docked) { actor = &candidate; break; }
+        }
+        if (actor->registered && actor->attached && actor->docked && docked_actor_count_ > 0) --docked_actor_count_;
+      }
+    }
+    *actor = {};
+    actor->object = input.object;
+    actor->registered = true;
+    return;
+  }
+  if (input.kind == OnFootInputKind::Unregister) {
+    if (input.result != 1) return;
+    if (telemetry_rig_active_object_ == input.object) {
+      telemetry_rig_active_object_ = 0;
+      telemetry_rig_active_deadline_ms_ = 0;
+    }
+    if (actor) {
+      if (actor->attached && actor->docked && docked_actor_count_ > 0) --docked_actor_count_;
+      *actor = {};
+    }
+    return;
+  }
+  if (!actor) return;
+  if (input.kind == OnFootInputKind::Parameter) {
+    if (input.result != 1 || !std::isfinite(input.value)) return;
+    if (input.id == kAttached) {
+      const bool next_attached = input.value == 1;
+      UpdateDockedActorCount(*actor, next_attached, actor->docked);
+      actor->attached_known = true;
+      actor->attached = next_attached;
+    } else if (input.id == kInside) {
+      actor->inside = input.value == 1;
+    }
+    return;
+  }
+  if (input.kind == OnFootInputKind::Switch) {
+    if (input.result != 1) return;
+    if (input.id == odyssey::kSwDockStatus) {
+      if (input.state == odyssey::kSwDocked) {
+        UpdateDockedActorCount(*actor, actor->attached, true);
+        actor->docked = true;
+        if (PlayerDockedInShip()) ClearTelemetryTransientState(PlayerDockedInOrbitalBay());
+      } else if (input.state == odyssey::kSwUndocked) {
+        UpdateDockedActorCount(*actor, actor->attached, false);
+        actor->docked = false;
+      }
+    }
+  }
+}
+
+TelemetryEvent OnFootHaptics::ClassifyPostForTelemetry(const OnFootInput& input) noexcept {
+  TelemetryEvent out{};
+  out.tick_ms = input.milliseconds;
+  out.game_object = input.object;
+  out.event_id = input.id;
+  out.kind = PublishedEventKind::Post;
+  const bool has_spatial = input.distance >= 0.0f && std::isfinite(input.distance);
+  out.distance_m = has_spatial ? input.distance : -1.0f;
+  out.azimuth = (has_spatial && std::isfinite(input.azimuth)) ? ClampRange(input.azimuth, -1.0f, 1.0f) : 0.0f;
+
+  const Actor* actor = ValidObject(input.object) ? Find(input.object) : nullptr;
+  const bool attached = actor && actor->attached;
+  const bool inside = actor && actor->inside;
+  const bool explicitly_non_player = actor && actor->attached_known && !actor->attached;
+  const bool docked_in_ship = PlayerDockedInShip();
+  const bool docked_in_orbital_bay = PlayerDockedInOrbitalBay();
+
+  if (input.playing != 0) out.flags |= kEventFlagPlaying;
+  if (attached) out.flags |= kEventFlagAttachedToPlayer;
+  if (inside) out.flags |= kEventFlagInsidePlayer;
+  if (docked_in_ship) out.flags |= kEventFlagDockedInShip;
+  if (has_spatial) out.flags |= kEventFlagHasSpatial;
+
+  const auto now = input.milliseconds;
+  const bool rig_in_range = attached || (has_spatial && out.distance_m <= 30.0f);
+
+  switch (input.id) {
+    case odyssey::kEvMiningRigDeployBarStart:
+      out.semantic_id = SemanticEventId::MiningRigDeployBarStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) {
+        telemetry_rig_deploy_bar_seen_ = true;
+        telemetry_rig_deploy_bar_ms_ = now;
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvMiningRigDeployBarStop:
+      out.semantic_id = SemanticEventId::MiningRigDeployBarStop;
+      if (input.playing && !explicitly_non_player) {
+        if (telemetry_rig_deploy_bar_seen_) telemetry_rig_deploy_bar_ms_ = now;
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvMiningRigSpawned: {
+      out.semantic_id = SemanticEventId::MiningRigSpawned;
+      const bool recent_deploy_bar = !has_spatial && telemetry_rig_deploy_bar_seen_ &&
+                                     now >= telemetry_rig_deploy_bar_ms_ &&
+                                     (now - telemetry_rig_deploy_bar_ms_) <= 2500;
+      if (input.playing && !explicitly_non_player && !docked_in_ship && (rig_in_range || recent_deploy_bar)) {
+        const bool is_dup = telemetry_rig_spawned_seen_ &&
+                            now >= telemetry_rig_spawned_ms_ &&
+                            (now - telemetry_rig_spawned_ms_) < 500;
+        if (is_dup) {
+          out.flags |= kEventFlagDuplicate;
+        } else {
+          telemetry_rig_spawned_seen_ = true;
+          telemetry_rig_spawned_ms_ = now;
+          out.flags |= kEventFlagLocalVerified;
+        }
+      }
+      break;
+    }
+    case odyssey::kEvMiningRigUnpackStart:
+      out.semantic_id = SemanticEventId::MiningRigUnpackStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship && rig_in_range) {
+        if (ValidObject(input.object)) {
+          telemetry_rig_active_object_ = input.object;
+          telemetry_rig_active_deadline_ms_ = now + 4000;
+        }
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvMiningRigUnpackStop: {
+      out.semantic_id = SemanticEventId::MiningRigUnpacked;
+      const bool owned_active_rig = ValidObject(input.object) &&
+                                    telemetry_rig_active_object_ == input.object &&
+                                    now < telemetry_rig_active_deadline_ms_;
+      if (input.playing && !explicitly_non_player && (owned_active_rig || (!docked_in_ship && rig_in_range))) {
+        if (owned_active_rig) {
+          telemetry_rig_active_object_ = 0;
+          telemetry_rig_active_deadline_ms_ = 0;
+        }
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    }
+    case odyssey::kEvMiningRigPackStart:
+      out.semantic_id = SemanticEventId::MiningRigPackStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship && rig_in_range) {
+        if (ValidObject(input.object)) {
+          telemetry_rig_active_object_ = input.object;
+          telemetry_rig_active_deadline_ms_ = now + 4000;
+        }
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvMiningRigPackStop: {
+      out.semantic_id = SemanticEventId::MiningRigPacked;
+      const bool owned_active_rig = ValidObject(input.object) &&
+                                    telemetry_rig_active_object_ == input.object &&
+                                    now < telemetry_rig_active_deadline_ms_;
+      if (input.playing && !explicitly_non_player && (owned_active_rig || (!docked_in_ship && rig_in_range))) {
+        if (owned_active_rig) {
+          telemetry_rig_active_object_ = 0;
+          telemetry_rig_active_deadline_ms_ = 0;
+        }
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    }
+    case odyssey::kEvSrvCargoScoopDeployed:
+      out.semantic_id = SemanticEventId::SrvCargoScoopDeployed;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvSrvCargoScoopRetracted:
+      out.semantic_id = SemanticEventId::SrvCargoScoopRetracted;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvScorpionWheelsLeftStowStart:
+      out.semantic_id = SemanticEventId::ScorpionWheelsStowStart;
+      if (input.playing && !explicitly_non_player && !docked_in_orbital_bay) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvScorpionWheelsLeftDeployStart:
+      out.semantic_id = SemanticEventId::ScorpionWheelsDeployStart;
+      if (input.playing && !explicitly_non_player && !docked_in_orbital_bay) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvScorpionOriginStowStart:
+      out.semantic_id = SemanticEventId::ScorpionBayStowStart;
+      if (input.playing && !explicitly_non_player && !docked_in_orbital_bay) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvScorpionOriginDeployStart:
+      out.semantic_id = SemanticEventId::ScorpionBayDeployStart;
+      if (input.playing && !explicitly_non_player && !docked_in_orbital_bay) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvScorpionAutoRotateStart:
+      out.semantic_id = SemanticEventId::ScorpionAutoRotateStart;
+      if (!explicitly_non_player && !docked_in_orbital_bay) {
+        telemetry_scorpion_autorotate_active_ = true;
+        telemetry_scorpion_autorotate_ms_ = now;
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvScorpionAutoRotateStop: {
+      out.semantic_id = SemanticEventId::ScorpionAutoRotateStop;
+      const bool autorotate_live = telemetry_scorpion_autorotate_active_ &&
+                                   now >= telemetry_scorpion_autorotate_ms_ &&
+                                   (now - telemetry_scorpion_autorotate_ms_) <= 3500;
+      if (!autorotate_live) telemetry_scorpion_autorotate_active_ = false;
+      if (!explicitly_non_player && autorotate_live && !docked_in_orbital_bay) {
+        telemetry_scorpion_autorotate_active_ = false;
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    }
+    case odyssey::kEvFuelReplenishStart:
+      out.semantic_id = SemanticEventId::FuelScoopStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvFuelReplenishStop:
+      out.semantic_id = SemanticEventId::FuelScoopStop;
+      if (input.playing && !explicitly_non_player) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvFuelTankFull:
+      out.semantic_id = SemanticEventId::FuelTankFull;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvFsdSuperchargeStart:
+      out.semantic_id = SemanticEventId::FsdSuperchargeStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvFsdSuperchargeStop:
+      out.semantic_id = SemanticEventId::FsdSuperchargeStop;
+      if (input.playing && !explicitly_non_player) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvSaaFireProbe:
+      out.semantic_id = SemanticEventId::DssProbeLaunched;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvDssComplete:
+      out.semantic_id = SemanticEventId::DssPlanetMapped;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvCodexScanSuccess:
+      out.semantic_id = SemanticEventId::CodexScanComplete;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvLimpetProspectorDataStart:
+      out.semantic_id = SemanticEventId::LimpetProspectorLatch;
+      if (input.playing && !explicitly_non_player && !docked_in_ship && (!has_spatial || out.distance_m <= 4500.0f)) {
+        out.flags |= kEventFlagLocalVerified;
+      }
+      break;
+    case odyssey::kEvLimpetAttachHatchStart:
+      out.semantic_id = SemanticEventId::LimpetHatchBreakerStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvLimpetAttachHatchStop:
+      out.semantic_id = SemanticEventId::LimpetHatchBreakerStop;
+      if (input.playing && !explicitly_non_player) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvEscapePodStart:
+      out.semantic_id = SemanticEventId::EscapePodLaunch;
+      if (input.playing && !explicitly_non_player) out.flags |= kEventFlagLocalVerified;
+      break;
+    default:
+      break;
+  }
+  return out;
 }
 }  // namespace edtrace

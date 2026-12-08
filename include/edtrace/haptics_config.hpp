@@ -177,6 +177,7 @@ struct HapticsConfig {
   ForceFeedbackConfig ffb{};
   std::array<char, kControllerIdCapacity> ffb_mirror_device{'n', 'o', 'n', 'e', '\0'};
   std::array<char, kProxyChainPathCapacity> proxy_chain_dll{'n', 'o', 'n', 'e', '\0'};
+  bool telemetry_publish_events = false;
 
   bool AnyOnFootEngineEnabled() const noexcept {
     return onfoot_enabled || space_enabled || srv_enabled || ship_combat_enabled;

@@ -484,6 +484,21 @@ int wmain(int argc,wchar_t** argv) {
     Check(begin > 0 && begin <= completed_post && completed_post <= end,
           "completed recording reports an interval that includes the observed post");
     edtrace::ClearOnFootEventConsumer(); Check(edtrace::StopOnFootEventTrace(),"final hook shutdown failed");
+    // M2: After a capture-only trace stops (hooks disabled while started==true),
+    // AttachOnFootEventConsumer must re-enable base+extended hooks and resume live forwarding.
+    Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0, "hooks disabled before live consumer re-attach");
+    Check(edtrace::AttachOnFootEventConsumer(&Consume) == ERROR_SUCCESS,
+          "AttachOnFootEventConsumer failed after capture stop");
+    const DWORD reattached_mask = edtrace::GetOnFootEventTraceStats().hook_mask;
+    Check((reattached_mask & 0x1DFu) == 0x1DFu,
+          "AttachOnFootEventConsumer did not re-enable all base and extended hooks");
+    const std::size_t consumed_before_reattach = consumed;
+    PostEvent(1851848329u);
+    Check(consumed == consumed_before_reattach + 1,
+          "AttachOnFootEventConsumer did not forward live post after re-enabling hooks");
+    edtrace::ClearOnFootEventConsumer();
+    Check(edtrace::StopOnFootEventTrace(), "final hook shutdown after consumer re-attach failed");
+    Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0, "hooks stayed enabled after second shutdown");
     Check(VerificationResult("PASS"),"result file failed"); std::puts("PASS bounded native impact recording and forwarding"); return 0;
   } catch (const std::exception& error) {
     edtrace::ClearOnFootEventConsumer(); edtrace::StopOnFootEventTrace();

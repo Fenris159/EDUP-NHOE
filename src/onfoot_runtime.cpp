@@ -1,4 +1,5 @@
 #include "edtrace/onfoot_runtime.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
 #include "edtrace/xinput_output.hpp"
 #include <array>
 #include <atomic>
@@ -20,6 +21,7 @@ std::atomic<bool> configured{false}, accepting{false}, active{false}, faulted{fa
 std::atomic<bool> onfoot_configured{false};
 std::atomic<bool> ship_configured{false}, ship_active{false};
 std::atomic<bool> sco_configured{false}, sco_active{false};
+std::atomic<OnFootTelemetrySink> telemetry_sink{nullptr};
 // One worker advances this epoch; callbacks tag admission before reserving a
 // slot. A producer delayed across a focus/enable transition cannot revive cues.
 std::atomic<std::uint64_t> activity{0}, ship_activity{0}, sco_activity{0};
@@ -82,6 +84,21 @@ std::uint64_t SetActivity(std::atomic<std::uint64_t>& state, bool ready) noexcep
   if (static_cast<bool>(value & 1) != ready) state.store(++value,std::memory_order_release);
   return value;
 }
+bool TelemetryRelevant(const OnFootInput& input) noexcept {
+  switch (input.kind) {
+    case OnFootInputKind::Post:
+    case OnFootInputKind::Register:
+    case OnFootInputKind::Unregister:
+    case OnFootInputKind::State:
+      return true;
+    case OnFootInputKind::Parameter:
+      return input.id == odyssey::kRtpcAttached || input.id == odyssey::kRtpcInside;
+    case OnFootInputKind::Switch:
+      return input.id == odyssey::kSwDockStatus;
+    default:
+      return false;
+  }
+}
 bool Pop(OnFootInput& input, std::uint64_t& admitted, std::uint64_t& sco_admitted) noexcept {
   auto& slot = queue[read_position % kCapacity];
   if (slot.sequence.load(std::memory_order_acquire) != read_position + 1) return false;
@@ -134,7 +151,10 @@ static void Enqueue(const OnFootInput& input) noexcept {
   const bool ship_global = ship_configured.load(std::memory_order_relaxed) &&
                            input.object == UINT64_MAX &&
                            ShipWeaponHaptics::Observes(input.kind, input.id);
-  if (!input.ship.tracked && !ship_global && !sco_relevant && !onfoot_configured.load(std::memory_order_relaxed)) return;
+  const bool telemetry_relevant = telemetry_sink.load(std::memory_order_acquire) != nullptr &&
+                                  TelemetryRelevant(input);
+  if (!input.ship.tracked && !ship_global && !sco_relevant && !telemetry_relevant &&
+      !onfoot_configured.load(std::memory_order_relaxed)) return;
   const auto admitted = activity.load(std::memory_order_acquire);
   const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
@@ -195,6 +215,9 @@ void SetScoFeedbackStrength(float value) noexcept {
   }
   sco_strength = next;
 }
+void SetOnFootTelemetrySink(OnFootTelemetrySink sink) noexcept {
+  telemetry_sink.store(sink, std::memory_order_release);
+}
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   use_config_masters = true;
   engine.SetScales(config.EffectiveOnFootScales());
@@ -212,6 +235,8 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   if (dropped.load(std::memory_order_acquire)) faulted.store(true,std::memory_order_release);
   const bool available = accepting.load(std::memory_order_acquire) && !faulted.load(std::memory_order_acquire);
   const bool track_onfoot = onfoot_configured.load(std::memory_order_relaxed);
+  const auto sink = telemetry_sink.load(std::memory_order_acquire);
+  const bool track_telemetry = sink != nullptr;
   const bool track_sco = sco_configured.load(std::memory_order_relaxed);
   ready = ready && available && track_onfoot;
   ship_ready = ship_ready && available && ship_configured.load(std::memory_order_relaxed) && ship_strength > 0;
@@ -225,8 +250,18 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   OnFootInput input{}; std::uint64_t admitted = 0, sco_admitted = 0;
   for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) &&
        Pop(input,admitted,sco_admitted); ++consumed) {
-    if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent)
-      engine.Accept(input,ready && admitted == current_activity);
+    if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent) {
+      engine.Accept(input, ready && admitted == current_activity);
+      if (track_telemetry && input.kind == OnFootInputKind::Post) {
+        sink(engine.ClassifyPostForTelemetry(input));
+      }
+    } else if (track_telemetry && input.kind != OnFootInputKind::StopPlayedEvent) {
+      if (input.kind == OnFootInputKind::Post) {
+        sink(engine.ClassifyPostForTelemetry(input));
+      } else {
+        engine.AcceptTelemetryMetadata(input);
+      }
+    }
     if (track_sco && ScoHaptics::Observes(input.kind,input.id))
       sco_engine.Accept(input,sco_ready && sco_admitted == current_sco_activity);
     if (input.ship.tracked) {
@@ -291,6 +326,41 @@ bool StopOnFootFeedback() noexcept {
   engine.SetActive(false); ship_engine.SetActive(false); ship_engine.ResetShipSize(); sco_engine.SetActive(false); sco_engine.Reset();
   XInputOutputSetOnFootFrame({},false);
   return !cancel_ship_motion || cancel_ship_motion(0);
+}
+void ResetOnFootFeedback() noexcept {
+  StopOnFootFeedback();
+  configured.store(false, std::memory_order_release);
+  faulted.store(false, std::memory_order_release);
+  onfoot_configured.store(false, std::memory_order_release);
+  ship_configured.store(false, std::memory_order_release);
+  sco_configured.store(false, std::memory_order_release);
+  write_position.store(0, std::memory_order_relaxed);
+  read_position = 0;
+  for (std::size_t i = 0; i < queue.size(); ++i) queue[i].sequence.store(i, std::memory_order_relaxed);
+  for (auto& stripe : ship_calls) {
+    stripe.in_flight.store(0, std::memory_order_relaxed);
+    stripe.queued.store(0, std::memory_order_relaxed);
+  }
+  queued.store(0, std::memory_order_relaxed);
+  dropped.store(0, std::memory_order_relaxed);
+  processed.store(0, std::memory_order_relaxed);
+  accepted.store(0, std::memory_order_relaxed);
+  rejected.store(0, std::memory_order_relaxed);
+  duplicate_cues.store(0, std::memory_order_relaxed);
+  expired_holds.store(0, std::memory_order_relaxed);
+  actor_overflows.store(0, std::memory_order_relaxed);
+  output_frames.store(0, std::memory_order_relaxed);
+  ship_motion_posts.store(0, std::memory_order_relaxed);
+  ship_motion_rejected.store(0, std::memory_order_relaxed);
+  engine = OnFootHaptics{};
+  ship_engine = ShipWeaponHaptics{};
+  sco_engine.Reset();
+  strength = 0.0f;
+  ship_strength = 0.0f;
+  sco_strength = 0.0f;
+  use_config_masters = false;
+  post_ship_motion = nullptr;
+  cancel_ship_motion = nullptr;
 }
 OnFootRuntimeStats GetOnFootRuntimeStats() noexcept {
   return {onfoot_configured.load(),active.load(),faulted.load(),queued.load(),processed.load(),dropped.load(),

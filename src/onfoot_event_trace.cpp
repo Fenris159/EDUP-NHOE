@@ -501,6 +501,10 @@ DWORD WINAPI Writer(void*) noexcept {
 }
 void DisableHook() noexcept {
   AcquireSRWLockExclusive(&hook_shutdown);
+  if (numeric_consumer.load(std::memory_order_acquire) != nullptr) {
+    ReleaseSRWLockExclusive(&hook_shutdown);
+    return;
+  }
   for (std::size_t i = 0; i < targets.size(); ++i) {
     if (!(hook_mask.load(std::memory_order_acquire) & (DWORD{1} << i))) continue;
     const auto status = MH_DisableHook(targets[i]);
@@ -734,6 +738,69 @@ DWORD StartOnFootEventSources(Address image, std::size_t size, bool verified,
                              const char* game_sha256) noexcept {
   return StartTrace(image, size, verified, false, nullptr, nullptr, consumer, ship_begin,
                     resolved_events, game_sha256);
+}
+DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept {
+  if (!consumer) return ERROR_INVALID_PARAMETER;
+  AcquireSRWLockExclusive(&lifecycle);
+  if (!started.load(std::memory_order_acquire) || installation_error.load(std::memory_order_acquire)) {
+    ReleaseSRWLockExclusive(&lifecycle);
+    return ERROR_INVALID_STATE;
+  }
+  AcquireSRWLockExclusive(&hook_shutdown);
+  DWORD error = ERROR_SUCCESS;
+  for (std::size_t i = 0; i < targets.size() && !error; ++i) {
+    if (hook_mask.load(std::memory_order_acquire) & (DWORD{1} << i)) continue;
+    std::array<unsigned char, 32> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(targets[i]), bytes.data(), bytes.size()) ||
+        bytes != profile_signatures[i]) {
+      error = ERROR_REVISION_MISMATCH;
+    }
+  }
+  for (std::size_t i = 0; extended_active && i < extended_targets.size() && !error; ++i) {
+    if (hook_mask.load(std::memory_order_acquire) & (DWORD{1} << (kExtendedHookShift + i))) continue;
+    std::array<unsigned char, 32> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(extended_targets[i]), bytes.data(), bytes.size()) ||
+        bytes != extended_profile_signatures[i]) {
+      error = ERROR_REVISION_MISMATCH;
+    }
+  }
+  DWORD newly_enabled = 0;
+  for (std::size_t i = 0; !error && i < targets.size(); ++i) {
+    const DWORD bit = DWORD{1} << i;
+    if (!(hook_mask.load(std::memory_order_acquire) & bit)) {
+      if (MH_EnableHook(targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
+      hook_mask.fetch_or(bit, std::memory_order_release);
+      newly_enabled |= bit;
+    }
+  }
+  for (std::size_t i = 0; !error && extended_active && i < extended_targets.size(); ++i) {
+    const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
+    if (!(hook_mask.load(std::memory_order_acquire) & bit)) {
+      if (MH_EnableHook(extended_targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
+      hook_mask.fetch_or(bit, std::memory_order_release);
+      newly_enabled |= bit;
+    }
+  }
+  if (error) {
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+      const DWORD bit = DWORD{1} << i;
+      if ((newly_enabled & bit) && (MH_DisableHook(targets[i]) == MH_OK)) {
+        hook_mask.fetch_and(~bit, std::memory_order_release);
+      }
+    }
+    for (std::size_t i = 0; extended_active && i < extended_targets.size(); ++i) {
+      const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
+      if ((newly_enabled & bit) && (MH_DisableHook(extended_targets[i]) == MH_OK)) {
+        hook_mask.fetch_and(~bit, std::memory_order_release);
+      }
+    }
+  } else {
+    if (newly_enabled != 0) spatial_cache.Reset();
+    numeric_consumer.store(consumer, std::memory_order_release);
+  }
+  ReleaseSRWLockExclusive(&hook_shutdown);
+  ReleaseSRWLockExclusive(&lifecycle);
+  return error;
 }
 void ClearOnFootEventConsumer() noexcept { numeric_consumer.store(nullptr,std::memory_order_release); }
 bool OnFootEventTraceOwnsSetState() noexcept {

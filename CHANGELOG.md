@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.1
+
+- Optimize docking-state checks in the haptics engine from a full actor-table scan to an O(1) maintained counter across actor registration, attachment, docking switch, and unregistration transitions.
+- Harden Wwise event-hook and runtime lifecycle management:
+  - Reset runtime queue and policy engine state cleanly after a failed source startup so subsequent initialization attempts recover cleanly.
+  - Synchronize live event-consumer re-attachment against hook shutdown after diagnostic trace captures stop, verifying hook signatures and resetting stale spatial cache entries before re-enabling hooks.
+  - Reset transient SRV and mining-rig state cleanly on on-foot death transitions.
+
 ## 0.15.0
 
 - Generalize DirectInput 8 proxy chaining across the runtime (`dinput8.dll`) and cross-platform installer so EDUP - NHOE composes cleanly with arbitrary 64-bit `dinput8.dll` mods without ordinal-only imports or hardcoded companion names:

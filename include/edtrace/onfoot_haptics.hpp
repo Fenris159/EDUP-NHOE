@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/event_bridge.hpp"
 #include "edtrace/haptic_frame.hpp"
 #include "edtrace/haptics_config.hpp"
 #include <array>
@@ -39,6 +40,11 @@ class OnFootHaptics {
   void SetActive(bool active) noexcept;
   void SetScales(const OnFootCategoryScales& scales) noexcept { scales_ = scales; }
   void Accept(const OnFootInput& input, bool effects_permitted = true) noexcept;
+  // Metadata-only tracker for telemetry-only sessions (!onfoot_configured):
+  // tracks actor registration/attachment/docking and global states without
+  // mutating haptic statistics or faulting on actor table overflow.
+  void AcceptTelemetryMetadata(const OnFootInput& input) noexcept;
+  TelemetryEvent ClassifyPostForTelemetry(const OnFootInput& input) noexcept;
   HapticFrame Sample(std::uint64_t milliseconds) noexcept;
   void Reset() noexcept;
   OnFootHapticsStats Stats() const noexcept { return stats_; }
@@ -164,6 +170,8 @@ class OnFootHaptics {
   Actor* Find(std::uint64_t object) noexcept;
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
   void ClearDockedLoops(std::uint64_t now) noexcept;
+  void ClearTelemetryTransientState(bool clear_autorotate) noexcept;
+  void UpdateDockedActorCount(const Actor& actor, bool next_attached, bool next_docked) noexcept;
   bool PlayerDockedInShip() const noexcept;
   bool PlayerDockedInOrbitalBay() const noexcept;
   static std::uint64_t LoopFadeMs(LoopKind kind) noexcept;
@@ -239,6 +247,15 @@ class OnFootHaptics {
   std::uint64_t srv_thruster_last_ms_ = 0;
   bool rig_deploy_bar_seen_ = false;
   std::uint64_t last_rig_deploy_bar_ms_ = 0;
+  bool telemetry_rig_deploy_bar_seen_ = false;
+  std::uint64_t telemetry_rig_deploy_bar_ms_ = 0;
+  std::uint64_t telemetry_rig_spawned_ms_ = 0;
+  bool telemetry_rig_spawned_seen_ = false;
+  std::uint64_t telemetry_rig_active_object_ = 0;
+  std::uint64_t telemetry_rig_active_deadline_ms_ = 0;
+  bool telemetry_scorpion_autorotate_active_ = false;
+  std::uint64_t telemetry_scorpion_autorotate_ms_ = 0;
+  std::size_t docked_actor_count_ = 0;
   bool active_ = false;
   OnFootCategoryScales scales_{};
   OnFootHapticsStats stats_{};

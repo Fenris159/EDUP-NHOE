@@ -332,6 +332,12 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
         NormalizeProxyChainDllPath(value, config.proxy_chain_dll);
       }
     }
+    return;
+  }
+  if (EqualsIgnoreCase(section, "Telemetry")) {
+    if (EqualsIgnoreCase(key, "PublishEvents")) {
+      ParseBool(value, config.telemetry_publish_events);
+    }
   }
 }
 

@@ -2,10 +2,12 @@
 """Run synthetic Windows boundary fixtures; no game or controller is used."""
 import argparse
 import json
+import mmap
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -87,9 +89,29 @@ def main():
             print("PASS", name, flush=True)
 
         for name in ("natural_gain", "motor_ownership_policy", "vr_haptics", "mac_haptics", "mac_controller_check",
-                     "native_motion_metadata", "onfoot_haptics", "ship_weapon_motion", "ship_motion_playback",
-                     "gameinput_compat_policy", "ffb_mapping", "sco_haptics", "runtime_targets", "openxr_output"):
+                     "native_motion_metadata", "onfoot_haptics", "event_bridge", "ship_weapon_motion",
+                     "ship_motion_playback", "gameinput_compat_policy", "ffb_mapping", "sco_haptics",
+                     "runtime_targets", "openxr_output"):
             run(name, build / (name + "_verification.exe"))
+        bridge_file = owned / "edup-nhoe-events.bin"
+        run("event_bridge_win", build / "event_bridge_win_verification.exe", [windows(bridge_file)], result=True)
+        # Verify the exact host file written by the Windows/Wine binary via native OS mmap!
+        with bridge_file.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            if len(mm) != 64 + 64 * 256:
+                raise RuntimeError(f"Unexpected event bridge file size: {len(mm)}")
+            magic, ver, hdr_sz, slot_sz, cap, pid, session_id, write_seq, hb_ms, hdr_flags = struct.unpack_from(
+                "<IIIIIIQQQI", mm, 0)
+            if (magic != 0x56454445 or ver != 1 or hdr_sz != 64 or slot_sz != 64 or cap != 256 or
+                    session_id == 0 or write_seq != 2 or hb_ms < 1700000000000 or hdr_flags != 0):
+                raise RuntimeError(f"Unexpected native mmap header: magic={magic:#x} ver={ver} seq={write_seq} flags={hdr_flags}")
+            s1 = struct.unpack_from("<QQQQQIHHIf fI", mm, 64)
+            s2 = struct.unpack_from("<QQQQQIHHIf fI", mm, 128)
+            if (s1[0] % 2 != 0 or s1[1] != 1 or s1[4] != 2048 or s1[5] != 1588410310 or s1[7] != 0x0103 or
+                    abs(s1[9] - 5.5) > 0.01 or s2[0] % 2 != 0 or s2[1] != 2 or s2[4] != 2048 or
+                    s2[5] != 138697363 or s2[7] != 0x0107 or abs(s2[9] - 5.1) > 0.01):
+                raise RuntimeError(f"Native mmap slot verification failed: s1={s1} s2={s2}")
+        runs.append({"name": "event_bridge_native_mmap", "returncode": 0})
+        print("PASS event_bridge_native_mmap", flush=True)
         run("haptics_config", build / "haptics_config_verification.exe",
             [windows(Path(__file__).resolve().parents[1] / "config/nhoe.ini")])
         run("session_retention", build / "session_retention_verification.exe", [windows(owned / "session-retention")])
