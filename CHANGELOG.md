@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0
+
+- Generalize DirectInput 8 proxy chaining across the runtime (`dinput8.dll`) and cross-platform installer so EDUP - NHOE composes cleanly with arbitrary 64-bit `dinput8.dll` mods without ordinal-only imports or hardcoded companion names:
+  - **Early static chain (`Existing-chain/dinput8.dll`):** Import `DirectInput8Create` by name from `dinput8_previous.dll` in the game folder (preserving the chained mod's `DllMain` `PROCESS_ATTACH` and `THREAD_ATTACH` timing regardless of export ordinals) while forwarding optional COM exports (`DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer`) with safe fallback to system `dinput8.dll`.
+  - **Dynamic `[Proxy] ChainDll` in `nhoe.ini` (standalone `dinput8.dll`):** Support game-relative `dinput8_<mod>.dll` and `inputchain/dinput8_<mod>.dll` targets with strict path validation (rejecting traversal, non-ASCII/INI-comment characters, `dinput8.dll` basenames at any depth, and self-chaining to another EDUP - NHOE proxy) and safe fallback to system `dinput8.dll` on missing/invalid targets or omitted optional exports.
+  - **Desktop installer & CLI chaining support:** Add `--chain-foreign` and GUI radio/checkbox controls to rename an existing 64-bit DirectInput 8 `dinput8.dll` to `dinput8_previous.dll` inside the journaled atomic transaction (restoring unchanged targets on uninstall while preserving in-place third-party updates), atomically migrate legacy `ed_rumble_dinput8_previous.dll` chains to `dinput8_previous.dll`, detect and auto-heal standalone installs alongside orphaned early-chain targets, auto-wire unambiguous `dinput8_*.dll` / `inputchain/` candidates into `[Proxy] ChainDll` (with `--chain-dll PATH|none` and GUI dropdown/save controls), and validate active chains in `verify`.
+  - **Manual upgrade compatibility:** Recognize unchanged Linux VR support binaries from `0.14.0` during installer upgrades, and document both chaining modes across Windows, Linux/Proton, and Mac/CrossOver install guides.
+
 ## 0.14.0
 
 - Strengthen on-foot jump landings and fix hard-landing cue-group suppression:

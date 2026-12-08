@@ -1,0 +1,5 @@
+LIBRARY dinput8_previous
+EXPORTS
+    DirectInput8Create @7
+    DInputRead
+    DInputObject

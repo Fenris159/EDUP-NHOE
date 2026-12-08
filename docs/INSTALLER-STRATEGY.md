@@ -33,8 +33,8 @@ Every write requires Elite Dangerous and the Frontier launcher to be closed:
 - Files stage beside the game, journal the transaction, and record owned paths.
 - **Recover interrupted install** rolls back a partial deployment.
 - **Verify files** detects missing or altered mod files, and **Repair** restores them from the matching revision.
-- Existing `nhoe.ini` and `ed-vr-haptics.ini` stay intact unless you explicitly reset configuration (which saves a backup first). If a legacy settings file exists without `nhoe.ini`, the installer migrates it automatically.
-- DirectInput chain upgrades preserve both bootstrap DLLs. Upgrading over modified manual support files requires moving them aside first, and replacing an unrelated `dinput8.dll` requires opting into backup-and-replace.
+- Existing `nhoe.ini` and `ed-vr-haptics.ini` stay intact unless you explicitly reset configuration (which saves a backup first) or save a controller or `[Proxy] ChainDll` setting. When upgrading an older `nhoe.ini` that lacks `[Proxy]`, a single unambiguous `dinput8_*.dll` candidate (in the game folder or `inputchain/`) is wired automatically unless you opt out (`ChainDll=none`). If a legacy settings file exists without `nhoe.ini`, the installer migrates it automatically.
+- Existing 64-bit DirectInput 8 proxies (`dinput8.dll`) can be chained automatically (`--chain-foreign`, renaming the existing mod to `dinput8_previous.dll` and restoring it on uninstall if unchanged) or backed up and replaced (`--replace-foreign`). Legacy early-chain installs using `ed_rumble_dinput8_previous.dll` migrate atomically to `dinput8_previous.dll` on upgrade, and upgrading over modified manual support files still requires moving them aside first.
 - The installer runs without elevation; protected Windows game folders must be writable by your user account.
 
 ## Linux launch setup
@@ -72,4 +72,4 @@ Flatpak packaging remains deferred because portal sandboxing and process isolati
 
 The C++17 app uses Dear ImGui with DirectX 11 on Windows and SDL2 on Linux, sharing its detection, deployment, ZIP verification, update, and Steam/OpenXR core with the CLI. Windows uses WinHTTP and BCrypt; Linux uses libcurl, OpenSSL, and SQLite. Linux folder picking uses the XDG portal or a native chooser helper, with an editable path field always available.
 
-CI tests standalone and chain installs, foreign-proxy backup, updates, verification, repair, uninstall, and Steam VDF edits against synthetic fixtures, and validates packaged payloads end to end through the installer. See [BUILDING.md](../BUILDING.md).
+CI tests standalone and early/dynamic chain installs, foreign-proxy chaining and backup, legacy chain migration, updates, verification, repair, uninstall, and Steam VDF edits against synthetic fixtures, and validates packaged payloads end to end through the installer. See [BUILDING.md](../BUILDING.md).

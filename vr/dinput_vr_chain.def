@@ -1,6 +1,6 @@
 LIBRARY dinput8
 EXPORTS
-    DirectInput8Create @1
+    DirectInput8Create = EdProxyDirectInput8Create @1
     DllCanUnloadNow @2
     DllGetClassObject @3
     DllRegisterServer @4

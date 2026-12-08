@@ -34,8 +34,8 @@ python3 tools/verify_windows.py --build build/windows
 
 This build produces three proxy DLLs:
 
-- **Standalone:** `build/windows/restoration-dinput8/dinput8.dll`
-- **Chain:** `build/windows/restoration-dinput8-chain/dinput8.dll` — requires the preserved prior bootstrap described in the install guides; it does not merge unrelated mods automatically.
+- **Standalone:** `build/windows/restoration-dinput8/dinput8.dll` — forwards to system `dinput8.dll` by default, or to a custom game-relative `dinput8_<mod>.dll` / `inputchain/dinput8_<mod>.dll` when `[Proxy] ChainDll` is set in `nhoe.ini`.
+- **Chain:** `build/windows/restoration-dinput8-chain/dinput8.dll` — statically imports `DirectInput8Create` by name from `dinput8_previous.dll` in the game folder so another 64-bit DirectInput 8 mod initializes at process load (`DllMain`) before forwarding optional COM exports or falling back to system `dinput8.dll`.
 - **CrossOver (Mac):** `build/windows/crossover-dinput8/dinput8.dll` — uses guarded game-side output slots, a token-authenticated loopback relay to the native macOS companion, and GameInput/XInput fallback, omitting VR and Linux HID hooks. Fixtures test channel separation, readiness and stop handoffs, expiry, launch paths, input preservation, and unmodified system XInput code, but do not prove physical Mac output.
 
 ## Windows VR build

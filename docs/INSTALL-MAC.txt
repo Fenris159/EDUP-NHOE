@@ -1,4 +1,4 @@
-EDUP - NHOE 0.14.0 - MAC / CROSSOVER MANUAL INSTALL
+EDUP - NHOE 0.15.0 - MAC / CROSSOVER MANUAL INSTALL
 
 The native four-motor companion requires macOS 11.3 or newer and ships as a
 universal Apple silicon / Intel binary. A tester felt XInput rumble in an Intel
@@ -10,11 +10,15 @@ INSTALL
    Elite's bottle, click Open C: Drive, and open the folder containing
    EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64). Back up
    any matching mod files.
-2. Check for an existing dinput8.dll. If it belongs to another mod or a chained
-   install, stop and leave it untouched. For a standalone install or an upgrade
-   from this Mac package, copy the five loose files and ed-macos-haptics.app
-   from Copy-to-game beside EliteDangerous64.exe. Keep the app bundle intact
-   and keep your existing nhoe.ini.
+2. Check for an existing dinput8.dll. The Mac/CrossOver package does not ship
+   the static Existing-chain/dinput8.dll proxy; if you already have another
+   64-bit DirectInput 8 mod, back it up first, rename it to dinput8_<mod>.dll
+   (or inputchain/dinput8_<mod>.dll), and set [Proxy] ChainDll in nhoe.ini
+   (leave ChainDll=none otherwise). If the existing dinput8.dll is an unrelated
+   or incompatible proxy, stop and leave it untouched. For a standalone install
+   or an upgrade from this Mac package, copy the five loose files and
+   ed-macos-haptics.app from Copy-to-game beside EliteDangerous64.exe. Keep the
+   app bundle intact and keep your existing nhoe.ini.
 3. In the SAME bottle, open Wine Configuration (Control Panels) > Libraries.
    Select or add dinput8, click Edit, choose Native then Builtin, and save.
    Note any prior override before changing it; if it already says Native then

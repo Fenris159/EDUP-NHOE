@@ -86,11 +86,18 @@ struct PeInfo {
     bool x64 = false;
     bool dll = false;
     bool nhoe = false;
+    bool dinput8 = false;
     bool chain = false;
+    std::string chain_target;
     bool elite = false;
     std::optional<unsigned> major;
+
+    bool third_party_dinput8() const noexcept {
+        return x64 && dll && dinput8 && !nhoe;
+    }
 };
 PeInfo inspect_pe(const fs::path& path);
+PeInfo inspect_pe_bytes(std::string_view bytes);
 
 struct Candidate {
     fs::path game;
@@ -147,22 +154,30 @@ VerifiedPackage download_release(const Release& release);
 
 struct InstallOptions {
     bool replace_foreign = false;
+    bool chain_foreign = false;
     bool reset_config = false;
     bool repair = false;
     std::optional<std::string> controller_device;
+    std::optional<std::string> chain_dll;
 };
 struct InstallStatus {
     std::string version;
     std::string proxy;
     bool foreign = false;
     bool can_replace_foreign = false;
+    bool can_chain_foreign = false;
     bool damaged_proxy = false;
     bool legacy_config = false;
     bool receipt = false;
     bool recovery_pending = false;
+    std::string chain_target;
+    std::string saved_chain_dll;
+    std::vector<std::string> detected_chain_dlls;
 };
 std::optional<std::string> saved_controller(const fs::path& game);
 void save_controller(const fs::path& game, std::string_view id);
+std::optional<std::string> saved_chain_dll(const fs::path& game);
+void save_chain_dll(const fs::path& game, std::string_view value);
 InstallStatus install_status(const fs::path& game);
 std::optional<fs::path> managed_folder(const fs::path& selected);
 std::vector<std::string> verify_install(const fs::path& game);

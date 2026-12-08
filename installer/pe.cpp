@@ -1,9 +1,11 @@
 #include "installer.hpp"
+#include "edtrace/proxy_chain.hpp"
 
 #include <algorithm>
 #include <array>
 #include <fstream>
 #include <limits>
+#include <system_error>
 
 namespace nhoe {
 namespace {
@@ -15,11 +17,22 @@ struct Section {
 
 class Image {
 public:
-    explicit Image(const fs::path& path) : stream_(path, std::ios::binary), size_(fs::file_size(path)) {}
+    explicit Image(const fs::path& path) : stream_(path, std::ios::binary) {
+        std::error_code ec;
+        const auto size = fs::file_size(path, ec);
+        size_ = ec ? 0 : size;
+    }
+
+    explicit Image(std::string_view memory) : memory_(memory), size_(memory.size()), in_memory_(true) {}
 
     std::string bytes(std::uint64_t offset, std::size_t length) {
-        if (offset > size_ || length > size_ - offset ||
-            offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        if (offset > size_ || length > size_ - offset) {
+            return {};
+        }
+        if (in_memory_) {
+            return std::string(memory_.substr(static_cast<std::size_t>(offset), length));
+        }
+        if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) {
             return {};
         }
         std::string result(length, '\0');
@@ -63,37 +76,43 @@ public:
 
 private:
     std::ifstream stream_;
-    std::uintmax_t size_;
+    std::string_view memory_;
+    std::uintmax_t size_ = 0;
+    bool in_memory_ = false;
 };
 
-bool has_export(Image& image, std::uint32_t address) {
+void inspect_exports(Image& image, std::uint32_t address, PeInfo& result) {
     const auto exports = image.rva(address, 40);
     const auto count = Image::number(exports, 24);
     const auto names_address = Image::number(exports, 32);
     if (!names_address || count > 65536) {
-        return false;
+        return;
     }
     const auto names = image.rva(names_address, std::size_t(count) * 4);
     for (std::size_t offset = 0; offset + 4 <= names.size(); offset += 4) {
-        if (image.name(Image::number(names, offset)) == "EdRumbleRestorationGetStatus") {
-            return true;
+        const auto symbol = image.name(Image::number(names, offset));
+        if (symbol == "EdRumbleRestorationGetStatus") {
+            result.nhoe = true;
+        } else if (symbol == "DirectInput8Create") {
+            result.dinput8 = true;
         }
     }
-    return false;
 }
 
-bool chain_import(Image& image, std::uint32_t address, std::uint32_t size) {
+std::string chain_import(Image& image, std::uint32_t address, std::uint32_t size) {
     const auto imports = image.rva(address, std::min(size, std::uint32_t(20 * 4096)));
     for (std::size_t offset = 0; offset + 20 <= imports.size(); offset += 20) {
         const auto name_address = Image::number(imports, offset + 12);
         if (!name_address) {
             break;
         }
-        if (lower(image.name(name_address)) == "ed_rumble_dinput8_previous.dll") {
-            return true;
+        const auto imported = lower(image.name(name_address));
+        if (imported == edtrace::kEarlyChainTargetName ||
+            imported == edtrace::kLegacyEarlyChainTargetName) {
+            return imported;
         }
     }
-    return false;
+    return {};
 }
 
 std::string wide_ascii(std::string_view text) {
@@ -134,10 +153,7 @@ void identify_game(Image& image, PeInfo& result) {
     }
 }
 
-} // namespace
-
-PeInfo inspect_pe(const fs::path& path) {
-    Image image(path);
+PeInfo inspect_pe_impl(Image& image) {
     const auto dos = image.bytes(0, 64);
     if (Image::number(dos, 0, 2) != 0x5a4d) {
         return {};
@@ -169,12 +185,29 @@ PeInfo inspect_pe(const fs::path& path) {
         const auto directories = Image::number(optional, 108);
         const auto exports = Image::number(optional, 112);
         const auto imports = Image::number(optional, 120);
-        result.nhoe = directories >= 1 && exports && has_export(image, exports);
-        result.chain = directories >= 2 && imports && chain_import(image, imports, Image::number(optional, 124));
+        if (directories >= 1 && exports) {
+            inspect_exports(image, exports, result);
+        }
+        if (directories >= 2 && imports) {
+            result.chain_target = chain_import(image, imports, Image::number(optional, 124));
+            result.chain = !result.chain_target.empty();
+        }
     } else {
         identify_game(image, result);
     }
     return result;
+}
+
+} // namespace
+
+PeInfo inspect_pe(const fs::path& path) {
+    Image image(path);
+    return inspect_pe_impl(image);
+}
+
+PeInfo inspect_pe_bytes(std::string_view bytes) {
+    Image image(bytes);
+    return inspect_pe_impl(image);
 }
 
 } // namespace nhoe
