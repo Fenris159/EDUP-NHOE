@@ -102,13 +102,26 @@ void TestProxyChainConfig() {
       {"inputchain\\dinput8_x360ce.dll", "inputchain/dinput8_x360ce.dll"},
       {"dinput8.dll", "invalid"},
       {"DINPUT8.DLL", "invalid"},
+      {"inputchain/dinput8.dll", "invalid"},
+      {"inputchain\\DINPUT8.DLL", "invalid"},
       {"../dinput8_escape.dll", "invalid"},
       {"inputchain/../dinput8_escape.dll", "invalid"},
       {"/abs/dinput8_abs.dll", "invalid"},
       {"C:\\Windows\\System32\\dinput8.dll", "invalid"},
       {"dinput8_bad.txt", "invalid"},
+      {".dll", "invalid"},
+      {"inputchain/.dll", "invalid"},
       {"inputchain/", "invalid"},
       {"inputchain//dinput8_dup.dll", "invalid"},
+      {"dinput8_a*b.dll", "invalid"},
+      {"dinput8_a?b.dll", "invalid"},
+      {"dinput8_a\"b.dll", "invalid"},
+      {"dinput8_a<b.dll", "invalid"},
+      {"dinput8_a>b.dll", "invalid"},
+      {"dinput8_a|b.dll", "invalid"},
+      {"inputchain /dinput8_a.dll", "invalid"},
+      {"inputchain./dinput8_a.dll", "invalid"},
+      {"dinput8_\xc3\xbc.dll", "invalid"},
   };
   for (const auto& entry : cases) {
     const std::string ini = std::string("[Proxy]\r\nChainDll=") + entry.raw + "\r\n";
@@ -116,6 +129,18 @@ void TestProxyChainConfig() {
     Check(std::strcmp(parsed.proxy_chain_dll.data(), entry.expected) == 0,
           "Proxy ChainDll parses and validates strictly");
   }
+  // INI comment delimiters and length boundary checks directly against the shared validator.
+  Check(!edtrace::IsValidProxyChainDllPath("dinput8_mod#1.dll"), "ChainDll rejects # comment char");
+  Check(!edtrace::IsValidProxyChainDllPath("dinput8_mod;1.dll"), "ChainDll rejects ; comment char");
+  Check(!edtrace::IsValidProxyChainDllPath(" dinput8_a.dll"), "ChainDll rejects leading space in segment");
+  const std::string max_valid = std::string(edtrace::kProxyChainPathCapacity - 5, 'a') + ".dll";
+  const std::string too_long = std::string(edtrace::kProxyChainPathCapacity - 4, 'a') + ".dll";
+  Check(max_valid.size() == edtrace::kProxyChainPathCapacity - 1 &&
+            edtrace::IsValidProxyChainDllPath(max_valid),
+        "ChainDll accepts path at kProxyChainPathCapacity - 1");
+  Check(too_long.size() == edtrace::kProxyChainPathCapacity &&
+            !edtrace::IsValidProxyChainDllPath(too_long),
+        "ChainDll rejects path at kProxyChainPathCapacity");
 }
 
 void TestMissingAndLegacyDefaults() {
@@ -327,6 +352,9 @@ void TestShippedTemplateFile(const char* path) {
   Check(Near(cfg.ffb.strength, 0.30f) && Near(cfg.ffb.low_hz, 20.0f) && Near(cfg.ffb.high_hz, 52.0f) &&
             std::strcmp(cfg.ffb_mirror_device.data(), "none") == 0,
         "shipped INI sets safe 30 percent ForceFeedback defaults and MirrorDeviceId=none");
+  Check(data.find("[Proxy]\r\nChainDll=none\r\n") != std::string::npos &&
+            std::strcmp(cfg.proxy_chain_dll.data(), "none") == 0,
+        "shipped INI sets [Proxy] ChainDll=none with CRLF");
 }
 
 void TestNativeCategoriesAndBufferScaling() {

@@ -176,14 +176,30 @@ def main():
         (ini_sub / "nhoe.ini").write_text("[Proxy]\r\nChainDll=inputchain/dinput8_devreorder.dll\r\n")
         run("dinput_ini_chain_subfolder", build / "dinput_proxy_verification.exe",
             [windows(ini_sub / "dinput8.dll"), "ini-chain:dinput8_devreorder.dll"], result=True, status_build=identity)
+        ini_min = owned / "ini-chain-minimal"
+        (ini_min / "inputchain").mkdir(parents=True)
+        shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_min / "dinput8.dll")
+        shutil.copyfile(build / "verification/dinput/minimal/dinput8_minimal_mock.dll",
+                        ini_min / "inputchain/dinput8_minimal.dll")
+        (ini_min / "nhoe.ini").write_text("[Proxy]\r\nChainDll=inputchain/dinput8_minimal.dll\r\n")
+        run("dinput_ini_chain_minimal", build / "dinput_proxy_verification.exe",
+            [windows(ini_min / "dinput8.dll"), "ini-chain-minimal:dinput8_minimal.dll"], result=True, status_build=identity)
         ini_bad = owned / "ini-chain-fallback"
-        ini_bad.mkdir()
+        (ini_bad / "inputchain").mkdir(parents=True)
         shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_bad / "dinput8.dll")
+        shutil.copyfile(build / "restoration-dinput8/dinput8.dll", ini_bad / "dinput8_nhoe_copy.dll")
+        shutil.copyfile(build / "verification/dinput/backend/ed_real_dinput8.dll", ini_bad / "inputchain/dinput8.dll")
         (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=../escape.dll\r\n")
         run("dinput_ini_chain_invalid_fallback", build / "dinput_proxy_verification.exe",
             [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
         (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=dinput8_missing.dll\r\n")
         run("dinput_ini_chain_missing_fallback", build / "dinput_proxy_verification.exe",
+            [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
+        (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=dinput8_nhoe_copy.dll\r\n")
+        run("dinput_ini_chain_nhoe_fallback", build / "dinput_proxy_verification.exe",
+            [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
+        (ini_bad / "nhoe.ini").write_text("[Proxy]\r\nChainDll=inputchain/dinput8.dll\r\n")
+        run("dinput_ini_chain_subfolder_dinput8_fallback", build / "dinput_proxy_verification.exe",
             [windows(ini_bad / "dinput8.dll"), "system"], result=True, status_build=identity)
         if args.vr_build:
             vr = args.vr_build.resolve()

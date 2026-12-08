@@ -33,8 +33,13 @@ int wmain(int argc, wchar_t** argv) {
   const bool chain_minimal = mode == L"chain-minimal";
   const bool early_chain = chain || chain_minimal;
   const std::wstring ini_prefix = L"ini-chain:";
-  const bool ini_chain = mode.size() > ini_prefix.size() && mode.compare(0, ini_prefix.size(), ini_prefix) == 0;
-  const std::wstring ini_module = ini_chain ? mode.substr(ini_prefix.size()) : L"";
+  const std::wstring ini_min_prefix = L"ini-chain-minimal:";
+  const bool ini_chain_full = mode.size() > ini_prefix.size() && mode.compare(0, ini_prefix.size(), ini_prefix) == 0;
+  const bool ini_chain_minimal = mode.size() > ini_min_prefix.size() && mode.compare(0, ini_min_prefix.size(), ini_min_prefix) == 0;
+  const bool ini_chain = ini_chain_full || ini_chain_minimal;
+  const bool minimal_proxy = chain_minimal || ini_chain_minimal;
+  const std::wstring ini_module = ini_chain_full ? mode.substr(ini_prefix.size())
+                                                 : (ini_chain_minimal ? mode.substr(ini_min_prefix.size()) : L"");
   HMODULE proxy = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   Check(proxy != nullptr, "dinput proxy loads");
   if (early_chain) {
@@ -76,10 +81,14 @@ int wmain(int argc, wchar_t** argv) {
     Check(create(instance, 0xbeef, iid, &object, actual) == E_INVALIDARG && object == actual && GetLastError() == 0x55667788,
           "failure result and backend output remain unchanged");
     read(&request); Check(request.outer == actual && request.incoming_error == 0xabcdef01, "aggregation argument preserved");
-    if (chain_minimal) {
+    if (minimal_proxy) {
       // Minimal third-party proxies only export DirectInput8Create; optional COM exports fall back to system32.
       const HRESULT unload_hr = Symbol<Simple>(proxy, "DllCanUnloadNow")();
       Check(unload_hr == S_OK || unload_hr == S_FALSE, "minimal chain falls back to system DllCanUnloadNow");
+      object = nullptr;
+      const HRESULT class_hr = Symbol<Class>(proxy, "DllGetClassObject")(unknown, unknown, &object);
+      Check(class_hr != HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND) && class_hr != HRESULT_FROM_WIN32(ERROR_NOT_READY),
+            "minimal chain falls back to system DllGetClassObject");
     } else {
       Check(Symbol<Simple>(proxy, "DllCanUnloadNow")() == S_FALSE && GetLastError() == 0x11112222, "unload contract forwarded");
       Check(Symbol<Simple>(proxy, "DllRegisterServer")() == E_ACCESSDENIED && GetLastError() == 0x22223333, "registration forwarded");

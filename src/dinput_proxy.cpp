@@ -120,8 +120,7 @@ HMODULE TryLoadConfiguredChainDll(HMODULE self_module) {
   std::wstring dir;
   if (!GetModuleDirectory(self_module, dir)) return nullptr;
   std::vector<char> bytes;
-  if (!ReadSmallFile(dir + L"\\nhoe.ini", bytes) &&
-      !ReadSmallFile(dir + L"\\ed-onfoot-haptics.ini", bytes)) {
+  if (!ReadSmallFile(dir + L"\\nhoe.ini", bytes)) {
     return nullptr;
   }
   const auto config = edtrace::ParseHapticsConfigIni(bytes.data(), bytes.size());
@@ -147,8 +146,10 @@ HMODULE TryLoadConfiguredChainDll(HMODULE self_module) {
   if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return nullptr;
   HMODULE chained = LoadLibraryExW(full.c_str(), nullptr,
                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-  if (!chained || chained == self_module) return nullptr;
-  if (!GetProcAddress(chained, "DirectInput8Create")) {
+  if (!chained) return nullptr;
+  if (chained == self_module ||
+      GetProcAddress(chained, "EdRumbleRestorationGetStatus") ||
+      !GetProcAddress(chained, "DirectInput8Create")) {
     FreeLibrary(chained);
     return nullptr;
   }

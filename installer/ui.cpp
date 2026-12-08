@@ -1,5 +1,6 @@
 #include "ui.hpp"
 #include "controller.hpp"
+#include "edtrace/proxy_chain.hpp"
 #include "installer_fonts.hpp"
 #ifndef _WIN32
 #include "elite_controller_guide.hpp"
@@ -23,6 +24,8 @@ constexpr ImVec4 line{0.227f, 0.306f, 0.373f, 1.0f};       // #3a4e5f
 constexpr ImVec4 ink{0.910f, 0.949f, 0.973f, 1.0f};        // #e8f2f8
 constexpr ImVec4 blue{0.604f, 0.847f, 0.957f, 1.0f};       // #9ad8f4
 constexpr ImVec4 amber{0.973f, 0.753f, 0.451f, 1.0f};      // #f8c073
+
+enum class ForeignAction { None = 0, Chain = 1, Replace = 2 };
 
 struct App;
 using Finish = std::function<void(App&)>;
@@ -124,7 +127,7 @@ struct App {
     std::optional<Release> release;
     bool previews = true;
     bool vr = false;
-    int foreign_action = 0; // 0: none, 1: chain foreign, 2: replace foreign
+    ForeignAction foreign_action = ForeignAction::None;
     bool reset = false;
     bool openxr = false;
     bool remove_config = false;
@@ -173,7 +176,9 @@ struct App {
         path = utf8(target.game);
         openxr = details.openxr;
         account = details.accounts.size() == 1 ? 0 : -1;
-        foreign_action = (details.status.foreign && details.status.can_chain_foreign) ? 1 : 0;
+        foreign_action = (details.status.foreign && details.status.can_chain_foreign)
+                             ? ForeignAction::Chain
+                             : ForeignAction::None;
         if (!details.status.saved_chain_dll.empty()) {
             chain_dll = details.status.saved_chain_dll;
         } else if (details.status.detected_chain_dlls.size() == 1) {
@@ -675,13 +680,14 @@ void controller_section(App& app) {
 
 void run_install(App& app, bool repair) {
     InstallOptions options{};
-    options.chain_foreign = !repair && app.details.status.foreign && app.foreign_action == 1;
-    options.replace_foreign = !repair && app.details.status.foreign && app.foreign_action == 2;
+    options.chain_foreign = !repair && app.details.status.foreign && app.foreign_action == ForeignAction::Chain;
+    options.replace_foreign = !repair && app.details.status.foreign && app.foreign_action == ForeignAction::Replace;
     options.reset_config = app.reset;
     options.repair = repair;
     options.controller_device = app.pending_controller;
     if (!repair && !options.chain_foreign && app.details.status.proxy != "chain" &&
-        app.details.status.chain_target.empty() && app.chain_dll_dirty) {
+        app.details.status.chain_target.empty() &&
+        (app.chain_dll_dirty || (app.reset && !app.chain_dll.empty() && app.chain_dll != "invalid"))) {
         options.chain_dll = app.chain_dll;
     }
     app.run(repair ? "Repairing files from the verified package…" : "Verifying and installing the package…",
@@ -804,34 +810,51 @@ void actions(App& app) {
                     : "Another DirectInput proxy is installed and cannot be replaced automatically. Move or restore it first.");
         ImGui::PopStyleColor();
         if (status.can_chain_foreign && status.can_replace_foreign) {
-            ImGui::RadioButton("Chain alongside EDUP-NHOE (recommended)", &app.foreign_action, 1);
+            if (ImGui::RadioButton("Chain alongside EDUP-NHOE (recommended)",
+                                   app.foreign_action == ForeignAction::Chain)) {
+                app.foreign_action = ForeignAction::Chain;
+            }
             muted_wrapped("Renames the existing dinput8.dll to dinput8_previous.dll so both mods load.");
-            ImGui::RadioButton("Back up and replace dinput8.dll", &app.foreign_action, 2);
+            if (ImGui::RadioButton("Back up and replace dinput8.dll",
+                                   app.foreign_action == ForeignAction::Replace)) {
+                app.foreign_action = ForeignAction::Replace;
+            }
             muted_wrapped("Disables the other mod and keeps a backup for uninstall.");
         } else if (status.can_chain_foreign) {
-            bool chain_checked = app.foreign_action == 1;
+            bool chain_checked = app.foreign_action == ForeignAction::Chain;
             if (ImGui::Checkbox("Chain existing dinput8.dll as dinput8_previous.dll", &chain_checked)) {
-                app.foreign_action = chain_checked ? 1 : 0;
+                app.foreign_action = chain_checked ? ForeignAction::Chain : ForeignAction::None;
             }
         } else if (status.can_replace_foreign) {
-            bool replace_checked = app.foreign_action == 2;
+            bool replace_checked = app.foreign_action == ForeignAction::Replace;
             if (ImGui::Checkbox("Back up and replace dinput8.dll", &replace_checked)) {
-                app.foreign_action = replace_checked ? 2 : 0;
+                app.foreign_action = replace_checked ? ForeignAction::Replace : ForeignAction::None;
             }
         }
     } else if (!app.target.game.empty()) {
         if (!status.chain_target.empty()) {
-            if (status.chain_target == "ed_rumble_dinput8_previous.dll") {
-                muted_wrapped("Legacy early DirectInput chain detected (ed_rumble_dinput8_previous.dll). "
-                              "Updating migrates it to dinput8_previous.dll.");
+            if (status.proxy == "chain") {
+                if (status.chain_target == edtrace::kLegacyEarlyChainTargetName) {
+                    muted_wrapped("Legacy early DirectInput chain active (ed_rumble_dinput8_previous.dll). "
+                                  "Updating migrates it to dinput8_previous.dll.");
+                } else {
+                    muted_wrapped("Early DirectInput chain active (" + status.chain_target + ").");
+                }
             } else {
-                muted_wrapped("Early DirectInput chain active (" + status.chain_target + ").");
+                ImGui::PushStyleColor(ImGuiCol_Text, amber);
+                wrapped("Early DirectInput chain target detected (" + status.chain_target +
+                        "), but early-chain mode is not active. " +
+                        (status.receipt ? "Reinstall or repair to restore early-chain mode."
+                                        : "Install will enable early-chain mode automatically."));
+                ImGui::PopStyleColor();
             }
         } else if (!status.detected_chain_dlls.empty() ||
                    (!status.saved_chain_dll.empty() && status.saved_chain_dll != "none")) {
             ImGui::TextUnformatted("DirectInput chain (nhoe.ini)");
             const bool is_none = app.chain_dll.empty() || app.chain_dll == "none";
-            const std::string combo_label = is_none ? "None (system DirectInput)" : app.chain_dll;
+            const bool is_invalid = app.chain_dll == "invalid";
+            const std::string combo_label = is_none ? "None (system DirectInput)"
+                                                    : (is_invalid ? "Invalid setting in nhoe.ini" : app.chain_dll);
             ImGui::SetNextItemWidth(-1);
             if (ImGui::BeginCombo("##chain_dll", combo_label.c_str())) {
                 if (ImGui::Selectable("None (system DirectInput)", is_none)) {
@@ -846,8 +869,19 @@ void actions(App& app) {
                 }
                 ImGui::EndCombo();
             }
+            if (is_invalid) {
+                ImGui::PushStyleColor(ImGuiCol_Text, amber);
+                wrapped("The [Proxy] ChainDll value in nhoe.ini is invalid. Choose a detected DLL or None and save.");
+                ImGui::PopStyleColor();
+            }
             const std::string saved_effective = status.saved_chain_dll.empty() ? "none" : status.saved_chain_dll;
-            if (status.receipt && app.details.has_config && app.chain_dll_dirty && app.chain_dll != saved_effective) {
+            const bool unsaved = !is_invalid &&
+                (app.chain_dll_dirty ? (app.chain_dll != status.saved_chain_dll)
+                                     : (app.chain_dll != saved_effective));
+            if (status.receipt && app.details.has_config && unsaved) {
+                if (!app.chain_dll_dirty && status.saved_chain_dll.empty() && !is_none) {
+                    muted_wrapped("Detected candidate is not saved to nhoe.ini yet.");
+                }
                 if (ImGui::Button("Save chain setting")) {
                     app.run("Saving DirectInput chain setting…",
                             [target = app.target, value = app.chain_dll]() -> Finish {
@@ -887,8 +921,8 @@ void actions(App& app) {
         install_label = newer ? "Update mod" : older ? "Install selected package" : "Reinstall mod";
     }
     const bool foreign_ready = !status.foreign ||
-        (app.foreign_action == 1 && status.can_chain_foreign) ||
-        (app.foreign_action == 2 && status.can_replace_foreign);
+        (app.foreign_action == ForeignAction::Chain && status.can_chain_foreign) ||
+        (app.foreign_action == ForeignAction::Replace && status.can_replace_foreign);
     ImGui::BeginDisabled(!app.details.live || app.package_version.empty() || !foreign_ready);
     if (primary(install_label)) {
         run_install(app, false);

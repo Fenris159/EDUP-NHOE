@@ -91,6 +91,10 @@ struct PeInfo {
     std::string chain_target;
     bool elite = false;
     std::optional<unsigned> major;
+
+    bool third_party_dinput8() const noexcept {
+        return x64 && dll && dinput8 && !nhoe;
+    }
 };
 PeInfo inspect_pe(const fs::path& path);
 PeInfo inspect_pe_bytes(std::string_view bytes);

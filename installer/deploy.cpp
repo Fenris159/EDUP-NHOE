@@ -310,11 +310,11 @@ std::string config_ascii(std::string_view ini) {
     return ascii;
 }
 
-std::string update_ini_setting(std::string ini, std::string_view section_header, std::string_view section_lower,
-                               std::string_view key_prefix, std::string_view key_lower, std::string_view value) {
+std::string update_ini_setting(std::string ini, std::string_view section, std::string_view key,
+                               std::string_view value) {
     const bool utf16 = utf16_config(ini);
     const auto ascii = config_ascii(ini);
-    const auto setting = find_ini_setting(ascii, section_lower, key_lower);
+    const auto setting = find_ini_setting(ascii, lower(std::string(section)), lower(std::string(key)));
     const auto replace = [&](std::size_t offset, std::size_t size, std::string_view text) {
         if (!utf16) {
             ini.replace(offset, size, text);
@@ -334,10 +334,13 @@ std::string update_ini_setting(std::string ini, std::string_view section_header,
         std::string addition;
         if (at && ascii[at - 1] != '\n') addition += newline;
         if (!setting.section_end) {
-            addition += section_header;
+            addition += '[';
+            addition += section;
+            addition += ']';
             addition += newline;
         }
-        addition += key_prefix;
+        addition += key;
+        addition += '=';
         addition += value;
         addition += newline;
         replace(at, 0, addition);
@@ -347,14 +350,14 @@ std::string update_ini_setting(std::string ini, std::string_view section_header,
 
 std::string update_controller_setting(std::string ini, std::string_view id) {
     if (!edtrace::IsControllerId(id)) throw std::runtime_error("Choose a valid controller.");
-    return update_ini_setting(std::move(ini), "[Controller]", "controller", "DeviceId=", "deviceid", id);
+    return update_ini_setting(std::move(ini), "Controller", "DeviceId", id);
 }
 
 std::string update_proxy_chain_setting(std::string ini, std::string_view value) {
     if (value != "none" && !edtrace::IsValidProxyChainDllPath(value)) {
         throw std::runtime_error("Choose a valid DirectInput chain DLL path or none.");
     }
-    return update_ini_setting(std::move(ini), "[Proxy]", "proxy", "ChainDll=", "chaindll", value);
+    return update_ini_setting(std::move(ini), "Proxy", "ChainDll", value);
 }
 
 void validate_chain_dll_file(const fs::path& game, std::string_view relative, std::string_view label) {
@@ -415,7 +418,7 @@ std::vector<std::string> scan_chain_candidates(const fs::path& game) {
                     continue;
                 }
                 const auto info = inspect_pe(entry_path);
-                if (info.x64 && info.dll && info.dinput8 && !info.nhoe) {
+                if (info.third_party_dinput8()) {
                     result.push_back(relative);
                 }
             } catch (const std::exception&) {
@@ -480,9 +483,10 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
             result.proxy = proxy_info.chain ? "chain" : "standalone";
         }
         result.can_replace_foreign = result.foreign && !result.receipt && result.proxy != "chain" &&
+                                     !has_any_early_chain &&
                                      !path_exists(contained(game, foreign_backup));
         result.can_chain_foreign = result.foreign && !result.receipt && result.proxy != "chain" &&
-                                   proxy_info.x64 && proxy_info.dll && proxy_info.dinput8 &&
+                                   proxy_info.third_party_dinput8() &&
                                    !has_any_early_chain;
     }
     if (has_proxy && proxy_info.nhoe && proxy_info.chain && !proxy_info.chain_target.empty()) {
@@ -610,11 +614,8 @@ std::vector<std::string> verify_install(const fs::path& game) {
         const auto target_path = contained(game, target);
         if (!plain_file(target_path)) {
             problems.push_back("Missing " + target);
-        } else {
-            const auto info = inspect_pe(target_path);
-            if (!info.x64 || !info.dll || !info.dinput8 || info.nhoe) {
-                problems.push_back("Invalid DirectInput chain target " + target);
-            }
+        } else if (!inspect_pe(target_path).third_party_dinput8()) {
+            problems.push_back("Invalid DirectInput chain target " + target);
         }
     } else {
         for (const auto candidate : {early_chain_target, legacy_chain_target}) {
@@ -631,11 +632,8 @@ std::vector<std::string> verify_install(const fs::path& game) {
                     const auto target_path = contained(game, *configured);
                     if (!plain_file(target_path)) {
                         problems.push_back("Missing [Proxy] ChainDll " + *configured);
-                    } else {
-                        const auto info = inspect_pe(target_path);
-                        if (!info.x64 || !info.dll || !info.dinput8 || info.nhoe) {
-                            problems.push_back("Invalid [Proxy] ChainDll " + *configured);
-                        }
+                    } else if (!inspect_pe(target_path).third_party_dinput8()) {
+                        problems.push_back("Invalid [Proxy] ChainDll " + *configured);
                     }
                 } catch (const std::exception&) {
                     problems.push_back("Invalid [Proxy] ChainDll " + *configured);
@@ -654,16 +652,9 @@ std::optional<std::string> saved_controller(const fs::path& game) {
     return id;
 }
 
-void save_controller(const fs::path& game, std::string_view id) {
-    require_game_stopped();
-    validate_game(game);
-    const Lock lock(target_lock(game));
-    recover_locked(game);
-    const auto path = contained(game, config_name);
-    const auto original = read(path, 1024 * 1024);
-    const auto edited = update_controller_setting(original, id);
+void commit_config_edit(const fs::path& game, Json receipt, const std::string& original,
+                        const std::string& edited) {
     if (edited == original) return;
-    auto receipt = load_receipt(game);
     std::vector<Change> changes;
     changes.push_back({std::string(config_name), edited, digest(original)});
     if (!receipt.empty() && receipt.at("files").contains(config_name.data())) {
@@ -674,6 +665,17 @@ void save_controller(const fs::path& game, std::string_view id) {
         }
     }
     run_transaction(game, changes);
+}
+
+void save_controller(const fs::path& game, std::string_view id) {
+    require_game_stopped();
+    validate_game(game);
+    const Lock lock(target_lock(game));
+    recover_locked(game);
+    const auto path = contained(game, config_name);
+    const auto original = read(path, 1024 * 1024);
+    const auto edited = update_controller_setting(original, id);
+    commit_config_edit(game, load_receipt(game), original, edited);
 }
 
 std::optional<std::string> saved_chain_dll(const fs::path& game) {
@@ -705,17 +707,7 @@ void save_chain_dll(const fs::path& game, std::string_view value) {
     const auto path = contained(game, config_name);
     const auto original = read(path, 1024 * 1024);
     const auto edited = update_proxy_chain_setting(original, normalized);
-    if (edited == original) return;
-    std::vector<Change> changes;
-    changes.push_back({std::string(config_name), edited, digest(original)});
-    if (!receipt.empty() && receipt.at("files").contains(config_name.data())) {
-        auto& entry = receipt.at("files").at(config_name.data());
-        if (entry.at("owned") == true && entry.at("hash") == digest(original)) {
-            entry["hash"] = digest(edited);
-            plan_change(changes, game, receipt_name, receipt.dump(2) + "\n");
-        }
-    }
-    run_transaction(game, changes);
+    commit_config_edit(game, std::move(receipt), original, edited);
 }
 
 void install(const fs::path& game, const Payload& payload, InstallOptions options) {
@@ -744,6 +736,11 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         throw std::runtime_error("No other dinput8.dll is present to chain.");
     }
 
+    const bool legacy_package = payload.files.count(legacy_config_name.data()) != 0;
+    if (legacy_package && (options.reset_config || options.controller_device || options.chain_dll)) {
+        throw std::runtime_error("Use the current package to configure nhoe.ini.");
+    }
+
     const bool has_new_chain = path_exists(contained(game, early_chain_target));
     const bool has_legacy_chain = path_exists(contained(game, legacy_chain_target));
     const bool has_any_early_chain = has_new_chain || has_legacy_chain;
@@ -752,9 +749,6 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     const std::string target_chain_name = chain ? payload_chain_target(payload) : std::string{};
     std::optional<std::string> explicit_chain_dll;
     if (options.chain_dll) {
-        if (payload.files.count(legacy_config_name.data())) {
-            throw std::runtime_error("Use the current package to configure nhoe.ini.");
-        }
         explicit_chain_dll = normalize_chain_dll_option(game, *options.chain_dll);
         if (chain && *explicit_chain_dll != "none") {
             throw std::runtime_error("Cannot set --chain-dll while installing in early-chain mode.");
@@ -787,16 +781,18 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
                     "This dinput8.dll cannot be chained automatically. Move it aside or use --replace-foreign.");
             }
             const auto bytes = read(contained(game, proxy_name));
-            const auto foreign_info = inspect_pe_bytes(bytes);
-            if (!foreign_info.x64 || !foreign_info.dll || !foreign_info.dinput8 || foreign_info.nhoe) {
+            if (!inspect_pe_bytes(bytes).third_party_dinput8()) {
                 throw std::runtime_error(
                     "Only a 64-bit DirectInput 8 DLL exporting DirectInput8Create can be chained.");
             }
             receipt["chained_foreign_hash"] = digest(bytes);
             plan_change(changes, game, target_chain_name, bytes);
         } else if (options.replace_foreign) {
-            if (chain || current.receipt || path_exists(contained(game, foreign_backup))) {
-                throw std::runtime_error("Another dinput8.dll is present. Back it up before replacing it.");
+            if (chain || current.receipt || has_any_early_chain || path_exists(contained(game, foreign_backup))) {
+                throw std::runtime_error(
+                    has_any_early_chain
+                        ? "Another dinput8.dll is present alongside an existing chain target. Move or resolve those files first."
+                        : "Another dinput8.dll is present. Back it up before replacing it.");
             }
             const auto bytes = read(contained(game, proxy_name));
             receipt["foreign_backup_hash"] = digest(bytes);
@@ -837,11 +833,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     }
 
     auto paths = payload_destinations();
-    const bool legacy_package = payload.files.count(legacy_config_name.data()) != 0;
     if (legacy_package) {
-        if (options.reset_config || options.controller_device || options.chain_dll) {
-            throw std::runtime_error("Use the current package to configure nhoe.ini.");
-        }
         const auto legacy_config = std::find(paths.begin(), paths.end(), config_name);
         *legacy_config = legacy_config_name;
     }
@@ -849,6 +841,18 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     if (!chain && !explicit_chain_dll && !legacy_package && current.detected_chain_dlls.size() == 1) {
         auto_chain_dll = current.detected_chain_dlls.front();
     }
+    const auto patch_config = [&](std::string working, bool preserve_existing_chain) {
+        if (options.controller_device) {
+            working = update_controller_setting(std::move(working), *options.controller_device);
+        }
+        if (explicit_chain_dll) {
+            working = update_proxy_chain_setting(std::move(working), *explicit_chain_dll);
+        } else if (auto_chain_dll &&
+                   (!preserve_existing_chain || !find_ini_setting(config_ascii(working), "proxy", "chaindll").value)) {
+            working = update_proxy_chain_setting(std::move(working), *auto_chain_dll);
+        }
+        return working;
+    };
     std::rotate(paths.begin(), paths.begin() + 1, paths.end());
     for (const auto& name : paths) {
         const auto& packaged = payload.files.at(chain && name == proxy_name ? "Existing-chain/dinput8.dll" : name);
@@ -868,15 +872,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
                 {"owned", previously_owned}};
             if (name == config_name && (select_controller || explicit_chain_dll || auto_chain_dll)) {
                 const auto original = read(target, 1024 * 1024);
-                auto edited = original;
-                if (select_controller) {
-                    edited = update_controller_setting(std::move(edited), *options.controller_device);
-                }
-                if (explicit_chain_dll) {
-                    edited = update_proxy_chain_setting(std::move(edited), *explicit_chain_dll);
-                } else if (auto_chain_dll && !find_ini_setting(config_ascii(edited), "proxy", "chaindll").value) {
-                    edited = update_proxy_chain_setting(std::move(edited), *auto_chain_dll);
-                }
+                const auto edited = patch_config(original, true);
                 if (edited != original) {
                     if (previously_owned && receipt["files"][name]["hash"] == *current_hash_value)
                         receipt["files"][name]["hash"] = digest(edited);
@@ -914,16 +910,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         }
         std::optional<std::string> edited_config;
         if (name == config_name && (select_controller || explicit_chain_dll || auto_chain_dll)) {
-            std::string working = bytes;
-            if (select_controller) {
-                working = update_controller_setting(std::move(working), *options.controller_device);
-            }
-            if (explicit_chain_dll) {
-                working = update_proxy_chain_setting(std::move(working), *explicit_chain_dll);
-            } else if (auto_chain_dll &&
-                       (!migrated || !find_ini_setting(config_ascii(working), "proxy", "chaindll").value)) {
-                working = update_proxy_chain_setting(std::move(working), *auto_chain_dll);
-            }
+            auto working = patch_config(bytes, migrated.has_value());
             if (working != bytes) {
                 edited_config = std::move(working);
             }
@@ -985,18 +972,22 @@ std::vector<std::string> uninstall(const fs::path& game, bool remove_config, boo
         } else if (name == proxy_name && receipt.at("proxy") == "chain") {
             const auto target_name = receipt.value("chain_target", std::string(legacy_chain_target));
             const auto chained = contained(game, target_name);
-            if (receipt.contains("chained_foreign_hash")) {
-                if (!plain_file(chained) || receipt.at("chained_foreign_hash") != digest_file(chained)) {
-                    throw std::runtime_error("The chained DirectInput DLL (" + target_name +
-                                             ") is missing or changed. Restore it before uninstalling.");
-                }
+            if (receipt.contains("chained_foreign_hash") &&
+                plain_file(chained) && receipt.at("chained_foreign_hash") == digest_file(chained)) {
                 plan_change(changes, game, name, read(chained));
                 plan_change(changes, game, target_name, {});
             } else {
                 plan_change(changes, game, name, {});
                 if (plain_file(chained)) {
-                    preserved.push_back("Kept " + target_name +
+                    const std::string prefix = receipt.contains("chained_foreign_hash") ? "Kept modified " : "Kept ";
+                    preserved.push_back(prefix + target_name +
                                         ". Rename it back to dinput8.dll if your other mod needs to load directly.");
+                } else if (path_exists(chained)) {
+                    throw std::runtime_error("The chained DirectInput DLL (" + target_name +
+                                             ") is not a regular file. Move it aside before uninstalling.");
+                } else if (receipt.contains("chained_foreign_hash")) {
+                    preserved.push_back("Removed dinput8.dll; previously chained " + target_name +
+                                        " was already absent.");
                 }
             }
         } else if (name == config_name && receipt.contains("config_backup_hash")) {

@@ -167,7 +167,9 @@ int cli(const Arguments& args) {
         const auto current = install_status(game);
         emit({{"game", utf8(game)}, {"receipt", current.receipt}, {"version", current.version},
               {"proxy", current.proxy}, {"foreign_proxy", current.foreign},
-              {"can_chain_foreign", current.can_chain_foreign}, {"chain_target", current.chain_target},
+              {"can_chain_foreign", current.can_chain_foreign},
+              {"can_replace_foreign", current.can_replace_foreign},
+              {"chain_target", current.chain_target},
               {"saved_chain_dll", current.saved_chain_dll}, {"detected_chain_dlls", current.detected_chain_dlls},
               {"legacy_settings", current.legacy_config}, {"recovery_pending", current.recovery_pending}});
     } else if (command == "install" || command == "repair") {

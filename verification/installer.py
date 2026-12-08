@@ -450,11 +450,37 @@ def test_chaining(installer, root, platform, newer):
     assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
     (chain_game / "dinput8_previous.dll").unlink()
     assert "Missing dinput8_previous.dll" in installer.json("verify", "--game", chain_game, status=2)["problems"]
-    installer.call("uninstall", "--game", chain_game, status=1, contains="missing or changed")
+    # Unchanged dinput8_previous.dll is restored back to dinput8.dll on uninstall.
     (chain_game / "dinput8_previous.dll").write_bytes(foreign_dinput)
     installer.call("uninstall", "--game", chain_game)
     assert (chain_game / "dinput8.dll").read_bytes() == foreign_dinput
     assert not (chain_game / "dinput8_previous.dll").exists()
+
+    # Updating a --chain-foreign mod in place still verifies and does not block uninstall.
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign")
+    foreign_dinput_v2 = fake_pe(dinput8=True, tag=b"foreign-mod-v2")
+    (chain_game / "dinput8_previous.dll").write_bytes(foreign_dinput_v2)
+    assert installer.json("verify", "--game", chain_game) == {"verified": True, "problems": []}
+    uninstalled_v2 = installer.json("uninstall", "--game", chain_game)
+    assert not (chain_game / "dinput8.dll").exists()
+    assert (chain_game / "dinput8_previous.dll").read_bytes() == foreign_dinput_v2
+    assert any("Kept modified dinput8_previous.dll" in note for note in uninstalled_v2["preserved"]), uninstalled_v2
+
+    # A foreign dinput8.dll alongside an orphaned dinput8_previous.dll blocks --replace-foreign too.
+    (chain_game / "dinput8.dll").write_bytes(foreign_dinput)
+    conflict_status = installer.json("status", "--game", chain_game)
+    assert conflict_status["foreign_proxy"] is True
+    assert conflict_status["can_chain_foreign"] is False and conflict_status["can_replace_foreign"] is False, conflict_status
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--replace-foreign",
+                   status=1, contains="existing chain target")
+    (chain_game / "dinput8_previous.dll").unlink()
+
+    # Removing dinput8_previous.dll manually before uninstall still allows clean uninstall.
+    installer.call("install", "--game", chain_game, "--from-zip", newer, "--chain-foreign")
+    (chain_game / "dinput8_previous.dll").unlink()
+    uninstalled_absent = installer.json("uninstall", "--game", chain_game)
+    assert not (chain_game / "dinput8.dll").exists()
+    assert any("already absent" in note for note in uninstalled_absent["preserved"]), uninstalled_absent
 
     # Non-DirectInput foreign DLL cannot be auto-chained, only backed up and replaced.
     non_dinput = fake_pe(dll=True, dinput8=False, tag=b"not-dinput")
@@ -512,6 +538,10 @@ def test_chaining(installer, root, platform, newer):
     installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "../escape.dll",
                    status=1, contains="valid relative")
     installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "dinput8.dll",
+                   status=1, contains="valid relative")
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "inputchain/dinput8.dll",
+                   status=1, contains="valid relative")
+    installer.call("install", "--game", ini_game, "--from-zip", newer, "--chain-dll", "dinput8_mod#1.dll",
                    status=1, contains="valid relative")
     installer.call("install", "--game", ini_game, "--from-zip", newer)
     post_b = installer.json("status", "--game", ini_game)

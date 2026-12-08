@@ -30,8 +30,10 @@ inline bool ProxyEndsWithDll(std::string_view name) noexcept {
 // Validates a game-relative path for [Proxy] ChainDll in nhoe.ini.
 // Permits a bare DLL name (e.g. dinput8_devreorder.dll) or a safe relative
 // subfolder path inside the game directory (e.g. inputchain/dinput8_devreorder.dll).
-// Rejects drive letters, absolute/UNC paths, parent traversal, invalid Windows
-// filename characters, and bare dinput8.dll (to prevent self-recursion).
+// Rejects drive letters, absolute/UNC paths, parent traversal, non-ASCII or
+// INI-comment/invalid Windows filename characters, and any dinput8.dll basename
+// (Windows/Wine matches already-loaded DLLs by basename, which would collide
+// with this proxy).
 inline bool IsValidProxyChainDllPath(std::string_view raw) noexcept {
   if (raw.empty() || raw.size() >= kProxyChainPathCapacity) return false;
   if (raw.front() == '/' || raw.front() == '\\' || raw.back() == '/' || raw.back() == '\\') {
@@ -44,9 +46,10 @@ inline bool IsValidProxyChainDllPath(std::string_view raw) noexcept {
     const bool sep = (i == raw.size()) || raw[i] == '/' || raw[i] == '\\';
     if (!sep) {
       const unsigned char ch = static_cast<unsigned char>(raw[i]);
-      if (ch < 0x20 || ch == 0x7f) return false;
+      if (ch < 0x20 || ch >= 0x7f) return false;
       if (raw[i] == ':' || raw[i] == '*' || raw[i] == '?' || raw[i] == '"' ||
-          raw[i] == '<' || raw[i] == '>' || raw[i] == '|') {
+          raw[i] == '<' || raw[i] == '>' || raw[i] == '|' ||
+          raw[i] == ';' || raw[i] == '#') {
         return false;
       }
       continue;
@@ -59,7 +62,7 @@ inline bool IsValidProxyChainDllPath(std::string_view raw) noexcept {
     segment_start = i + 1;
   }
   if (segment_count == 0 || !ProxyEndsWithDll(last_segment)) return false;
-  if (segment_count == 1 && ProxyEqualsIgnoreCase(last_segment, "dinput8.dll")) return false;
+  if (ProxyEqualsIgnoreCase(last_segment, "dinput8.dll")) return false;
   return true;
 }
 
