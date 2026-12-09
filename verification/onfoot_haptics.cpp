@@ -614,6 +614,61 @@ int main() {
     Frame(engine.Sample(8120),{},"docked-in-ship guard suppresses space utility & exploration cues");
   }
 
+  // --- Incoming Cargo Manifest Scan & Manifest Scan Neutraliser (Law & Disorder 4.5.0.0 / 337337) ---
+  {
+    OnFootHaptics engine; engine.SetActive(true);
+    Registered(engine,710);
+    Registered(engine,711); Parameter(engine,711,1497268741,0,100);  // explicitly non-player
+    // 1. Start loop + progress scaling via scan_progress (4228846508)
+    Post(engine,710,odyssey::kEvManifestScanLoop,1000);
+    Frame(engine.Sample(1020),{.06f,.10f,.04f,.04f},"Manifest_ScanLoop starts baseline incoming scan sweep");
+    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,1.0f,1100);
+    Frame(engine.Sample(1180),{.18f,.26f,.12f,.12f},"Manifest_ScanLoop intensifies with scan_progress");
+    // 2. Out-of-range transitions to standby pulse, then resumes on Stop
+    Post(engine,710,odyssey::kEvManifestScanOutOfRangeStart,1300);
+    Frame(engine.Sample(1310),{.06f,.14f,0,0},"Manifest_ScanOutOfRange_Start plays alert tick");
+    Frame(engine.Sample(1420),{.04f,.09f,0,0},"ManifestScan drops to slow standby pulse while out of range");
+    Frame(engine.Sample(1550),{},"ManifestScan standby pulse has clean silent gap");
+    Post(engine,710,odyssey::kEvManifestScanOutOfRangeStop,1600);
+    Frame(engine.Sample(1720),{.18f,.26f,.12f,.12f},"Manifest_ScanOutOfRange_Stop restores active progress sweep");
+    // 3. Manifest_JamSuccess stops loop and plays spoof confirmation double-tap
+    Post(engine,710,odyssey::kEvManifestJamSuccess,1900);
+    Frame(engine.Sample(1910),{.16f,.34f,.14f,.14f},"Manifest_JamSuccess plays crisp EM spoof first tap");
+    Frame(engine.Sample(2030),{.14f,.24f,.10f,.10f},"Manifest_JamSuccess plays confirmation second tap");
+    Frame(engine.Sample(2200),{},"Manifest_JamSuccess cleanly stops ManifestScan loop");
+    // 4. Manifest_ScanComplete stops loop and plays exposure warning double-tap
+    Post(engine,710,odyssey::kEvManifestScanLoop,3000);
+    Post(engine,710,odyssey::kEvManifestScanComplete,3200);
+    Frame(engine.Sample(3210),{.22f,.28f,.12f,.12f},"Manifest_ScanComplete plays exposure warning first tap");
+    Frame(engine.Sample(3340),{.26f,.32f,.14f,.14f},"Manifest_ScanComplete plays heavier warning second tap");
+    Frame(engine.Sample(3500),{},"Manifest_ScanComplete stops ManifestScan loop");
+    // 5. Manifest_ScanEvaded stops loop and plays descending relief pulse
+    Post(engine,710,odyssey::kEvManifestScanLoop,4000);
+    Post(engine,710,odyssey::kEvManifestScanEvaded,4200);
+    Frame(engine.Sample(4210),{.10f,.14f,.04f,.04f},"Manifest_ScanEvaded plays relief pulse");
+    Frame(engine.Sample(4400),{},"Manifest_ScanEvaded cleanly ends ManifestScan loop");
+    // 6. Watchdog renewal by scan_progress + hyperspace jump cleanup
+    Post(engine,710,odyssey::kEvManifestScanLoop,5000);
+    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,0.5f,25000);
+    Check(HapticNonzero(engine.Sample(40000)),"scan_progress renews 30 s ManifestScan watchdog");
+    Post(engine,710,odyssey::kEvHyperdriveJump,40100);
+    Frame(engine.Sample(40250),{},"Hyperdrive jump clears active ManifestScan loop");
+    // 7. Explicitly non-player and docked-in-ship guards
+    Post(engine,711,odyssey::kEvManifestScanLoop,41000);
+    Frame(engine.Sample(41020),{},"explicitly non-player emitter cannot trigger ManifestScan");
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,42000);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBay,42000);
+    Post(engine,710,odyssey::kEvManifestScanLoop,42100);
+    Frame(engine.Sample(42120),{},"docked-in-ship guard suppresses ManifestScan");
+    // 8. Independent [Space] ManifestScanner category scale
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStOutsideStation,43000);
+    OnFootCategoryScales muted{};
+    muted.manifest_scanner = 0.0f;
+    engine.SetScales(muted);
+    Post(engine,710,odyssey::kEvManifestScanLoop,43100);
+    Frame(engine.Sample(43120),{},"ManifestScanner=0 mutes ManifestScan haptics");
+  }
+
   // --- SRV Shields (BreakShield_srv native exclusion + Reform/TurnOff) & Limpets + Ship-Size Hull Scaling ---
   {
     OnFootHaptics engine; engine.SetActive(true);

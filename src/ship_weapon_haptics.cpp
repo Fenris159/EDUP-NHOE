@@ -1,9 +1,11 @@
 #include "edtrace/ship_weapon_haptics.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <string_view>
 
 namespace edtrace {
 namespace {
@@ -12,8 +14,16 @@ constexpr std::uint32_t kSpaceshipSizeSelf = 2581544578;
 constexpr std::uint64_t kHeldTimeoutMs = 20000;
 constexpr std::uint64_t kChaffTimeoutMs = 4000;
 constexpr std::uint64_t kNeutraliserTimeoutMs = 8000;
+constexpr std::uint64_t kManifestChargeTimeoutMs = 12000;
+constexpr std::uint64_t kManifestActiveTimeoutMs = 15000;
+constexpr std::uint64_t kManifestCooldownTimeoutMs = 4000;
+constexpr std::uint64_t kManifestChargeFallbackMs = 1400;
+constexpr std::uint64_t kManifestCooldownFallbackMs = 450;
 constexpr std::uint64_t kDuplicateMs = 20;
 constexpr std::uint64_t kMotionExpiryMs = 100;
+constexpr std::uint8_t kManifestPhaseCharge = 1;
+constexpr std::uint8_t kManifestPhaseActive = 2;
+constexpr std::uint8_t kManifestPhaseCooldown = 3;
 
 const ShipMotionLink* FindMotionLink(std::uint32_t id) noexcept {
   if (!id) return nullptr;
@@ -64,6 +74,135 @@ const Cue* FindCue(std::uint32_t id) noexcept {
   return found != end && found->id == id ? found : nullptr;
 }
 
+struct ResolvedCue {
+  std::uint32_t group_id = 0;
+  ShipWeaponFamily family = ShipWeaponFamily::Beam;
+  ShipWeaponSize size = ShipWeaponSize::Medium;
+  CueRole role = CueRole::Start;
+  std::uint8_t phase = 0;
+};
+
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free &&
+              std::atomic<std::uint32_t>::is_always_lock_free,
+              "Dynamic ship cue registry requires lock-free atomics");
+std::array<std::atomic<std::uint64_t>, 32> g_dynamic_cues{};
+std::array<std::atomic<std::uint32_t>, 4> g_dynamic_rtpcs{};
+
+constexpr std::uint64_t PackDynamicCue(std::uint32_t id, ShipWeaponFamily family, ShipWeaponSize size,
+                                       CueRole role, std::uint8_t phase) noexcept {
+  return static_cast<std::uint64_t>(id) |
+         (static_cast<std::uint64_t>(static_cast<std::uint8_t>(family)) << 32) |
+         (static_cast<std::uint64_t>(static_cast<std::uint8_t>(size)) << 40) |
+         (static_cast<std::uint64_t>(static_cast<std::uint8_t>(role)) << 48) |
+         (static_cast<std::uint64_t>(phase) << 56);
+}
+
+bool InsertDynamicCue(std::uint32_t id, ShipWeaponFamily family, ShipWeaponSize size,
+                      CueRole role, std::uint8_t phase) noexcept {
+  if (!id) return false;
+  const std::uint64_t packed = PackDynamicCue(id, family, size, role, phase);
+  for (auto& slot : g_dynamic_cues) {
+    const auto cur = slot.load(std::memory_order_acquire);
+    if (static_cast<std::uint32_t>(cur) == id) return true;
+  }
+  for (auto& slot : g_dynamic_cues) {
+    std::uint64_t expected = 0;
+    if (slot.compare_exchange_strong(expected, packed, std::memory_order_acq_rel,
+                                     std::memory_order_acquire)) {
+      return true;
+    }
+    if (static_cast<std::uint32_t>(expected) == id) return true;
+  }
+  return false;
+}
+
+bool InsertDynamicRtpc(std::uint32_t id) noexcept {
+  if (!id) return false;
+  for (auto& slot : g_dynamic_rtpcs) {
+    if (slot.load(std::memory_order_acquire) == id) return true;
+  }
+  for (auto& slot : g_dynamic_rtpcs) {
+    std::uint32_t expected = 0;
+    if (slot.compare_exchange_strong(expected, id, std::memory_order_acq_rel,
+                                     std::memory_order_acquire)) {
+      return true;
+    }
+    if (expected == id) return true;
+  }
+  return false;
+}
+
+bool LookupDynamicCue(std::uint32_t id, ResolvedCue& out) noexcept {
+  if (!id) return false;
+  for (const auto& slot : g_dynamic_cues) {
+    const auto packed = slot.load(std::memory_order_acquire);
+    if (packed == 0) continue;
+    if (static_cast<std::uint32_t>(packed) != id) continue;
+    const auto family = static_cast<ShipWeaponFamily>((packed >> 32) & 0xffu);
+    const auto size = static_cast<ShipWeaponSize>((packed >> 40) & 0xffu);
+    const auto role = static_cast<CueRole>((packed >> 48) & 0xffu);
+    const auto phase = static_cast<std::uint8_t>((packed >> 56) & 0xffu);
+    out = {0x80000000u | (static_cast<std::uint32_t>(family) << 8) |
+               (static_cast<std::uint32_t>(size) << 4) | static_cast<std::uint32_t>(phase),
+           family, size, role, phase};
+    return true;
+  }
+  return false;
+}
+
+bool FindResolvedCue(std::uint32_t id, ResolvedCue& out) noexcept {
+  if (const auto* cue = FindCue(id)) {
+    const auto index = static_cast<std::uint32_t>(cue->profile - std::begin(kShipWeaponProfiles));
+    out = {index + 1u, cue->profile->family, cue->profile->size, cue->role, 0u};
+    return true;
+  }
+  return LookupDynamicCue(id, out);
+}
+
+char AsciiLower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool StartsWithICase(std::string_view text, std::string_view prefix) noexcept {
+  if (text.size() < prefix.size()) return false;
+  for (std::size_t i = 0; i < prefix.size(); ++i) {
+    if (AsciiLower(text[i]) != AsciiLower(prefix[i])) return false;
+  }
+  return true;
+}
+
+bool EndsWithICase(std::string_view text, std::string_view suffix) noexcept {
+  if (text.size() < suffix.size()) return false;
+  const std::size_t offset = text.size() - suffix.size();
+  for (std::size_t i = 0; i < suffix.size(); ++i) {
+    if (AsciiLower(text[offset + i]) != AsciiLower(suffix[i])) return false;
+  }
+  return true;
+}
+
+bool ContainsICase(std::string_view text, std::string_view needle) noexcept {
+  if (needle.empty() || needle.size() > text.size()) return false;
+  for (std::size_t i = 0; i + needle.size() <= text.size(); ++i) {
+    bool match = true;
+    for (std::size_t j = 0; j < needle.size(); ++j) {
+      if (AsciiLower(text[i + j]) != AsciiLower(needle[j])) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+ShipWeaponSize ParseSizeFromCueName(std::string_view text) noexcept {
+  if (ContainsICase(text, "_fighter") || ContainsICase(text, "_slf")) return ShipWeaponSize::Fighter;
+  if (ContainsICase(text, "_small") || ContainsICase(text, "_tiny")) return ShipWeaponSize::Small;
+  if (ContainsICase(text, "_large")) return ShipWeaponSize::Large;
+  if (ContainsICase(text, "_huge")) return ShipWeaponSize::Huge;
+  return ShipWeaponSize::Medium;
+}
+
 struct Shape {
   std::uint32_t duration_ms, attack_ms;
   HapticFrame onset, sustain;
@@ -81,7 +220,7 @@ constexpr Shape kShapes[] = {
     {195, 38, {.46f,.24f,.46f,.46f}, {}},                  // Torpedo
     {92, 0, {.28f,.23f,.45f,.45f}, {}},                    // Flak
     {105, 0, {.42f,.32f,.44f,.44f}, {}},                   // Fragment cannon
-    {115, 18, {.23f,.15f,.30f,.30f}, {}},                  // Mine
+    {115, 18, {.23f,.15f,.30f,.30f}, {}},                  // Mine (incl. FSD Destabiliser)
     {0, 65, {.08f,.14f,.12f,.12f}, {.04f,.08f,.06f,.06f}}, // Mining laser
     {100, 14, {.27f,.23f,.40f,.40f}, {}},                  // Seismic charge launcher
     {220, 18, {.24f,.42f,.18f,.18f}, {}},                  // Heat Sink Launcher (cryo vent + canister eject)
@@ -89,21 +228,29 @@ constexpr Shape kShapes[] = {
     {0, 40, {.12f,.32f,.10f,.10f}, {.08f,.22f,.06f,.06f}}, // Chaff Launcher (held metallic foil burst)
     {320, 22, {.30f,.50f,.26f,.26f}, {}},                  // Electronic Countermeasure (EM shockwave)
     {0, 75, {.22f,.34f,.16f,.16f}, {.15f,.22f,.10f,.10f}}, // Shutdown Field / Thargoid Pulse Neutraliser
+    {0, 75, {.22f,.34f,.16f,.16f}, {.15f,.22f,.10f,.10f}}, // Manifest Scan Neutraliser (3-phase EM field)
     {55, 0, {.10f,.24f}, {}},                              // Point Defence Turret (rapid hull chatter)
 };
+static_assert(std::size(kShapes) == static_cast<std::size_t>(ShipWeaponFamily::PointDefence) + 1u,
+              "kShapes must align with ShipWeaponFamily");
 constexpr std::uint32_t kSizePercent[] = {65, 80, 100, 120, 140};
-const Shape& Pattern(const ShipWeaponProfile& profile) noexcept {
-  return kShapes[static_cast<std::size_t>(profile.family)];
+const Shape& Pattern(ShipWeaponFamily family) noexcept {
+  return kShapes[static_cast<std::size_t>(family)];
 }
-std::uint32_t SizePercent(const ShipWeaponProfile& profile) noexcept {
-  return kSizePercent[static_cast<std::size_t>(profile.size)];
+std::uint32_t SizePercent(ShipWeaponSize size) noexcept {
+  return kSizePercent[static_cast<std::size_t>(size)];
 }
-std::uint64_t PulseDuration(const ShipWeaponProfile& profile) noexcept {
-  return Pattern(profile).duration_ms * SizePercent(profile) / 100;
+std::uint64_t PulseDuration(ShipWeaponFamily family, ShipWeaponSize size) noexcept {
+  return Pattern(family).duration_ms * SizePercent(size) / 100;
 }
-std::uint64_t HeldWatchdog(const ShipWeaponProfile& profile) noexcept {
-  if (profile.family == ShipWeaponFamily::Chaff) return kChaffTimeoutMs;
-  if (profile.family == ShipWeaponFamily::ShutdownNeutraliser) return kNeutraliserTimeoutMs;
+std::uint64_t HeldWatchdog(ShipWeaponFamily family, std::uint8_t phase) noexcept {
+  if (family == ShipWeaponFamily::Chaff) return kChaffTimeoutMs;
+  if (family == ShipWeaponFamily::ShutdownNeutraliser) return kNeutraliserTimeoutMs;
+  if (family == ShipWeaponFamily::ManifestNeutraliser) {
+    if (phase == kManifestPhaseCharge) return kManifestChargeTimeoutMs;
+    if (phase == kManifestPhaseCooldown) return kManifestCooldownTimeoutMs;
+    return kManifestActiveTimeoutMs;
+  }
   return kHeldTimeoutMs;
 }
 std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
@@ -189,10 +336,10 @@ bool LookupNativeEmitterSize(std::uint64_t object, ShipWeaponSize& size) noexcep
 // weapons and hull-mounted utilities on large hulls feel lighter and more insulated
 // (low hull shake damps faster than high mechanical texture), while oversized
 // weapons on compact hulls kick harder for a physical sense of scale.
-ShipHullGain ShipHullScale(const ShipWeaponProfile& profile, float ship_size) noexcept {
+ShipHullGain ShipHullScale(ShipWeaponFamily family, ShipWeaponSize size, float ship_size) noexcept {
   if (!std::isfinite(ship_size) || ship_size <= 0.5f) return {1.0f, 1.0f};
   const float hull = ClampScale(ship_size, 8.0f, 110.0f);
-  switch (profile.family) {
+  switch (family) {
     case ShipWeaponFamily::PointDefence: {
       // Tiny exterior utility turret: strong on small hulls, faint chatter on huge hulls.
       const float r = 16.0f / hull;
@@ -216,14 +363,15 @@ ShipHullGain ShipHullScale(const ShipWeaponProfile& profile, float ship_size) no
               ClampScale(std::pow(r, 0.16f), 1.0f, 1.12f)};
     }
     case ShipWeaponFamily::Ecm:
-    case ShipWeaponFamily::ShutdownNeutraliser: {
+    case ShipWeaponFamily::ShutdownNeutraliser:
+    case ShipWeaponFamily::ManifestNeutraliser: {
       // Ship-wide electromagnetic / power-grid discharge felt across the whole cockpit.
       const float r = 42.0f / hull;
       const float s = ClampScale(std::pow(r, 0.18f), 0.82f, 1.08f);
       return {s, s};
     }
     default:
-      return ShipWeaponHullScale(profile.size, ship_size);
+      return ShipWeaponHullScale(size, ship_size);
   }
 }
 HapticFrame ToMotors(HapticFrame from, HapticFrame to, float balance,
@@ -253,7 +401,8 @@ float FamilyAspectScale(ShipWeaponFamily family, const ShipWeaponCategoryScales&
     case ShipWeaponFamily::Chaff:
     case ShipWeaponFamily::PointDefence: return scales.chaff_and_point_defence;
     case ShipWeaponFamily::Ecm:
-    case ShipWeaponFamily::ShutdownNeutraliser: return scales.ecm_and_neutraliser;
+    case ShipWeaponFamily::ShutdownNeutraliser:
+    case ShipWeaponFamily::ManifestNeutraliser: return scales.ecm_and_neutraliser;
     default: return 1.0f;
   }
 }
@@ -349,19 +498,128 @@ void ResetNativeWeaponMotionHullState() noexcept {
   ClearAllNativeEmitterSizes();
 }
 
+bool IsDynamicShipRtpc(std::uint32_t id) noexcept {
+  if (!id) return false;
+  for (const auto& slot : g_dynamic_rtpcs) {
+    if (slot.load(std::memory_order_acquire) == id) return true;
+  }
+  return false;
+}
+
+void ResetDynamicShipCueRegistry() noexcept {
+  for (auto& slot : g_dynamic_cues) slot.store(0, std::memory_order_release);
+  for (auto& slot : g_dynamic_rtpcs) slot.store(0, std::memory_order_release);
+}
+
+bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
+  if (!name || !*name || !id) return false;
+  std::size_t len = 0;
+  while (len < 160u && name[len] != '\0') ++len;
+  if (len == 0 || len >= 160u) return false;
+  const std::string_view sv(name, len);
+
+  // Never shadow verified static weapon routes, native Motion195 relinks, or
+  // the 6 exact Manifest Scan HUD events + scan_progress RTPC handled in OnFootHaptics.
+  if (FindCue(id) || FindMotionLink(id) ||
+      id == odyssey::kEvManifestScanLoop ||
+      id == odyssey::kEvManifestScanComplete ||
+      id == odyssey::kEvManifestScanOutOfRangeStart ||
+      id == odyssey::kEvManifestScanOutOfRangeStop ||
+      id == odyssey::kEvManifestScanEvaded ||
+      id == odyssey::kEvManifestJamSuccess ||
+      id == odyssey::kRtpcManifestScanProgress) {
+    return false;
+  }
+
+  // 1. FSD Destabiliser Mine Launcher (S/M/L) & Large Mine Launcher:
+  //    WeaponFirer formats Firing_[b_|e_]<HardpointName>_lod<0|1>. Replicate the
+  //    existing Mine Launcher feel scaled by hardpoint size and hull size.
+  if (StartsWithICase(sv, "Firing_")) {
+    const bool is_destabiliser =
+        ContainsICase(sv, "FSDDestabiliser") || ContainsICase(sv, "FSDDestabilizer") ||
+        ContainsICase(sv, "FSDMine") || ContainsICase(sv, "MassLockMine") ||
+        ((ContainsICase(sv, "Destabiliser") || ContainsICase(sv, "Destabilizer")) &&
+         (ContainsICase(sv, "Hpt_") || ContainsICase(sv, "Mine") || ContainsICase(sv, "FSD")));
+    const bool is_mine_launcher = ContainsICase(sv, "MineLauncher");
+    if (is_destabiliser || is_mine_launcher) {
+      const bool is_stop = StartsWithICase(sv, "Firing_e_") ||
+                           EndsWithICase(sv, "_e") ||
+                           EndsWithICase(sv, "_e_lod0") ||
+                           EndsWithICase(sv, "_e_lod1");
+      const auto size = ParseSizeFromCueName(sv);
+      return InsertDynamicCue(id, ShipWeaponFamily::Mine, size,
+                              is_stop ? CueRole::Stop : CueRole::Start, 0u);
+    }
+  }
+
+  // 2. Manifest Scan Neutraliser (ChargedModuleActivation 0x2fadbb0 / 0x2f25bf0):
+  //    Exclude static Shutdown Neutraliser, Chaff, and dialogue/UI literals without
+  //    prefix-blocking underscore forms like Manifest_ScanNeutraliser_* or Manifest_Jam_*.
+  if (ContainsICase(sv, "AntiUnknownShutdown") || ContainsICase(sv, "ScannerJammerDetected") ||
+      ContainsICase(sv, "ManifestScanBlockSuccessful") || ContainsICase(sv, "JammerActivated") ||
+      ContainsICase(sv, "Chaff")) {
+    return false;
+  }
+
+  const bool is_manifest_neutraliser =
+      ContainsICase(sv, "ScanNeutraliser") || ContainsICase(sv, "ScanNeutralizer") ||
+      ContainsICase(sv, "ScanJammer") || ContainsICase(sv, "CargoScanJammer") ||
+      ContainsICase(sv, "CargoJammer") || ContainsICase(sv, "AntiManifestScan") ||
+      ContainsICase(sv, "ChargedModule") ||
+      (ContainsICase(sv, "Manifest") &&
+       (ContainsICase(sv, "Neutralis") || ContainsICase(sv, "Neutraliz") ||
+        ContainsICase(sv, "Jam")));
+  if (!is_manifest_neutraliser) return false;
+
+  const bool is_begin_suffix = EndsWithICase(sv, "_b") || EndsWithICase(sv, "_b_lod0") ||
+                               EndsWithICase(sv, "_b_lod1") || StartsWithICase(sv, "Firing_b_");
+  const bool is_end_suffix = EndsWithICase(sv, "_e") || EndsWithICase(sv, "_e_lod0") ||
+                             EndsWithICase(sv, "_e_lod1") || StartsWithICase(sv, "Firing_e_");
+  if (is_begin_suffix || is_end_suffix || StartsWithICase(sv, "Firing_")) {
+    // Classify Cooldown/Discharge BEFORE Charging because "Discharge" contains "Charge".
+    std::uint8_t phase = kManifestPhaseActive;
+    if (ContainsICase(sv, "Cooldown") || ContainsICase(sv, "Cool_Down") ||
+        ContainsICase(sv, "Discharge") || ContainsICase(sv, "Decharge") ||
+        ContainsICase(sv, "WindDown") || ContainsICase(sv, "Wind_Down") ||
+        ContainsICase(sv, "PowerDown") || ContainsICase(sv, "Power_Down") ||
+        ContainsICase(sv, "Release")) {
+      phase = kManifestPhaseCooldown;
+    } else if (ContainsICase(sv, "Charge") || ContainsICase(sv, "Charging") ||
+               ContainsICase(sv, "Warmup") || ContainsICase(sv, "Warm_Up") ||
+               ContainsICase(sv, "Windup") || ContainsICase(sv, "Wind_Up") ||
+               ContainsICase(sv, "Build") || ContainsICase(sv, "Ramp") ||
+               ContainsICase(sv, "Spool")) {
+      phase = kManifestPhaseCharge;
+    }
+    return InsertDynamicCue(id, ShipWeaponFamily::ManifestNeutraliser, ShipWeaponSize::Medium,
+                            is_end_suffix ? CueRole::Stop : CueRole::Start, phase);
+  }
+
+  // Non-begin/end parameter string for the 0..1 charge RTPC (+0x50 in 0x2fadbb0).
+  if (ContainsICase(sv, "Charge") || ContainsICase(sv, "Progress") ||
+      ContainsICase(sv, "Level") || ContainsICase(sv, "Power")) {
+    return InsertDynamicRtpc(id);
+  }
+  return false;
+}
+
 bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcept {
   switch (kind) {
     case OnFootInputKind::Register:
     case OnFootInputKind::Unregister:
       return true;
     case OnFootInputKind::Parameter:
-      return id == kAttachedToPlayer || id == kSpaceshipSizeSelf;
-    case OnFootInputKind::Post:
-      return FindCue(id) || FindMotionLink(id);
+      return id == kAttachedToPlayer || id == kSpaceshipSizeSelf || IsDynamicShipRtpc(id);
+    case OnFootInputKind::Post: {
+      if (FindMotionLink(id)) return true;
+      ResolvedCue cue{};
+      return FindResolvedCue(id, cue);
+    }
     case OnFootInputKind::StopPlayedEvent: {
       if (FindMotionLink(id)) return true;
-      const auto* cue = FindCue(id);
-      return cue && cue->role == CueRole::Start && Pattern(*cue->profile).duration_ms == 0;
+      ResolvedCue cue{};
+      return FindResolvedCue(id, cue) && cue.role == CueRole::Start &&
+             Pattern(cue.family).duration_ms == 0;
     }
     default:
       return false;
@@ -375,6 +633,8 @@ void ShipWeaponHaptics::SetActive(bool active) noexcept {
       actor.voice = {};
       actor.motions = {};
       actor.owned_motion = false;
+      actor.has_neutraliser_charge = false;
+      actor.neutraliser_charge = 0.0f;
       actor.motion_quiet_until = 0;
     }
   }
@@ -466,6 +726,25 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
           CancelMotion(*actor);
           actor->voice = {};
           actor->motions = {};
+          actor->has_neutraliser_charge = false;
+          actor->neutraliser_charge = 0.0f;
+        }
+      } else if (actor && IsDynamicShipRtpc(input.id)) {
+        if (overlapping) {
+          actor->has_neutraliser_charge = false;
+          actor->neutraliser_charge = 0.0f;
+        } else if (input.result == 1 && std::isfinite(input.value)) {
+          const float raw = input.value > 1.05f ? input.value * 0.01f : input.value;
+          actor->neutraliser_charge = ClampScale(raw, 0.0f, 1.0f);
+          actor->has_neutraliser_charge = true;
+          if (actor->attached && actor->voice.active &&
+              actor->voice.family == ShipWeaponFamily::ManifestNeutraliser) {
+            if (actor->voice.phase == kManifestPhaseCharge && actor->neutraliser_charge > 0.0f) {
+              actor->voice.deadline = Deadline(input.milliseconds, kManifestChargeTimeoutMs);
+            } else if (actor->voice.phase == kManifestPhaseActive && actor->neutraliser_charge > 0.5f) {
+              actor->voice.deadline = Deadline(input.milliseconds, kManifestActiveTimeoutMs);
+            }
+          }
         }
       }
       return;
@@ -473,7 +752,8 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
       break;
     case OnFootInputKind::StopPlayedEvent:
       if (actor && input.result == 1 && input.playing) {
-        if (actor->voice.event == input.id && actor->voice.playing == input.playing) actor->voice = {};
+        if (actor->voice.active && actor->voice.event == input.id && actor->voice.playing == input.playing)
+          actor->voice = {};
         for (auto& motion : actor->motions) {
           if (motion.pending && motion.source_event == input.id && motion.source_playing == input.playing) {
             motion = {};
@@ -490,6 +770,8 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     CancelMotion(*actor);
     voice = {};
     actor->motions = {};
+    actor->has_neutraliser_charge = false;
+    actor->neutraliser_charge = 0.0f;
     return;
   }
   if (!input.playing) return;
@@ -531,17 +813,16 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     actor->motion_quiet_until = Deadline(now,kDuplicateMs);
     return;
   }
-  const auto* cue = FindCue(input.id);
-  if (!cue) return;
-  const auto& profile = *cue->profile;
-  if (cue->role == CueRole::Stop) {
-    if (voice.profile == &profile) voice = {};
+  ResolvedCue cue{};
+  if (!FindResolvedCue(input.id, cue)) return;
+  if (cue.role == CueRole::Stop) {
+    if (voice.active && voice.group_id == cue.group_id) voice = {};
     return;
   }
   if (!active_ || !permitted || !actor->attached) return;
   const auto now = input.milliseconds;
-  const auto span = PulseDuration(profile);
-  const bool current = voice.profile == &profile && now < voice.deadline;
+  const auto span = PulseDuration(cue.family, cue.size);
+  const bool current = voice.active && voice.group_id == cue.group_id && now < voice.deadline;
   if (!span && current && now >= voice.cue) {
     // A close/distant alias can change the playing instance while the same
     // beam holds. Update cancellation identity without replaying the onset.
@@ -550,45 +831,78 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     return;
   }
   if (current && (now < voice.cue || (voice.fired && now - voice.cue < kDuplicateMs))) return;
-  if (profile.family == ShipWeaponFamily::Multicannon) {
-    if (cue->role == CueRole::Start) {
-      if (voice.profile != &profile) voice = {&profile, now, 0, false};
-    } else if (voice.profile == &profile) {
-      voice = {&profile, now, Deadline(now, span), true};
+  if (cue.family == ShipWeaponFamily::Multicannon) {
+    if (cue.role == CueRole::Start) {
+      if (!voice.active || voice.group_id != cue.group_id)
+        voice = {cue.group_id, cue.family, cue.size, cue.phase, now, 0, true, false};
+    } else if (voice.active && voice.group_id == cue.group_id) {
+      voice = {cue.group_id, cue.family, cue.size, cue.phase, now, Deadline(now, span), true, true};
     }
     return;
   }
-  voice = {&profile, now, Deadline(now, span ? span : HeldWatchdog(profile)), true, input.id, input.playing};
+  voice = {cue.group_id, cue.family, cue.size, cue.phase, now,
+           Deadline(now, span ? span : HeldWatchdog(cue.family, cue.phase)),
+           true, true, input.id, input.playing};
 }
 
-HapticFrame ShipWeaponHaptics::SampleVoice(Voice& voice, std::uint64_t now, float ship_size,
+HapticFrame ShipWeaponHaptics::SampleVoice(Actor& actor, std::uint64_t now, float ship_size,
                                            const ShipWeaponCategoryScales& scales) noexcept {
-  if (!voice.fired || now < voice.cue) return {};
+  auto& voice = actor.voice;
+  if (!voice.active || !voice.fired || now < voice.cue) return {};
   if (now >= voice.deadline) {
-    if (voice.profile->family == ShipWeaponFamily::Multicannon) voice.fired = false;
+    if (voice.family == ShipWeaponFamily::Multicannon) voice.fired = false;
     else voice = {};
     return {};
   }
-  const auto& profile = *voice.profile;
-  const float aspect_scale = ClampScale(FamilyAspectScale(profile.family, scales), 0.0f, 2.0f);
+  const float aspect_scale = ClampScale(FamilyAspectScale(voice.family, scales), 0.0f, 2.0f);
   const float master_scale = ClampScale(scales.master_scale, 0.0f, 1.0f);
   const float config_gain = aspect_scale * master_scale;
   if (config_gain <= 0.0f) return {};
-  const auto& shape = Pattern(profile);
+  const auto& shape = Pattern(voice.family);
   const auto elapsed = now - voice.cue;
-  const auto base_gain = SizePercent(profile) / 100.0f;
-  const auto hull = scales.hull_size_scaling ? ShipHullScale(profile, ship_size) : ShipHullGain{1.0f, 1.0f};
+  const auto base_gain = SizePercent(voice.size) / 100.0f;
+  const auto hull = scales.hull_size_scaling ? ShipHullScale(voice.family, voice.size, ship_size)
+                                             : ShipHullGain{1.0f, 1.0f};
   const auto low_gain = base_gain * hull.low * config_gain;
   const auto high_gain = base_gain * hull.high * config_gain;
-  const auto trigger_gain = high_gain * (profile.family <= ShipWeaponFamily::MiningCharge
+  const auto trigger_gain = high_gain * (voice.family <= ShipWeaponFamily::MiningCharge
       ? ClampScale(scales.trigger_strength, 0.0f, 3.0f) : 1.0f);
-  const auto duration = PulseDuration(profile);
+  if (voice.family == ShipWeaponFamily::ManifestNeutraliser) {
+    if (voice.phase == kManifestPhaseCharge) {
+      // Press-and-hold EM charge spool-up: ramps smoothly into Shutdown-Neutraliser tension.
+      constexpr HapticFrame kChargeFloor{0.08f, 0.13f, 0.05f, 0.05f};
+      constexpr HapticFrame kChargePeak{0.20f, 0.31f, 0.15f, 0.15f};
+      const float progress = actor.has_neutraliser_charge
+          ? ClampScale(actor.neutraliser_charge, 0.0f, 1.0f)
+          : std::min(1.0f, static_cast<float>(elapsed) / static_cast<float>(kManifestChargeFallbackMs));
+      return ToMotors(kChargeFloor, kChargePeak, progress, low_gain, high_gain, trigger_gain);
+    }
+    if (voice.phase == kManifestPhaseCooldown) {
+      // Post-release EM field wind-down tracking falling 1->0 charge RTPC or 450 ms fallback.
+      constexpr HapticFrame kCooldownPeak{0.14f, 0.20f, 0.09f, 0.09f};
+      if (actor.has_neutraliser_charge) {
+        const float level = ClampScale(actor.neutraliser_charge, 0.0f, 1.0f);
+        if (level <= 0.005f) return {};
+        return ToMotors({}, kCooldownPeak, level, low_gain, high_gain, trigger_gain);
+      }
+      if (elapsed >= kManifestCooldownFallbackMs) {
+        voice = {};
+        return {};
+      }
+      const float balance = static_cast<float>(elapsed) / static_cast<float>(kManifestCooldownFallbackMs);
+      return ToMotors(kCooldownPeak, {}, balance, low_gain, high_gain, trigger_gain);
+    }
+    // Active phase (State 2): crisp 75 ms lock-in onset settling into held Shutdown-Neutraliser hum.
+    const auto balance = static_cast<float>(std::min<std::uint64_t>(elapsed, shape.attack_ms)) / shape.attack_ms;
+    return ToMotors(shape.onset, shape.sustain, balance, low_gain, high_gain, trigger_gain);
+  }
+  const auto duration = PulseDuration(voice.family, voice.size);
   if (!duration) {
     const auto balance = static_cast<float>(std::min<std::uint64_t>(elapsed, shape.attack_ms)) / shape.attack_ms;
     return ToMotors(shape.onset, shape.sustain, balance, low_gain, high_gain, trigger_gain);
   }
   if (elapsed >= duration) return {};
-  const auto attack = shape.attack_ms * SizePercent(profile) / 100;
+  const auto attack = shape.attack_ms * SizePercent(voice.size) / 100;
   if (elapsed < attack)
     return ToMotors({}, shape.onset, static_cast<float>(elapsed) / attack, low_gain, high_gain, trigger_gain);
   return ToMotors(shape.onset, {}, static_cast<float>(elapsed - attack) / (duration - attack),
@@ -599,8 +913,8 @@ HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) no
   if (!active_) return {};
   HapticFrame frame{};
   for (auto& actor : actors_)
-    if (actor.voice.profile && (!pending || !pending(actor.object)))
-      frame = HapticMaximum(frame, SampleVoice(actor.voice, now, ship_size_, scales_));
+    if (actor.voice.active && (!pending || !pending(actor.object)))
+      frame = HapticMaximum(frame, SampleVoice(actor, now, ship_size_, scales_));
   return frame;
 }
 

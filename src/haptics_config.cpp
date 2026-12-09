@@ -292,6 +292,7 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "SurfaceScannerDSS")) ParsePercent(value, 200, config.onfoot_scales.surface_scanner_dss);
     else if (EqualsIgnoreCase(key, "SystemScannerFSS")) ParsePercent(value, 200, config.onfoot_scales.system_scanner_fss);
     else if (EqualsIgnoreCase(key, "CompositionScanner")) ParsePercent(value, 200, config.onfoot_scales.composition_scanner);
+    else if (EqualsIgnoreCase(key, "ManifestScanner")) ParsePercent(value, 200, config.onfoot_scales.manifest_scanner);
     else if (EqualsIgnoreCase(key, "Limpets")) ParsePercent(value, 200, config.onfoot_scales.limpets);
     else if (EqualsIgnoreCase(key, "HatchBreakerAlarm")) ParsePercent(value, 200, config.onfoot_scales.hatch_breaker_alarm);
     else if (EqualsIgnoreCase(key, "Interdiction")) ParsePercent(value, 200, config.onfoot_scales.interdiction);

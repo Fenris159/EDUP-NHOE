@@ -39,6 +39,15 @@ bool ScaleNativeMotionBuffer(float* samples, std::uint32_t channel_count,
                              std::uint32_t sound_id, std::uint64_t game_object_id) noexcept;
 void ResetNativeWeaponMotionHullState() noexcept;
 
+// Lock-free dynamic cue/RTPC discovery fed from Wwise GetIDFromString for
+// data-driven Law & Disorder (4.5.0.0) modules whose OVL event strings live
+// inside encrypted packages: FSD Destabiliser / Large Mine Launchers (Mine
+// feel) and Manifest Scan Neutraliser (ChargedModuleActivation 3-phase
+// Shutdown-Neutraliser-inspired EM counter-field).
+bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept;
+bool IsDynamicShipRtpc(std::uint32_t id) noexcept;
+void ResetDynamicShipCueRegistry() noexcept;
+
 // Share the event ingress and output mixer with the on-foot effects. Ship
 // ownership uses a fresh registration and an explicit player attachment.
 class ShipWeaponHaptics {
@@ -58,8 +67,12 @@ class ShipWeaponHaptics {
 
  private:
   struct Voice {
-    const ShipWeaponProfile* profile = nullptr;
+    std::uint32_t group_id = 0;
+    ShipWeaponFamily family = ShipWeaponFamily::Beam;
+    ShipWeaponSize size = ShipWeaponSize::Medium;
+    std::uint8_t phase = 0;
     std::uint64_t cue = 0, deadline = 0;
+    bool active = false;
     bool fired = false;
     std::uint32_t event = 0, playing = 0;
   };
@@ -67,6 +80,8 @@ class ShipWeaponHaptics {
     std::uint64_t object = 0;
     bool attached = false;
     bool owned_motion = false;
+    bool has_neutraliser_charge = false;
+    float neutraliser_charge = 0.0f;
     std::uint64_t motion_quiet_until = 0;
     Voice voice{};
     struct Motion {
@@ -80,7 +95,7 @@ class ShipWeaponHaptics {
   Actor* Find(std::uint64_t object) noexcept;
   void CancelMotion(Actor& actor) noexcept;
   void Register(std::uint64_t object, Actor* existing) noexcept;
-  static HapticFrame SampleVoice(Voice& voice, std::uint64_t now, float ship_size,
+  static HapticFrame SampleVoice(Actor& actor, std::uint64_t now, float ship_size,
                                  const ShipWeaponCategoryScales& scales) noexcept;
 
   std::array<Actor, 1024> actors_{};

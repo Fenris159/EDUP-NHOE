@@ -85,6 +85,7 @@ class OnFootHaptics {
     SurfaceScannerDSS,
     SystemScannerFSS,
     CompositionScanner,
+    ManifestScanner,
     Limpets,
     HatchBreakerAlarm,
     Interdiction,
@@ -119,6 +120,7 @@ class OnFootHaptics {
     FuelScoop,
     FsdSupercharge,
     CodexScan,
+    ManifestScan,
     LimpetAttach,
     LimpetHatchBreaker,
     MotherlodeScan,
@@ -244,10 +246,12 @@ class OnFootHaptics {
   float oxygen_prop_ = 0.5f;
   float scooping_rate_ = 0.5f;
   float codex_scan_progress_ = 0.0f;
+  float manifest_scan_progress_ = 0.0f;
+  bool manifest_scan_out_of_range_ = false;
   float ship_size_ = 0.0f;
   bool ship_shield_known_ = false;
   bool ship_shield_percent_scale_ = false;
-  std::array<bool, 15> rtpc_percent_scale_{};
+  std::array<bool, 16> rtpc_percent_scale_{};
   float ship_shield_strength_ = 1.0f;
   float drone_task_progress_ = 0.0f;
   float motherlode_scan_prop_ = 0.0f;

@@ -105,6 +105,7 @@ struct OnFootCategoryScales {
   float surface_scanner_dss = 1.0f;
   float system_scanner_fss = 1.0f;
   float composition_scanner = 1.0f;
+  float manifest_scanner = 1.0f;
   float limpets = 1.0f;
   float hatch_breaker_alarm = 1.0f;
   float interdiction = 1.0f;

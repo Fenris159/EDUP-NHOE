@@ -85,6 +85,8 @@ def main():
             "trigger_handedness_pulse_swap_bypassed": ("trigger_routing_.Swaps(pulse.trigger_slot)", "false"),
             "trigger_handedness_hold_swap_bypassed": ("trigger_routing_.Swaps(hold.trigger_slot)", "false"),
             "trigger_handedness_loop_swap_bypassed": ("trigger_routing_.Swaps(LoopTriggerSlot(loop.kind))", "false"),
+            "manifest_scan_ignores_docked": ("case odyssey::kEvManifestScanLoop:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship)", "case odyssey::kEvManifestScanLoop:\n      if (!input.playing || !active_ || explicitly_non_player)"),
+            "manifest_scan_out_of_range_ignored": ("if (manifest_scan_out_of_range_) {", "if (false) {"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

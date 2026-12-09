@@ -5,7 +5,8 @@
 namespace edtrace {
 enum class ShipWeaponFamily { Beam, Multicannon, Pulse, Burst, Plasma, Repeater,
                               Missile, Torpedo, Flak, Fragment, Mine, MiningLaser, MiningCharge,
-                              HeatSink, CausticSink, Chaff, Ecm, ShutdownNeutraliser, PointDefence };
+                              HeatSink, CausticSink, Chaff, Ecm, ShutdownNeutraliser,
+                              ManifestNeutraliser, PointDefence };
 enum class ShipWeaponSize { Fighter, Small, Medium, Large, Huge };
 struct ShipWeaponCues {
   std::uint32_t start = 0, stop = 0, shot = 0;

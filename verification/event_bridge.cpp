@@ -312,6 +312,16 @@ void TestTelemetryClassification() {
             (post_death_unpack.flags & kEventFlagLocalVerified) == 0 &&
             (post_death_rot.flags & kEventFlagLocalVerified) == 0,
         "OnFootDeath resets telemetry deploy bar, active rig, and scorpion autorotate flags");
+  // Law & Disorder 4.5.0.0 incoming manifest scan & neutraliser jam semantic IDs
+  const auto mf_start = engine.ClassifyPostForTelemetry(MakePost(1031, odyssey::kEvManifestScanLoop, 22500, 1));
+  const auto mf_complete = engine.ClassifyPostForTelemetry(MakePost(1031, odyssey::kEvManifestScanComplete, 22600, 1));
+  const auto mf_evaded = engine.ClassifyPostForTelemetry(MakePost(1031, odyssey::kEvManifestScanEvaded, 22700, 1));
+  const auto mf_jam = engine.ClassifyPostForTelemetry(MakePost(1031, odyssey::kEvManifestJamSuccess, 22800, 1));
+  Check(mf_start.semantic_id == SemanticEventId::ManifestScanStart && (mf_start.flags & kEventFlagLocalVerified) &&
+        mf_complete.semantic_id == SemanticEventId::ManifestScanComplete && (mf_complete.flags & kEventFlagLocalVerified) &&
+        mf_evaded.semantic_id == SemanticEventId::ManifestScanEvaded && (mf_evaded.flags & kEventFlagLocalVerified) &&
+        mf_jam.semantic_id == SemanticEventId::ManifestJamSuccess && (mf_jam.flags & kEventFlagLocalVerified),
+        "ManifestScanStart/Complete/Evaded/JamSuccess classify and local-verify cleanly");
 }
 
 void TestTelemetryOnlyMetadataAndDockedCounter() {

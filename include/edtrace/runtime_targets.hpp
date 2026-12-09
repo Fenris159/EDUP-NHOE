@@ -91,6 +91,7 @@ struct WwiseEventTargets {
   std::uintptr_t set_position_internal = 0x4ad61c0;
   std::uintptr_t set_multiple_positions = 0x4ad5d50;
   std::uintptr_t set_state = 0x4ad6850;
+  std::uintptr_t get_id_from_string = 0x4acf520;
 
   constexpr bool CoreFiveReady() const noexcept {
     return queue_post_event && set_rtpc && set_switch && register_obj && unregister_obj;

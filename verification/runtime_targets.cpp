@@ -128,6 +128,7 @@ struct SyntheticLayout {
   std::uintptr_t set_pos = 0;
   std::uintptr_t set_multi_pos = 0;
   std::uintptr_t set_state = 0;
+  std::uintptr_t get_id_from_string = 0;
   std::uintptr_t motion_src_vtable = 0;
   std::uintptr_t motion_src_init = 0;
   std::uintptr_t motion_src_exec = 0;
@@ -468,6 +469,7 @@ SyntheticLayout BuildSyntheticGamePe(const SyntheticOpts& opts) {
   s.set_pos = make_stub();
   s.set_multi_pos = make_stub();
   s.set_state = make_stub();
+  s.get_id_from_string = make_stub();
 
   s.motion_src_init = alloc_t(48);
   const unsigned char msi[32] = {
@@ -611,6 +613,7 @@ SyntheticLayout BuildSyntheticGamePe(const SyntheticOpts& opts) {
 
   std::vector<std::pair<std::string, std::uintptr_t>> exports{
       {"?ExecuteActionOnEvent@SoundEngine@AK@@YA?AW4AKRESULT@@KW4AkActionOnEventType@12@_KJW4AkCurveInterpolation@@K@Z", s.execute_action},
+      {"?GetIDFromString@SoundEngine@AK@@YAKPEBD@Z", s.get_id_from_string},
       {"?PostEvent@SoundEngine@AK@@YAKK_KKP6AXW4AkCallbackType@@PEAUAkCallbackInfo@@@ZPEAXKPEAUAkExternalSourceInfo@@K@Z", s.post_event},
       {"?RegisterGameObj@SoundEngine@AK@@YA?AW4AKRESULT@@_K@Z", s.register_obj},
       {"?SetMultiplePositions@SoundEngine@AK@@YA?AW4AKRESULT@@_KPEBVAkTransform@@GW4MultiPositionType@12@@Z", s.set_multi_pos},
@@ -726,7 +729,8 @@ void TestFullShiftedResolution() {
         t.wwise_events.register_obj == s.register_obj && t.wwise_events.unregister_obj == s.unregister_obj &&
         t.wwise_events.set_position_internal == s.set_pos &&
         t.wwise_events.set_multiple_positions == s.set_multi_pos &&
-        t.wwise_events.set_state == s.set_state, "all 10 wwise event RVAs");
+        t.wwise_events.set_state == s.set_state &&
+        t.wwise_events.get_id_from_string == s.get_id_from_string, "all 11 wwise event RVAs");
   Check(t.motion_source_init_rva == s.motion_src_init && t.motion_source_execute_rva == s.motion_src_exec,
         "motion source init/execute RVAs");
   Check(t.source_identity.primary == s.ctx_primary && t.source_identity.context == s.ctx_vtable &&
@@ -1061,7 +1065,8 @@ void TestRealExeIfRequested(const char* path) {
         t.wwise_events.register_obj == 0x4ad3800 && t.wwise_events.unregister_obj == 0x4ad7c70 &&
         t.wwise_events.set_position_internal == 0x4ad61c0 &&
         t.wwise_events.set_multiple_positions == 0x4ad5d50 &&
-        t.wwise_events.set_state == 0x4ad6850, "real exe all 10 wwise event RVAs");
+        t.wwise_events.set_state == 0x4ad6850 &&
+        t.wwise_events.get_id_from_string == 0x4acf520, "real exe all 11 wwise event RVAs");
   Check(t.motion_source_init_rva == 0x4db1070 && t.motion_source_execute_rva == 0x4db0d10 &&
         t.source_identity.primary == 0x58a6668 && t.source_identity.context == 0x58a6770 &&
         t.source_identity.companion == 0x58a6810 && t.source_identity.source == 0x5b41310 &&

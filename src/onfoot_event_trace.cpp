@@ -1,6 +1,7 @@
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/native_motion_routes.hpp"
 #include "edtrace/odyssey_haptics_catalog.hpp"
+#include "edtrace/ship_weapon_haptics.hpp"
 #include "edtrace/spatial_cache.hpp"
 #include "MinHook.h"
 
@@ -30,12 +31,13 @@ using EventActionFn = std::int32_t (WINAPI*)(U32, U32, U64, std::int32_t, U32, U
 using SetPosFn = std::int32_t (WINAPI*)(U64, const AkTransform*);
 using SetMultiPosFn = std::int32_t (WINAPI*)(U64, const AkTransform*, std::uint16_t, std::int32_t);
 using SetStateFn = std::int32_t (WINAPI*)(U32, U32);
+using GetIdFromStringFn = U32 (WINAPI*)(const char*);
 static_assert(sizeof(void*) == 8 && std::atomic<U64>::is_always_lock_free &&
               std::atomic<std::size_t>::is_always_lock_free && std::atomic<PostFn>::is_always_lock_free &&
               std::atomic<RtpcFn>::is_always_lock_free && std::atomic<SwitchFn>::is_always_lock_free &&
               std::atomic<ObjectFn>::is_always_lock_free && std::atomic<EventActionFn>::is_always_lock_free &&
               std::atomic<SetPosFn>::is_always_lock_free && std::atomic<SetMultiPosFn>::is_always_lock_free &&
-              std::atomic<SetStateFn>::is_always_lock_free &&
+              std::atomic<SetStateFn>::is_always_lock_free && std::atomic<GetIdFromStringFn>::is_always_lock_free &&
               std::atomic<bool>::is_always_lock_free && std::atomic<U32>::is_always_lock_free,
               "Recording requires Windows x64 lock-free atomics");
 constexpr Address kQueueRva = 0x4ad1010;
@@ -62,6 +64,7 @@ constexpr std::array<std::array<unsigned char, 32>, 3> kExtendedSignatures{{
 constexpr DWORD kEventActionHook = 1u << 5;
 constexpr unsigned kExtendedHookShift = 6;
 constexpr std::size_t kSetStateExtIndex = 2;
+constexpr DWORD kGetIdFromStringHook = 1u << 9;
 constexpr U64 kClosed = U64{1} << 63;
 constexpr std::size_t kCapacity = 2048;
 constexpr U64 kMaxBytes = 32ULL * 1024 * 1024, kFooterReserve = 1024;
@@ -96,6 +99,7 @@ std::atomic<EventActionFn> original_event_action{nullptr};
 std::atomic<SetPosFn> original_set_position{nullptr};
 std::atomic<SetMultiPosFn> original_set_multi_position{nullptr};
 std::atomic<SetStateFn> original_set_state{nullptr};
+std::atomic<GetIdFromStringFn> original_get_id_from_string{nullptr};
 std::atomic<OnFootInputConsumer> numeric_consumer{nullptr};
 std::atomic<ShipWeaponBegin> ship_weapon_begin{nullptr};
 std::atomic<OnFootSetStateObserver> state_observer{nullptr};
@@ -121,6 +125,7 @@ SRWLOCK hook_shutdown = SRWLOCK_INIT;
 HANDLE stop_event = nullptr, worker = nullptr, file = INVALID_HANDLE_VALUE;
 std::array<void*, 5> targets{};
 void* event_action_target = nullptr;
+void* get_id_from_string_target = nullptr;
 std::array<void*, 3> extended_targets{};
 bool extended_active = false;
 std::array<std::array<unsigned char,32>,5> profile_signatures{};
@@ -218,16 +223,17 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     case 1388484707u: case 3699802247u: case 3053514637u: case 4207120708u:
     case 1170945824u: case 234632433u: case 3223710771u: case 2878445293u: case 3540969256u:
     case 3657355633u: case 3320563394u: case 3718425602u: case 1240376926u:
-    // Post-Horizons SCO, Caustic, Anti-Guardian Zone, Fuel Scoop, Composition Scanner, Ship Size/Shields & Limpets
+    // Post-Horizons SCO, Caustic, Anti-Guardian Zone, Fuel Scoop, Composition/Manifest Scanner, Ship Size/Shields & Limpets
     case 1582950663u: case 2952422809u: case 885305548u: case 2096242291u:
     case 115412744u: case 1704060084u: case 3065523646u: case 2769145709u:
+    case 4228846508u:
     case 2581544578u: case 1326349511u: case 592520120u: case 545877012u:
     // All-SRV vertical, attitude wheel thrusters & wheel ground-contact telemetry
     // (TriggerThruster/PitchWheelThruster/RollWheelThruster/wheelsOnGround_selfVehicle)
     case 1192416683u: case 269521198u: case 4277479149u: case 4196473400u:
       return true;
     default:
-      return false;
+      return IsDynamicShipRtpc(parameter);
   }
 }
 bool ForwardedSwitch(U32 group) noexcept {
@@ -274,6 +280,15 @@ std::int32_t WINAPI ObserveEventAction(U32 event, U32 action, U64 object, std::i
   if (delivery.ship.tracked) delivery.Publish(kind,object,event,0,playing,result);
   SetLastError(outgoing);
   return result;
+}
+U32 WINAPI ObserveGetIdFromString(const char* name) noexcept {
+  const DWORD incoming = GetLastError();
+  SetLastError(incoming);
+  const U32 id = original_get_id_from_string.load(std::memory_order_acquire)(name);
+  const DWORD outgoing = GetLastError();
+  if (name && id) RegisterDynamicShipCueName(name, id);
+  SetLastError(outgoing);
+  return id;
 }
 U32 WINAPI ObservePost(U32 event, U64 object, U32 flags, Callback callback, void* cookie,
                        const void* external_sources, U32 requested_playing) noexcept {
@@ -543,6 +558,11 @@ void DisableHook() noexcept {
     if (status == MH_OK || status == MH_ERROR_DISABLED)
       hook_mask.fetch_and(~kEventActionHook,std::memory_order_release);
   }
+  if (hook_mask.load(std::memory_order_acquire) & kGetIdFromStringHook) {
+    const auto status = MH_DisableHook(get_id_from_string_target);
+    if (status == MH_OK || status == MH_ERROR_DISABLED)
+      hook_mask.fetch_and(~kGetIdFromStringHook,std::memory_order_release);
+  }
   for (std::size_t i = 0; i < extended_targets.size(); ++i) {
     if (i == kSetStateExtIndex &&
         (state_observer.load(std::memory_order_acquire) != nullptr ||
@@ -577,6 +597,26 @@ void EnableEventActionHook(Address image, std::size_t size, const OnFootEventTra
   }
   event_action_target = target;
   hook_mask.fetch_or(kEventActionHook,std::memory_order_release);
+}
+
+void EnableGetIdFromStringHook(Address image, std::size_t size, const OnFootEventTraceFixtureTarget* fixture,
+                               const WwiseEventTargets* resolved_events) noexcept {
+  if (fixture || !resolved_events || !resolved_events->get_id_from_string) return;
+  const Address rva = resolved_events->get_id_from_string;
+  std::array<unsigned char, 16> bytes{};
+  if (rva > size || bytes.size() > size - rva) return;
+  const auto address = image + rva;
+  if (!address || !ReadBytes(address, bytes.data(), bytes.size())) return;
+  auto* target = reinterpret_cast<void*>(address);
+  void* trampoline = nullptr;
+  if (MH_CreateHook(target, reinterpret_cast<void*>(&ObserveGetIdFromString), &trampoline) != MH_OK) return;
+  original_get_id_from_string.store(reinterpret_cast<GetIdFromStringFn>(trampoline), std::memory_order_release);
+  if (MH_EnableHook(target) != MH_OK) {
+    MH_RemoveHook(target);
+    return;
+  }
+  get_id_from_string_target = target;
+  hook_mask.fetch_or(kGetIdFromStringHook, std::memory_order_release);
 }
 }  // namespace
 
@@ -729,7 +769,10 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
         hook_mask.fetch_or(DWORD{1} << (kExtendedHookShift + i),std::memory_order_release);
       }
     }
-    if (!error && ship_begin) EnableEventActionHook(image, size, fixture, resolved_events);
+    if (!error && ship_begin) {
+      EnableEventActionHook(image, size, fixture, resolved_events);
+      EnableGetIdFromStringHook(image, size, fixture, resolved_events);
+    }
     if (!error && requested) {
       capture_end_qpc.store(0);
       gate.store(0, std::memory_order_release);

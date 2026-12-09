@@ -59,6 +59,10 @@ enum class SemanticEventId : std::uint16_t {
   LimpetHatchBreakerStart   = 0x030A,  // kEvLimpetAttachHatchStart (4594795)
   LimpetHatchBreakerStop    = 0x030B,  // kEvLimpetAttachHatchStop (4594796)
   EscapePodLaunch           = 0x030C,  // kEvEscapePodStart (2464460068)
+  ManifestScanStart         = 0x030D,  // kEvManifestScanLoop (4156483204)
+  ManifestScanComplete      = 0x030E,  // kEvManifestScanComplete (2716069343)
+  ManifestScanEvaded        = 0x030F,  // kEvManifestScanEvaded (1895401467)
+  ManifestJamSuccess        = 0x0310,  // kEvManifestJamSuccess (512839936)
 };
 
 // EventBridgeSlot::flags bitmask

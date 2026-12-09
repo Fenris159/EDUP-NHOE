@@ -120,6 +120,10 @@ Slot index for 1-based sequence `seq` is `(seq - 1) & 255`, at byte offset `64 +
 | `0x030A` | `LimpetHatchBreakerStart` | `4594795` | `kEvLimpetAttachHatchStart` |
 | `0x030B` | `LimpetHatchBreakerStop` | `4594796` | `kEvLimpetAttachHatchStop` |
 | `0x030C` | `EscapePodLaunch` | `2464460068` | `kEvEscapePodStart` |
+| `0x030D` | `ManifestScanStart` | `4156483204` | `kEvManifestScanLoop` |
+| `0x030E` | `ManifestScanComplete` | `2716069343` | `kEvManifestScanComplete` |
+| `0x030F` | `ManifestScanEvaded` | `1895401467` | `kEvManifestScanEvaded` |
+| `0x0310` | `ManifestJamSuccess` | `512839936` | `kEvManifestJamSuccess` |
 
 ---
 
@@ -169,6 +173,10 @@ public enum SemanticEventId : ushort
     LimpetHatchBreakerStart = 0x030A,
     LimpetHatchBreakerStop  = 0x030B,
     EscapePodLaunch         = 0x030C,
+    ManifestScanStart       = 0x030D,
+    ManifestScanComplete    = 0x030E,
+    ManifestScanEvaded      = 0x030F,
+    ManifestJamSuccess      = 0x0310,
 }
 
 [Flags]

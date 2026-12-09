@@ -1,4 +1,5 @@
 #include "edtrace/ship_weapon_haptics.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -577,6 +578,191 @@ int main() {
     const auto muted_dispatch = guard.DispatchMotion(630, &Post, nullptr);
     Check(posts == before_mute && muted_dispatch.posted == 0,
           "ShipCombat master_scale=0 suppresses linked Motion195 dispatch");
+  }
+
+  // --- Law & Disorder 4.5.0.0: FSD Destabiliser Mine Launcher & Manifest Scan Neutraliser ---
+  {
+    edtrace::ResetDynamicShipCueRegistry();
+
+    constexpr std::uint32_t kFsdMineSmall = 0x51000001u;
+    constexpr std::uint32_t kFsdMineMedium = 0x51000002u;
+    constexpr std::uint32_t kFsdMineLarge = 0x51000003u;
+    constexpr std::uint32_t kMineLarge = 0x51000004u;
+    constexpr std::uint32_t kStaticMedMine = 2175702724u;  // Firing_Hpt_MineLauncher_Fixed_Medium_lod0
+    constexpr std::uint32_t kStaticSmallMine = 1720784898u;  // Firing_Hpt_MineLauncher_Fixed_Small_lod0
+
+    // Static routes are never shadowed by dynamic registration.
+    Check(!edtrace::RegisterDynamicShipCueName("Firing_Hpt_MineLauncher_Fixed_Medium_lod0", kStaticMedMine),
+          "static Mine Launcher ID is never shadowed by dynamic registry");
+
+    // Dynamic FSD Destabiliser & Large Mine Launcher registration from GetIDFromString names.
+    Check(edtrace::RegisterDynamicShipCueName("Firing_Hpt_FSDDestabiliser_Fixed_Small_lod0", kFsdMineSmall) &&
+          edtrace::RegisterDynamicShipCueName("Firing_Hpt_FSDDestabiliser_Fixed_Medium_lod0", kFsdMineMedium) &&
+          edtrace::RegisterDynamicShipCueName("Firing_Hpt_FSDDestabiliser_Fixed_Large_lod0", kFsdMineLarge) &&
+          edtrace::RegisterDynamicShipCueName("Firing_Hpt_MineLauncher_Fixed_Large_lod0", kMineLarge),
+          "FSD Destabiliser (S/M/L) and Large Mine Launcher register dynamically");
+    Check(ShipWeaponHaptics::Observes(OnFootInputKind::Post, kFsdMineSmall) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::Post, kFsdMineMedium) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::Post, kFsdMineLarge) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::Post, kMineLarge),
+          "ShipWeaponHaptics observes all dynamically registered FSD Destabiliser & Large Mine cues");
+
+    // Replicated Mine Launcher feel: Medium FSD Destabiliser matches static Medium Mine exactly;
+    // Small matches static Small Mine; Large scales up cleanly to 120%.
+    ShipWeaponHaptics ref_mine, dyn_mine;
+    ref_mine.SetActive(true);
+    dyn_mine.SetActive(true);
+    for (std::uint64_t obj : {500u, 501u, 502u, 503u}) {
+      ref_mine.Accept({OnFootInputKind::Register, obj, 1, 0, 0, 0, 1}, true, false);
+      ref_mine.Accept({OnFootInputKind::Parameter, obj, 2, player_attachment, 0, 0, 1, 1}, true, false);
+      dyn_mine.Accept({OnFootInputKind::Register, obj, 1, 0, 0, 0, 1}, true, false);
+      dyn_mine.Accept({OnFootInputKind::Parameter, obj, 2, player_attachment, 0, 0, 1, 1}, true, false);
+    }
+    // NPC emitter (attached == 0) must stay silent.
+    dyn_mine.Accept({OnFootInputKind::Register, 599, 1, 0, 0, 0, 1}, true, false);
+    dyn_mine.Accept({OnFootInputKind::Parameter, 599, 2, player_attachment, 0, 0, 1, 0}, true, false);
+    dyn_mine.Accept({OnFootInputKind::Post, 599, 100, kFsdMineLarge, 0, 1}, true, false);
+    Check(!HapticNonzero(dyn_mine.Sample(120)),
+          "NPC FSD Destabiliser Mine Launcher does not trigger player haptics");
+
+    ref_mine.Accept({OnFootInputKind::Post, 500, 100, kStaticMedMine, 0, 10}, true, false);
+    dyn_mine.Accept({OnFootInputKind::Post, 500, 100, kFsdMineMedium, 0, 11}, true, false);
+    const auto f_ref_med = ref_mine.Sample(118);
+    const auto f_dyn_med = dyn_mine.Sample(118);
+    Check(f_ref_med.low > 0.15f && f_dyn_med.low == f_ref_med.low &&
+          f_dyn_med.high == f_ref_med.high && f_dyn_med.left == f_ref_med.left &&
+          f_dyn_med.right == f_ref_med.right,
+          "Medium FSD Destabiliser replicates static Medium Mine Launcher envelope identically");
+
+    ref_mine.Accept({OnFootInputKind::Post, 501, 300, kStaticSmallMine, 0, 12}, true, false);
+    dyn_mine.Accept({OnFootInputKind::Post, 501, 300, kFsdMineSmall, 0, 13}, true, false);
+    const auto f_ref_small = ref_mine.Sample(314);
+    const auto f_dyn_small = dyn_mine.Sample(314);
+    Check(f_ref_small.low > 0.10f && f_dyn_small.low == f_ref_small.low &&
+          f_dyn_small.high == f_ref_small.high,
+          "Small FSD Destabiliser replicates static Small Mine Launcher envelope identically");
+
+    dyn_mine.Accept({OnFootInputKind::Post, 502, 500, kFsdMineLarge, 0, 14}, true, false);
+    const auto f_dyn_large = dyn_mine.Sample(521);
+    Check(f_dyn_large.low > f_dyn_med.low && f_dyn_large.high > f_dyn_med.high,
+          "Large FSD Destabiliser Mine Launcher scales above Medium Mine Launcher");
+    Check(!HapticNonzero(dyn_mine.Sample(700)),
+          "FSD Destabiliser Mine Launcher one-shot completes cleanly");
+
+    // MissilesTorpedoesMines slider governs FSD Destabiliser Mine Launcher.
+    edtrace::ShipWeaponCategoryScales mine_muted{};
+    mine_muted.missiles_torpedoes_mines = 0.0f;
+    dyn_mine.SetScales(mine_muted);
+    dyn_mine.Accept({OnFootInputKind::Post, 503, 800, kMineLarge, 0, 15}, true, false);
+    Check(!HapticNonzero(dyn_mine.Sample(821)),
+          "MissilesTorpedoesMines=0 mutes FSD Destabiliser / Large Mine Launcher");
+
+    // --- Manifest Scan Neutraliser (ChargedModuleActivation 3-phase Shutdown-Neutraliser-inspired) ---
+    constexpr std::uint32_t kMnChargeB = 0x52000001u;
+    constexpr std::uint32_t kMnChargeE = 0x52000002u;
+    constexpr std::uint32_t kMnActiveB = 0x52000003u;
+    constexpr std::uint32_t kMnActiveE = 0x52000004u;
+    constexpr std::uint32_t kMnCoolB = 0x52000005u;
+    constexpr std::uint32_t kMnCoolE = 0x52000006u;
+    constexpr std::uint32_t kMnChargeRtpc = 0x52000007u;
+    constexpr std::uint32_t kMnDischargeB = 0x52000008u;
+
+    // Exclusions: exact HUD IDs, static Shutdown Neutraliser, Chaff, and dialogue/UI strings never match.
+    Check(!edtrace::RegisterDynamicShipCueName("Manifest_ScanLoop", edtrace::odyssey::kEvManifestScanLoop) &&
+          !edtrace::RegisterDynamicShipCueName("Manifest_JamSuccess", edtrace::odyssey::kEvManifestJamSuccess) &&
+          !edtrace::RegisterDynamicShipCueName("scan_progress", edtrace::odyssey::kRtpcManifestScanProgress) &&
+          !edtrace::RegisterDynamicShipCueName("Firing_b_Hpt_AntiUnknownShutdown_Tiny_lod0", 0x52000012u) &&
+          !edtrace::RegisterDynamicShipCueName("ScannerJammerDetected", 0x52000013u) &&
+          !edtrace::RegisterDynamicShipCueName("ManifestScanBlockSuccessful", 0x52000014u) &&
+          !edtrace::RegisterDynamicShipCueName("Firing_b_Hpt_ChaffLauncher_Tiny_lod0", 0x52000015u),
+          "exact HUD IDs, static Shutdown Neutraliser, Chaff, and dialogue strings are excluded");
+
+    // Underscore forms (Manifest_ScanNeutraliser_*, Manifest_Jammer_*, Manifest_Jam_*) are NOT blocked.
+    Check(edtrace::RegisterDynamicShipCueName("Manifest_ScanNeutraliser_Charge_b", 0x52000020u) &&
+          edtrace::RegisterDynamicShipCueName("Manifest_Jammer_Active_b", 0x52000021u) &&
+          edtrace::RegisterDynamicShipCueName("Manifest_Jam_Cooldown_b", 0x52000022u),
+          "underscore Manifest_ScanNeutraliser / Manifest_Jammer / Manifest_Jam cues register cleanly");
+
+    Check(edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Charge_b", kMnChargeB) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Charge_e", kMnChargeE) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Active_b", kMnActiveB) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Active_e", kMnActiveE) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Cooldown_b", kMnCoolB) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Cooldown_e", kMnCoolE) &&
+          edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_ChargeProgress", kMnChargeRtpc) &&
+          edtrace::RegisterDynamicShipCueName("ScanNeutraliser_Discharge_b", kMnDischargeB),
+          "Manifest Scan Neutraliser 3-phase cues and charge RTPC register dynamically");
+    Check(edtrace::IsDynamicShipRtpc(kMnChargeRtpc) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::Parameter, kMnChargeRtpc) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, kMnChargeB) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, kMnActiveB) &&
+          ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, kMnCoolB),
+          "Manifest Scan Neutraliser RTPC and StopPlayedEvent hooks are observed");
+
+    ShipWeaponHaptics mn, sfn;
+    mn.SetActive(true);
+    sfn.SetActive(true);
+    mn.Accept({OnFootInputKind::Register, 600, 1, 0, 0, 0, 1}, true, false);
+    mn.Accept({OnFootInputKind::Parameter, 600, 2, player_attachment, 0, 0, 1, 1}, true, false);
+    sfn.Accept({OnFootInputKind::Register, 600, 1, 0, 0, 0, 1}, true, false);
+    sfn.Accept({OnFootInputKind::Parameter, 600, 2, player_attachment, 0, 0, 1, 1}, true, false);
+
+    // Phase 1 (Charging): press-and-hold ramps up with charge RTPC 0.1 -> 0.9; early release aborts cleanly.
+    mn.Accept({OnFootInputKind::Post, 600, 100, kMnChargeB, 0, 21}, true, false);
+    mn.Accept({OnFootInputKind::Parameter, 600, 110, kMnChargeRtpc, 0, 0, 1, 0.10f}, true, false);
+    const auto f_charge_low = mn.Sample(120);
+    mn.Accept({OnFootInputKind::Parameter, 600, 300, kMnChargeRtpc, 0, 0, 1, 0.90f}, true, false);
+    const auto f_charge_high = mn.Sample(310);
+    Check(f_charge_low.high > 0.10f && f_charge_high.high > f_charge_low.high * 1.6f &&
+          f_charge_high.low > f_charge_low.low * 1.6f,
+          "Manifest Scan Neutraliser charging phase ramps smoothly with charge RTPC");
+    mn.Accept({OnFootInputKind::Post, 600, 350, kMnChargeE, 0, 22}, true, false);
+    Check(!HapticNonzero(mn.Sample(360)),
+          "Releasing Manifest Scan Neutraliser during charge aborts cleanly via Charge_e");
+
+    // Phase 2 (Active): matches Shutdown Field Neutraliser onset + held sustain; late Charge_e does NOT cancel Active!
+    mn.Accept({OnFootInputKind::Post, 600, 1000, kMnActiveB, 0, 23}, true, false);
+    sfn.Accept({OnFootInputKind::Post, 600, 1000, 2864606372u, 0, 24}, true, false);
+    // Late Charge_e arriving after Active_b must not kill the Active phase.
+    mn.Accept({OnFootInputKind::Post, 600, 1005, kMnChargeE, 0, 25}, true, false);
+    const auto f_mn_onset = mn.Sample(1010);
+    const auto f_sfn_onset = sfn.Sample(1010);
+    const auto f_mn_hold = mn.Sample(1200);
+    const auto f_sfn_hold = sfn.Sample(1200);
+    Check(f_mn_onset.high == f_sfn_onset.high && f_mn_onset.low == f_sfn_onset.low &&
+          f_mn_hold.high == f_sfn_hold.high && f_mn_hold.low == f_sfn_hold.low &&
+          f_mn_onset.high > f_mn_hold.high && f_mn_hold.high > 0.20f,
+          "Manifest Scan Neutraliser Active phase matches Shutdown Field Neutraliser onset & held feel");
+
+    // Phase 3 (Cooldown): releasing starts wind-down tracking falling 1.0 -> 0.2 -> 0.0 RTPC, stops on Cooldown_e.
+    mn.Accept({OnFootInputKind::Post, 600, 2000, kMnActiveE, 0, 26}, true, false);
+    mn.Accept({OnFootInputKind::Post, 600, 2000, kMnCoolB, 0, 27}, true, false);
+    mn.Accept({OnFootInputKind::Parameter, 600, 2020, kMnChargeRtpc, 0, 0, 1, 0.80f}, true, false);
+    const auto f_cool_hi = mn.Sample(2030);
+    mn.Accept({OnFootInputKind::Parameter, 600, 2150, kMnChargeRtpc, 0, 0, 1, 0.20f}, true, false);
+    const auto f_cool_lo = mn.Sample(2160);
+    Check(f_cool_hi.high > 0.10f && f_cool_lo.high > 0.02f && f_cool_lo.high < f_cool_hi.high * 0.4f,
+          "Manifest Scan Neutraliser cooldown phase fades cleanly with falling charge RTPC");
+    mn.Accept({OnFootInputKind::Post, 600, 2300, kMnCoolE, 0, 28}, true, false);
+    Check(!HapticNonzero(mn.Sample(2310)),
+          "Manifest Scan Neutraliser cooldown terminates cleanly on Cooldown_e");
+
+    // "Discharge" classifies as Cooldown (not Charging): fades to silence over 450 ms fallback without RTPC.
+    mn.Accept({OnFootInputKind::Register, 601, 3000, 0, 0, 0, 1}, true, false);
+    mn.Accept({OnFootInputKind::Parameter, 601, 3001, player_attachment, 0, 0, 1, 1}, true, false);
+    mn.Accept({OnFootInputKind::Post, 601, 3010, kMnDischargeB, 0, 29}, true, false);
+    Check(mn.Sample(3050).high > 0.08f && !HapticNonzero(mn.Sample(3500)),
+          "Discharge cue classifies as Cooldown phase and decays cleanly via 450 ms fallback");
+
+    // EcmAndNeutraliser slider governs Manifest Scan Neutraliser.
+    edtrace::ShipWeaponCategoryScales mn_muted{};
+    mn_muted.ecm_and_neutraliser = 0.0f;
+    mn.SetScales(mn_muted);
+    mn.Accept({OnFootInputKind::Post, 600, 4000, kMnActiveB, 0, 30}, true, false);
+    Check(!HapticNonzero(mn.Sample(4050)),
+          "EcmAndNeutraliser=0 mutes Manifest Scan Neutraliser");
+
+    edtrace::ResetDynamicShipCueRegistry();
   }
   return 0;
 }

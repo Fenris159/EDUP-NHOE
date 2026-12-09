@@ -61,6 +61,7 @@ enum RtpcScaleIndex : std::size_t {
   kScaleLockonProp,
   kScaleScoopingRate,
   kScaleCodexScan,
+  kScaleManifestScan,
   kScaleCzCapture,
   kScaleCausticStrength,
   kScaleOxygenProp,
@@ -173,6 +174,7 @@ void OnFootHaptics::SetActive(bool active) noexcept {
     srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
     srv_thruster_active_ = false; srv_thruster_last_ms_ = 0;
     rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
+    manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
     for (auto& actor : actors_) actor.locomotion_known = false;
   }
   active_ = active;
@@ -187,6 +189,8 @@ void OnFootHaptics::Reset() noexcept {
   player_health_level_ = 1.0f; global_shield_prop_ = 0.5f; global_lockon_prop_ = 0.5f;
   caustic_strength_ = 0.5f; cz_capture_progress_ = 0.0f; oxygen_prop_ = 0.5f;
   scooping_rate_ = 0.5f; codex_scan_progress_ = 0.0f;
+  manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
+  rtpc_percent_scale_[kScaleManifestScan] = false;
   ship_size_ = 0.0f; ship_shield_known_ = false; ship_shield_percent_scale_ = false;
   ship_shield_strength_ = 1.0f; drone_task_progress_ = 0.0f; motherlode_scan_prop_ = 0.0f;
   srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
@@ -236,7 +240,8 @@ void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexc
   for (auto& value : loops_) {
     const bool ship_loop = value.kind == LoopKind::CausticBurn || value.kind == LoopKind::EscapePod ||
                            value.kind == LoopKind::FuelScoop || value.kind == LoopKind::FsdSupercharge ||
-                           value.kind == LoopKind::CodexScan || value.kind == LoopKind::LimpetAttach ||
+                           value.kind == LoopKind::CodexScan || value.kind == LoopKind::ManifestScan ||
+                           value.kind == LoopKind::LimpetAttach ||
                            value.kind == LoopKind::LimpetHatchBreaker || value.kind == LoopKind::MotherlodeScan ||
                            value.kind == LoopKind::ScorpionWheelsStow || value.kind == LoopKind::ScorpionWheelsDeploy ||
                            value.kind == LoopKind::ScorpionBayAutoRotate || value.kind == LoopKind::ScorpionBayLift;
@@ -263,6 +268,9 @@ void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {
   StopLoopByKind(LoopKind::FuelScoop, now, 100);
   StopLoopByKind(LoopKind::FsdSupercharge, now, 100);
   StopLoopByKind(LoopKind::CodexScan, now, 80);
+  StopLoopByKind(LoopKind::ManifestScan, now, 80);
+  manifest_scan_progress_ = 0.0f;
+  manifest_scan_out_of_range_ = false;
   StopLoopByKind(LoopKind::LimpetAttach, now, 80);
   StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
   StopLoopByKind(LoopKind::MotherlodeScan, now, 80);
@@ -302,7 +310,8 @@ std::uint64_t OnFootHaptics::LoopFadeMs(LoopKind kind) noexcept {
     case LoopKind::ScorpionWheelsStow:
     case LoopKind::ScorpionWheelsDeploy:
     case LoopKind::ScorpionBayLift: return 90;
-    case LoopKind::MiningRigMechanism: return 80;
+    case LoopKind::MiningRigMechanism:
+    case LoopKind::ManifestScan: return 80;
     case LoopKind::ShipShieldBeam:
     case LoopKind::ShipShieldMultiBeam:
     case LoopKind::MiningRigDeployCharge:
@@ -469,6 +478,17 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       const float p = ClampUnit(codex_scan_progress_);
       const float gate = (elapsed % 200) < 90 ? 1.0f : 0.25f;
       return HapticScale({.05f + .08f * p, .10f + .14f * p, 0, .08f + .12f * p}, gate);
+    }
+    case LoopKind::ManifestScan: {
+      // Incoming cargo manifest scan against player's ship (Law & Disorder 4.5.0.0 MainData HUD):
+      // out-of-range drops to a slow standby tick; active scan sweeps faster and stronger with scan_progress.
+      if (manifest_scan_out_of_range_) {
+        return (elapsed % 420) < 90 ? HapticFrame{.04f, .09f, 0, 0} : HapticFrame{};
+      }
+      const float p = ClampUnit(manifest_scan_progress_);
+      const auto period = static_cast<std::uint64_t>(280.0f - 100.0f * p);
+      const float gate = (elapsed % (period > 140 ? period : 140)) < 90 ? 1.0f : 0.20f;
+      return HapticScale({.06f + .12f * p, .10f + .16f * p, .04f + .08f * p, .04f + .08f * p}, gate);
     }
     case LoopKind::LimpetAttach: {
       // Friendly/utility hull-attached limpet (Repair/Decontamination/Fuel/Research/Recon):
@@ -832,6 +852,7 @@ OnFootHaptics::Aspect OnFootHaptics::LoopAspect(LoopKind kind) noexcept {
     case LoopKind::FuelScoop: return Aspect::FuelScooping;
     case LoopKind::FsdSupercharge: return Aspect::FsdSupercharge;
     case LoopKind::CodexScan: return Aspect::CompositionScanner;
+    case LoopKind::ManifestScan: return Aspect::ManifestScanner;
     case LoopKind::LimpetAttach:
     case LoopKind::MotherlodeScan: return Aspect::Limpets;
     case LoopKind::LimpetHatchBreaker: return Aspect::HatchBreakerAlarm;
@@ -909,6 +930,7 @@ float OnFootHaptics::EffectiveScale(Aspect aspect) const noexcept {
     case Aspect::SurfaceScannerDSS: return space * bound_aspect(scales_.surface_scanner_dss);
     case Aspect::SystemScannerFSS: return space * bound_aspect(scales_.system_scanner_fss);
     case Aspect::CompositionScanner: return space * bound_aspect(scales_.composition_scanner);
+    case Aspect::ManifestScanner: return space * bound_aspect(scales_.manifest_scanner);
     case Aspect::Limpets: return space * bound_aspect(scales_.limpets);
     case Aspect::HatchBreakerAlarm: return space * bound_aspect(scales_.hatch_breaker_alarm);
     case Aspect::Interdiction: return space * bound_aspect(scales_.interdiction);
@@ -953,6 +975,9 @@ void OnFootHaptics::HandleGlobalParameter(const OnFootInput& input, bool effects
   } else if (input.id == odyssey::kRtpcCodexScanProgress) {
     codex_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleCodexScan]);
     if (codex_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::CodexScan, now, 12000);
+  } else if (input.id == odyssey::kRtpcManifestScanProgress) {
+    manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
+    if (manifest_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
   } else if (input.id == odyssey::kRtpcCzCaptureProgress) {
     cz_capture_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleCzCapture]);
   } else if (input.id == odyssey::kRtpcCausticStrength) {
@@ -1021,6 +1046,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::ScorpionBayLift, input.milliseconds, 90);
       StopLoopByKind(LoopKind::MiningRigDeployCharge, input.milliseconds, 60);
       StopLoopByKind(LoopKind::MiningRigMechanism, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::ManifestScan, input.milliseconds, 80);
+      manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
       srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
       srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
@@ -1043,6 +1070,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
       srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
       srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
       ClearTelemetryTransientState(true);
       if (entering_death && active_ && effects_permitted && Cue(input.milliseconds, 24, 250)) {
         PulseFor(0, input.milliseconds, 340, {.85f, .50f, 0, 0}, 12, 45, Aspect::VitalsAndHeartbeat);
@@ -1058,6 +1086,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::FuelScoop, input.milliseconds, 100);
       StopLoopByKind(LoopKind::FsdSupercharge, input.milliseconds, 100);
       StopLoopByKind(LoopKind::CodexScan, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::ManifestScan, input.milliseconds, 80);
+      manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
       StopLoopByKind(LoopKind::LimpetAttach, input.milliseconds, 80);
       StopLoopByKind(LoopKind::LimpetHatchBreaker, input.milliseconds, 80);
       StopLoopByKind(LoopKind::MotherlodeScan, input.milliseconds, 80);
@@ -1312,6 +1342,9 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
   if (input.id == odyssey::kEvHyperdriveJump || input.id == odyssey::kEvSupercruiseManualExit) {
     StopLoopByKind(LoopKind::FuelScoop, now, 120);
     StopLoopByKind(LoopKind::FsdSupercharge, now, 140);
+    StopLoopByKind(LoopKind::ManifestScan, now, 80);
+    manifest_scan_progress_ = 0.0f;
+    manifest_scan_out_of_range_ = false;
     if (input.id == odyssey::kEvHyperdriveJump) {
       StopLoopByKind(LoopKind::LimpetAttach, now, 80);
       StopLoopByKind(LoopKind::LimpetHatchBreaker, now, 80);
@@ -1455,6 +1488,64 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
         PulseFor(input.object, now, 140, {.12f, .20f, .10f, .10f}, 0, 25, Aspect::CompositionScanner);
         ++stats_.accepted;
       }
+      return true;
+
+    // Incoming Cargo Manifest Scan & Manifest Scan Neutraliser Jam-Success
+    // (Law & Disorder 4.5.0.0 / 337337 MainData cockpit HUD emitter: 0x4225260 / 0x4231de0)
+    case odyssey::kEvManifestScanLoop:
+      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
+      manifest_scan_out_of_range_ = false;
+      manifest_scan_progress_ = 0.0f;
+      StartLoop(input.object, LoopKind::ManifestScan, now, 30000);
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvManifestScanOutOfRangeStart:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      manifest_scan_out_of_range_ = true;
+      if (active_ && !docked_in_ship && Cue(now, 56, 80)) {
+        PulseFor(input.object, now, 65, {.06f, .14f, 0, 0}, 0, 20, Aspect::ManifestScanner);
+      }
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvManifestScanOutOfRangeStop:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      manifest_scan_out_of_range_ = false;
+      if (active_ && !docked_in_ship && Cue(now, 56, 80)) {
+        PulseFor(input.object, now, 55, {.08f, .12f, 0, 0}, 0, 20, Aspect::ManifestScanner);
+      }
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvManifestScanComplete:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::ManifestScan, now);
+      manifest_scan_out_of_range_ = false;
+      manifest_scan_progress_ = 0.0f;
+      if (active_ && !docked_in_ship && Cue(now, 57, 80)) {
+        DoubleTapFor(input.object, now, {.22f, .28f, .12f, .12f}, 75, 55,
+                     {.26f, .32f, .14f, .14f}, 110, 25, Aspect::ManifestScanner);
+      }
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvManifestScanEvaded:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::ManifestScan, now, 80);
+      manifest_scan_out_of_range_ = false;
+      manifest_scan_progress_ = 0.0f;
+      if (active_ && !docked_in_ship && Cue(now, 57, 80)) {
+        PulseFor(input.object, now, 110, {.10f, .14f, .04f, .04f}, 0, 20, Aspect::ManifestScanner);
+      }
+      ++stats_.accepted;
+      return true;
+    case odyssey::kEvManifestJamSuccess:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      StopLoopByKind(LoopKind::ManifestScan, now);
+      manifest_scan_out_of_range_ = false;
+      manifest_scan_progress_ = 0.0f;
+      if (active_ && !docked_in_ship && Cue(now, 57, 80)) {
+        DoubleTapFor(input.object, now, {.16f, .34f, .14f, .14f}, 70, 50,
+                     {.14f, .24f, .10f, .10f}, 120, 25, Aspect::ManifestScanner);
+      }
+      ++stats_.accepted;
       return true;
 
     // Interdiction Resolution (SupercruiseAudioSelf)
@@ -2247,6 +2338,11 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
         codex_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleCodexScan]);
         if (codex_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::CodexScan, input.milliseconds, 12000);
       }
+    } else if (input.id == odyssey::kRtpcManifestScanProgress) {
+      if (!explicitly_non_player) {
+        manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
+        if (manifest_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::ManifestScan, input.milliseconds, 30000);
+      }
     } else if (input.id == odyssey::kRtpcProgressDroneTask) {
       if (!explicitly_non_player) {
         actor->drone_task_progress = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleDroneTask]);
@@ -2906,6 +3002,22 @@ TelemetryEvent OnFootHaptics::ClassifyPostForTelemetry(const OnFootInput& input)
     case odyssey::kEvEscapePodStart:
       out.semantic_id = SemanticEventId::EscapePodLaunch;
       if (input.playing && !explicitly_non_player) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvManifestScanLoop:
+      out.semantic_id = SemanticEventId::ManifestScanStart;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvManifestScanComplete:
+      out.semantic_id = SemanticEventId::ManifestScanComplete;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvManifestScanEvaded:
+      out.semantic_id = SemanticEventId::ManifestScanEvaded;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
+      break;
+    case odyssey::kEvManifestJamSuccess:
+      out.semantic_id = SemanticEventId::ManifestJamSuccess;
+      if (input.playing && !explicitly_non_player && !docked_in_ship) out.flags |= kEventFlagLocalVerified;
       break;
     default:
       break;

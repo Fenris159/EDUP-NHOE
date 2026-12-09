@@ -1877,6 +1877,7 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
   out.wwise_events.set_position_internal = 0;
   out.wwise_events.set_multiple_positions = 0;
   out.wwise_events.set_state = 0;
+  out.wwise_events.get_id_from_string = 0;
   out.source_identity = {};
   out.source_identity.primary = 0;
   out.source_identity.context = 0;
@@ -1933,6 +1934,8 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
         "?SetMultiplePositions@SoundEngine@AK@@YA?AW4AKRESULT@@_KPEBVAkTransform@@GW4MultiPositionType@12@@Z";
     constexpr const char* kSymSetState =
         "?SetState@SoundEngine@AK@@YA?AW4AKRESULT@@KK@Z";
+    constexpr const char* kSymGetIdFromString =
+        "?GetIDFromString@SoundEngine@AK@@YAKPEBD@Z";
 
     FindExportRva(pe, reader, reader_context, kSymPostEvent, out.wwise_events.post_event);
     FindExportRva(pe, reader, reader_context, kSymExecuteAction,
@@ -1946,6 +1949,8 @@ bool ResolveGameTargets(std::uintptr_t image_base, TargetMemoryReader reader, vo
     FindExportRva(pe, reader, reader_context, kSymSetMultiPosition,
                   out.wwise_events.set_multiple_positions);
     FindExportRva(pe, reader, reader_context, kSymSetState, out.wwise_events.set_state);
+    FindExportRva(pe, reader, reader_context, kSymGetIdFromString,
+                  out.wwise_events.get_id_from_string);
 
     if (!out.wwise_events.execute_action_on_event || !out.wwise_events.post_event) {
       out.failure_stage = "wwise_exports";

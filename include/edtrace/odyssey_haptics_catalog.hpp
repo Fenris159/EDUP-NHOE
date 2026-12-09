@@ -51,6 +51,7 @@ constexpr std::uint32_t kRtpcCausticPulseRate = 115412744u;
 constexpr std::uint32_t kRtpcAgzGlitch = 1704060084u;
 constexpr std::uint32_t kRtpcScoopingRate = 3065523646u;
 constexpr std::uint32_t kRtpcCodexScanProgress = 2769145709u;
+constexpr std::uint32_t kRtpcManifestScanProgress = 4228846508u;  // scan_progress (Law & Disorder 4.5.0.0 MainData HUD)
 constexpr std::uint32_t kRtpcHumanoidOxygenProp = 2878445293u;
 constexpr std::uint32_t kRtpcSpaceshipSizeSelf = 2581544578u;
 constexpr std::uint32_t kRtpcShieldStrengthSelf = 1326349511u;
@@ -695,6 +696,16 @@ constexpr std::uint32_t kEvFsdSuperchargeStop = 906422698u;
 constexpr std::uint32_t kEvCodexScanStart = 1126439313u;
 constexpr std::uint32_t kEvCodexScanStop = 1126439318u;
 constexpr std::uint32_t kEvCodexScanSuccess = 3875588490u;
+
+// Incoming Cargo Manifest Scan & Manifest Scan Neutraliser Jam-Success (Law & Disorder 4.5.0.0 / 337337).
+// Verified in EliteDangerous64.exe (0x4225260 MainData initializer, 0x4231de0 update, 0x4232710 teardown),
+// driven exclusively by the local player's cockpit Scaleform HUD (SetManifestScanner 0x2aef8b0 / 0x46ac640).
+constexpr std::uint32_t kEvManifestScanLoop = 4156483204u;            // Manifest_ScanLoop
+constexpr std::uint32_t kEvManifestScanComplete = 2716069343u;        // Manifest_ScanComplete
+constexpr std::uint32_t kEvManifestScanOutOfRangeStart = 2667234797u; // Manifest_ScanOutOfRange_Start
+constexpr std::uint32_t kEvManifestScanOutOfRangeStop = 4002299439u;  // Manifest_ScanOutOfRange_Stop
+constexpr std::uint32_t kEvManifestScanEvaded = 1895401467u;          // Manifest_ScanEvaded
+constexpr std::uint32_t kEvManifestJamSuccess = 512839936u;           // Manifest_JamSuccess
 
 // Interdiction Resolution (supercruise)
 constexpr std::uint32_t kEvInterdictionCapture = 946008530u;
