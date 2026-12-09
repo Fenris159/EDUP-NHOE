@@ -16,12 +16,12 @@ using ImportAddressLookup = std::uintptr_t (*)(void* context, const char* dll_na
 
 struct MotorReturnRvas {
   static constexpr std::size_t kMaxEngineCallers = 4;
-  std::array<std::uintptr_t, kMaxEngineCallers> engine_returns{{0x5c8535, 0, 0, 0}};
+  std::array<std::uintptr_t, kMaxEngineCallers> engine_returns{{0x5cac35, 0, 0, 0}};
   std::size_t engine_return_count = 1;
-  std::uintptr_t wwise_return = 0x4d05312;
-  std::uintptr_t wwise_retry_return = 0x4d05395;
-  std::uintptr_t termination_initial = 0x4d05363;
-  std::uintptr_t render_or_idle = 0x4d05cc8;
+  std::uintptr_t wwise_return = 0x4db2a32;
+  std::uintptr_t wwise_retry_return = 0x4db2ab5;
+  std::uintptr_t termination_initial = 0x4db2a83;
+  std::uintptr_t render_or_idle = 0x4db33e8;
 
   constexpr bool IsEngineReturn(std::uintptr_t rva) const noexcept {
     for (std::size_t i = 0; i < engine_return_count && i < kMaxEngineCallers; ++i) {
@@ -40,12 +40,12 @@ struct MotorReturnRvas {
 };
 
 struct SourceIdentityVtables {
-  std::uintptr_t primary = 0x57eb868;
-  std::uintptr_t context = 0x57eb970;
-  std::uintptr_t companion = 0x57eba10;
-  std::uintptr_t source = 0x5a86310;
-  std::uintptr_t pbi_context = 0x57e7ab8;
-  std::uintptr_t sound = 0x57e7ec0;
+  std::uintptr_t primary = 0x58a6668;
+  std::uintptr_t context = 0x58a6770;
+  std::uintptr_t companion = 0x58a6810;
+  std::uintptr_t source = 0x5b41310;
+  std::uintptr_t pbi_context = 0x58a28b8;
+  std::uintptr_t sound = 0x58a2cc0;
 
   constexpr bool Complete() const noexcept {
     return primary && context && companion && source && pbi_context && sound;
@@ -63,34 +63,34 @@ struct SourceIdentityVtables {
 };
 
 struct MotionSinkTargets {
-  std::uintptr_t vtable_rva = 0x5a863f0;
+  std::uintptr_t vtable_rva = 0x5b413f0;
   std::array<std::uintptr_t, 7> vtable_method_rvas{{
-      0x4d050d0, 0x4d05110, 0x4d05340, 0x3ff0, 0x4d05ad0, 0x4d05cb0, 0x4d05460}};
-  std::uintptr_t common_init_rva = 0x4d05c50;
+      0x4db27f0, 0x4db2830, 0x4db2a60, 0x3ff0, 0x4db31f0, 0x4db33d0, 0x4db2b80}};
+  std::uintptr_t common_init_rva = 0x4db3370;
   // Points directly at the 16-byte format write + call CommonInit sequence
   // (c6 40 04 02 81 60 04 ff 00 00 00 e8 <rel32>).
-  std::uintptr_t init_format_call_rva = 0x4d05241;
-  std::uintptr_t init_return_rva = 0x4d05251;
-  std::uintptr_t term_rva = 0x4d05340;
-  std::uintptr_t consume_rva = 0x4d05ad0;
-  std::uintptr_t frame_end_rva = 0x4d05cb0;
-  std::uintptr_t frame_update_rva = 0x4d05460;
-  std::uintptr_t motor_sender_rva = 0x4d05270;
-  std::uintptr_t motor_wwise_slot_rva = 0x6056a30;
+  std::uintptr_t init_format_call_rva = 0x4db2961;
+  std::uintptr_t init_return_rva = 0x4db2971;
+  std::uintptr_t term_rva = 0x4db2a60;
+  std::uintptr_t consume_rva = 0x4db31f0;
+  std::uintptr_t frame_end_rva = 0x4db33d0;
+  std::uintptr_t frame_update_rva = 0x4db2b80;
+  std::uintptr_t motor_sender_rva = 0x4db2990;
+  std::uintptr_t motor_wwise_slot_rva = 0x611d9d0;
 };
 
 struct WwiseEventTargets {
-  std::uintptr_t post_event = 0x4a236c0;
-  std::uintptr_t queue_post_event = 0x4a23790;
-  std::uintptr_t wwise_index_global = 0x604e6e8;
-  std::uintptr_t execute_action_on_event = 0x4a21030;
-  std::uintptr_t set_rtpc = 0x4a28ae0;
-  std::uintptr_t set_switch = 0x4a29150;
-  std::uintptr_t register_obj = 0x4a25f80;
-  std::uintptr_t unregister_obj = 0x4a2a3f0;
-  std::uintptr_t set_position_internal = 0x4a28940;
-  std::uintptr_t set_multiple_positions = 0x4a284d0;
-  std::uintptr_t set_state = 0x4a28fd0;
+  std::uintptr_t post_event = 0x4ad0f40;
+  std::uintptr_t queue_post_event = 0x4ad1010;
+  std::uintptr_t wwise_index_global = 0x6115698;
+  std::uintptr_t execute_action_on_event = 0x4ace8b0;
+  std::uintptr_t set_rtpc = 0x4ad6360;
+  std::uintptr_t set_switch = 0x4ad69d0;
+  std::uintptr_t register_obj = 0x4ad3800;
+  std::uintptr_t unregister_obj = 0x4ad7c70;
+  std::uintptr_t set_position_internal = 0x4ad61c0;
+  std::uintptr_t set_multiple_positions = 0x4ad5d50;
+  std::uintptr_t set_state = 0x4ad6850;
 
   constexpr bool CoreFiveReady() const noexcept {
     return queue_post_event && set_rtpc && set_switch && register_obj && unregister_obj;
@@ -153,6 +153,8 @@ bool VerifyMotionSourceInit(std::uintptr_t addr, TargetMemoryReader reader,
                             void* reader_context) noexcept;
 bool VerifyMotionSourceExecute(std::uintptr_t addr, TargetMemoryReader reader,
                                void* reader_context) noexcept;
+bool VerifyStateMgrApply(std::uintptr_t addr, TargetMemoryReader reader,
+                         void* reader_context) noexcept;
 bool VerifyQueuePostEvent(std::uintptr_t addr, std::uintptr_t expected_index_addr,
                           TargetMemoryReader reader, void* reader_context,
                           std::size_t max_scan_bytes = 0x180) noexcept;

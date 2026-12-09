@@ -6,10 +6,10 @@
 
 namespace edtrace {
 
-inline constexpr char kGameSha256[] = "ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63";
-inline constexpr std::uintptr_t kEngineReturnRva = 0x5c8535;
-inline constexpr std::uintptr_t kWwiseReturnRva = 0x4d05312;
-inline constexpr std::uintptr_t kWwiseRetryReturnRva = 0x4d05395;
+inline constexpr char kGameSha256[] = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd";
+inline constexpr std::uintptr_t kEngineReturnRva = 0x5cac35;
+inline constexpr std::uintptr_t kWwiseReturnRva = 0x4db2a32;
+inline constexpr std::uintptr_t kWwiseRetryReturnRva = 0x4db2ab5;
 
 enum class Writer { UnknownBuild, UnknownCaller, Engine, WwiseShared, WwiseTerminationRetry, DiagnosticPreflight, OnFoot };
 

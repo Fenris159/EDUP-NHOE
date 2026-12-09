@@ -40,7 +40,7 @@ AuthoredTriggerStats AuthoredTriggersGetStats() noexcept;
 
 using MotionExecuteObserver = void (*)(void* self, void* buffer) noexcept;
 // True when AuthoredTriggers installed the shared CAkMotionGenerator::Execute
-// detour (0x4d035f0) used to scale native Motion195 ship weapon voices by
+// detour (0x4db0d10) used to scale native Motion195 ship weapon voices by
 // spaceship_size_self; diagnostic tracing shares this hook via observer callback.
 bool AuthoredTriggersOwnsMotionExecute() noexcept;
 void AuthoredTriggersSetMotionExecuteObserver(MotionExecuteObserver observer) noexcept;

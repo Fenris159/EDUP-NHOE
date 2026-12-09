@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.2
+
+- Refresh the reference verified Elite Dangerous Live baseline to build `2026.12.08.337337` (`4.5.0.0`, SHA-256 `acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd`) across runtime fallback profiles, desktop installer build identification (`Verified Live build`), package metadata, documentation, and real-executable target-resolution checks after full decompilation and live-launch verification confirmed zero ABI, struct-layout, Wwise SoundBank v135, or Motion-bus regressions.
+- Harden diagnostic trigger-trace verification (`src/authored_trigger_trace.cpp`, `src/runtime_targets.cpp`): add a shared `VerifyStateMgrApply` verifier and route resolved-target `CAkStateMgr::SetStateInternal`, `CAkMotionSource::Init`, and `CAkMotionSource::Execute` checks through the shared runtime verifiers instead of duplicate exact-byte prologue tables.
+
 ## 0.16.1
 
 - Add binding-aware left/right impulse-trigger routing (`[Comfort] TriggerHandedness=auto|right|left`, live hot-reloaded) for asymmetric On-Foot (weapons, tools, ADS/lock-on, grenades, melee, reloads, data transfer), SRV turret/missile (Scarab & Scorpion), and DSS/Composition Scanner cues while keeping ship hardpoint weapons and grip motors intentionally symmetric and untouched:

@@ -82,7 +82,7 @@ int wmain(int argc, wchar_t** argv) {
   const auto caps = Symbol<Caps>(library, "XInputGetCapabilities");
   const auto reset = Symbol<MockResetFn>(library, "MockReset");
   const auto read = Symbol<MockReadFn>(library, "MockRead");
-  constexpr std::size_t size = 0x6058000;
+  constexpr std::size_t size = 0x6120000;
   auto* image = static_cast<BYTE*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   Check(image != nullptr, "owned caller image allocated");
 #ifdef ED_CROSSOVER_COMPAT
@@ -90,9 +90,9 @@ int wmain(int argc, wchar_t** argv) {
   auto* audio_slot = reinterpret_cast<Set*>(image+edtrace::kMotorWwiseSlotRva);
   const auto alternate = Symbol<Set>(library,"MockAlternateSet");
   *import_slot = set; *audio_slot = nullptr;
-  const auto engine = SlotStub(image,0x5c8535,import_slot);
-  const auto wwise = SlotStub(image,0x4d05312,audio_slot);
-  const auto retry = SlotStub(image,0x4d05395,audio_slot);
+  const auto engine = SlotStub(image,edtrace::kEngineReturnRva,import_slot);
+  const auto wwise = SlotStub(image,edtrace::kWwiseReturnRva,audio_slot);
+  const auto retry = SlotStub(image,edtrace::kWwiseRetryReturnRva,audio_slot);
   std::array<BYTE,32> set_before{}; std::memcpy(set_before.data(),reinterpret_cast<void*>(set),set_before.size());
   const auto base = reinterpret_cast<std::uintptr_t>(image);
   const bool alias_at_start = std::wcscmp(argv[2], L"alias") == 0;
@@ -119,9 +119,9 @@ int wmain(int argc, wchar_t** argv) {
   auto* audio_slot = reinterpret_cast<Set*>(image + wwise_slot_rva);
   const auto alternate = Symbol<Set>(library, "MockAlternateSet");
   *audio_slot = nullptr;
-  const auto engine = Stub(image, 0x5c8535, set);
-  const auto wwise = Stub(image, 0x4d05312, set);
-  const auto retry = Stub(image, 0x4d05395, set);
+  const auto engine = Stub(image, edtrace::kEngineReturnRva, set);
+  const auto wwise = Stub(image, edtrace::kWwiseReturnRva, set);
+  const auto retry = Stub(image, edtrace::kWwiseRetryReturnRva, set);
 #endif
   std::array<BYTE, 32> get_before{}, caps_before{};
   std::memcpy(get_before.data(), reinterpret_cast<void*>(get), get_before.size());

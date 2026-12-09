@@ -734,6 +734,12 @@ void TestFullShiftedResolution() {
         t.source_identity.pbi_context == s.pbi_ctx_vtable && t.source_identity.sound == s.sound_vtable,
         "all 6 source_identity vtables");
   Check(t.state_mgr_apply_rva == s.state_mgr_apply, "state_mgr_apply_rva");
+  Check(edtrace::VerifyStateMgrApply(s.img.base + s.state_mgr_apply, &ReadImageBuf,
+                                     const_cast<ImageBuf*>(&s.img)),
+        "VerifyStateMgrApply matches resolved state_mgr_apply");
+  Check(!edtrace::VerifyStateMgrApply(s.img.base + s.motion_src_exec, &ReadImageBuf,
+                                      const_cast<ImageBuf*>(&s.img)),
+        "VerifyStateMgrApply rejects non-matching function");
 
   Check(edtrace::Classify(true, true, s.engine_ret_0, t.motor_returns) == edtrace::Writer::Engine,
         "Classify matches shifted engine return");
@@ -1036,31 +1042,33 @@ void TestRealExeIfRequested(const char* path) {
   const auto t1 = std::chrono::steady_clock::now();
   const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
   Check(ok && t.target_mask == 0xfu, "real exe resolves all 4 target groups");
-  Check(t.motor_import_slot_rva == 0x4db6c60, "real exe motor_import_slot_rva");
-  Check(t.motor_returns.engine_return_count == 1 && t.motor_returns.engine_returns[0] == 0x5c8535,
+  Check(t.motor_import_slot_rva == 0x4e64c60, "real exe motor_import_slot_rva");
+  Check(t.motor_returns.engine_return_count == 1 && t.motor_returns.engine_returns[0] == 0x5cac35,
         "real exe engine_return_rva");
-  Check(t.sink.motor_wwise_slot_rva == 0x6056a30, "real exe motor_wwise_slot_rva");
-  Check(t.sink.motor_sender_rva == 0x4d05270, "real exe motor_sender_rva");
-  Check(t.motor_returns.wwise_return == 0x4d05312 && t.motor_returns.wwise_retry_return == 0x4d05395,
+  Check(t.sink.motor_wwise_slot_rva == 0x611d9d0, "real exe motor_wwise_slot_rva");
+  Check(t.sink.motor_sender_rva == 0x4db2990, "real exe motor_sender_rva");
+  Check(t.motor_returns.wwise_return == 0x4db2a32 && t.motor_returns.wwise_retry_return == 0x4db2ab5,
         "real exe wwise return RVAs");
-  Check(t.sink.vtable_rva == 0x5a863f0 && t.sink.common_init_rva == 0x4d05c50 &&
-        t.sink.init_return_rva == 0x4d05251 && t.sink.term_rva == 0x4d05340 &&
-        t.sink.consume_rva == 0x4d05ad0 && t.sink.frame_end_rva == 0x4d05cb0 &&
-        t.sink.frame_update_rva == 0x4d05460, "real exe sink RVAs");
-  Check(t.wwise_index_global_rva == 0x604e6e8 && t.wwise_bus_vtable_rva == 0x57e9520,
+  Check(t.sink.vtable_rva == 0x5b413f0 && t.sink.common_init_rva == 0x4db3370 &&
+        t.sink.init_return_rva == 0x4db2971 && t.sink.term_rva == 0x4db2a60 &&
+        t.sink.consume_rva == 0x4db31f0 && t.sink.frame_end_rva == 0x4db33d0 &&
+        t.sink.frame_update_rva == 0x4db2b80, "real exe sink RVAs");
+  Check(t.wwise_index_global_rva == 0x6115698 && t.wwise_bus_vtable_rva == 0x58a4320,
         "real exe wwise index + bus vtable");
-  Check(t.wwise_events.post_event == 0x4a236c0 && t.wwise_events.queue_post_event == 0x4a23790 &&
-        t.wwise_events.execute_action_on_event == 0x4a21030 &&
-        t.wwise_events.set_rtpc == 0x4a28ae0 && t.wwise_events.set_switch == 0x4a29150 &&
-        t.wwise_events.register_obj == 0x4a25f80 && t.wwise_events.unregister_obj == 0x4a2a3f0 &&
-        t.wwise_events.set_position_internal == 0x4a28940 &&
-        t.wwise_events.set_multiple_positions == 0x4a284d0 &&
-        t.wwise_events.set_state == 0x4a28fd0, "real exe all 10 wwise event RVAs");
-  Check(t.motion_source_init_rva == 0x4d03950 && t.motion_source_execute_rva == 0x4d035f0 &&
-        t.source_identity.primary == 0x57eb868 && t.source_identity.context == 0x57eb970 &&
-        t.source_identity.companion == 0x57eba10 && t.source_identity.source == 0x5a86310 &&
-        t.source_identity.pbi_context == 0x57e7ab8 && t.source_identity.sound == 0x57e7ec0 &&
-        t.state_mgr_apply_rva == 0x4a3d690, "real exe motion source + source identity + state mgr");
+  Check(t.wwise_events.post_event == 0x4ad0f40 && t.wwise_events.queue_post_event == 0x4ad1010 &&
+        t.wwise_events.execute_action_on_event == 0x4ace8b0 &&
+        t.wwise_events.set_rtpc == 0x4ad6360 && t.wwise_events.set_switch == 0x4ad69d0 &&
+        t.wwise_events.register_obj == 0x4ad3800 && t.wwise_events.unregister_obj == 0x4ad7c70 &&
+        t.wwise_events.set_position_internal == 0x4ad61c0 &&
+        t.wwise_events.set_multiple_positions == 0x4ad5d50 &&
+        t.wwise_events.set_state == 0x4ad6850, "real exe all 10 wwise event RVAs");
+  Check(t.motion_source_init_rva == 0x4db1070 && t.motion_source_execute_rva == 0x4db0d10 &&
+        t.source_identity.primary == 0x58a6668 && t.source_identity.context == 0x58a6770 &&
+        t.source_identity.companion == 0x58a6810 && t.source_identity.source == 0x5b41310 &&
+        t.source_identity.pbi_context == 0x58a28b8 && t.source_identity.sound == 0x58a2cc0 &&
+        t.state_mgr_apply_rva == 0x4aeaf10, "real exe motion source + source identity + state mgr");
+  Check(edtrace::VerifyStateMgrApply(mapped.base + t.state_mgr_apply_rva, &ReadImageBuf, &mapped),
+        "real exe VerifyStateMgrApply");
   std::printf("PASS real exe verification (%.2f ms, mask=0x%x)\n", ms, t.target_mask);
 
   std::uint32_t reloc_rva = 0, reloc_sz = 0;
@@ -1095,9 +1103,9 @@ void TestRealExeIfRequested(const char* path) {
     mapped.base = kAslrBase;
     edtrace::GameTargets aslr{};
     Check(edtrace::ResolveGameTargets(mapped.base, &ReadImageBuf, &mapped, aslr) &&
-          aslr.target_mask == 0xfu && aslr.sink.vtable_rva == 0x5a863f0 &&
-          aslr.wwise_bus_vtable_rva == 0x57e9520 && aslr.source_identity.source == 0x5a86310 &&
-          aslr.sink.motor_sender_rva == 0x4d05270 && aslr.wwise_events.queue_post_event == 0x4a23790,
+          aslr.target_mask == 0xfu && aslr.sink.vtable_rva == 0x5b413f0 &&
+          aslr.wwise_bus_vtable_rva == 0x58a4320 && aslr.source_identity.source == 0x5b41310 &&
+          aslr.sink.motor_sender_rva == 0x4db2990 && aslr.wwise_events.queue_post_event == 0x4ad1010,
           "real exe relocated under ASLR resolves identically");
     std::puts("PASS real exe ASLR-relocated verification");
   }

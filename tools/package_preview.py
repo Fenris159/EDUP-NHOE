@@ -12,10 +12,10 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.16.1"
-MAC_COMPANION_VERSION = "0.16.1"
+VERSION = "0.16.2"
+MAC_COMPANION_VERSION = "0.16.2"
 PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
-GAME_SHA256 = "ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63"
+GAME_SHA256 = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"
 SDK = ROOT / "third_party/gameinput/4.0.306"
 OPENVR = ROOT / "third_party/openvr/0924064316de3effbcd1acf1e309182a2deb1c05"
 OPENXR = ROOT / "third_party/openxr/24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8"

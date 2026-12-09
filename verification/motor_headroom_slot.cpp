@@ -124,7 +124,10 @@ int main(int argc, char** argv) {
   fail_initialization = argc==2 && std::strcmp(argv[1],"initialize")==0;
   if (foreign) methods[6] = methods[2];
   Copy(image,profile::vtable_rva,methods.data(),sizeof(methods));
-  Protect(image,motor::sender_rva,0x1000-(motor::sender_rva&0xfff),PAGE_EXECUTE_READ);
+  Protect(image,motor::sender_rva,motor::sender_bytes.size(),PAGE_EXECUTE_READ);
+  Protect(image,profile::frame_update_rva,profile::frame_update.size(),PAGE_EXECUTE_READ);
+  Protect(image,profile::term_rva,profile::term.size(),PAGE_EXECUTE_READ);
+  Protect(image,profile::frame_end_rva,profile::frame_end.size(),PAGE_EXECUTE_READ);
   Protect(image,profile::vtable_rva,sizeof(methods),PAGE_READONLY);
 
   if (writecopy) writecopy_slot = reinterpret_cast<std::uintptr_t*>(image+profile::vtable_rva)+6;

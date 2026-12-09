@@ -37,7 +37,7 @@ std::atomic<std::uint64_t> init_calls{0}, negotiated{0}, initialization_failures
 std::atomic<std::uint64_t> context_overflows{0}, frame_calls{0}, valid_frames{0}, unknown_frames{0};
 std::atomic<std::uint64_t> two_channel_frames{0}, nonfinite_frames{0}, clamped_channels{0}, term_calls{0};
 std::atomic<std::uint64_t> consume_two{0}, consume_four{0};
-constexpr std::uintptr_t default_execute_rva = 0x4d035f0;
+constexpr std::uintptr_t default_execute_rva = 0x4db0d10;
 std::uintptr_t expected_vtable = 0, expected_init_return = 0, verified_image_base = 0;
 SourceIdentityVtables active_identity_vtables{};
 thread_local AuthoredTriggerFrame current{};

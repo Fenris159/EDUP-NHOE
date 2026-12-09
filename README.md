@@ -84,10 +84,10 @@ Enabled=0
 
 ## Compatibility and testing
 
-The reference verified executable is build `2026.10.23.334925` (`EliteDangerous64.exe`), SHA-256:
+The reference verified executable is build `2026.12.08.337337` (`EliteDangerous64.exe`), SHA-256:
 
 ```text
-ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63
+acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd
 ```
 
 At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState` slot dynamically through PE table lookup and masked signature scanning rather than hard-locking to one hash. If any core signature or converter layout changes, core restoration fails closed and records `resolution_stage` in `restoration-status.json`. Optional subsystems (supplemental hooks, per-category native scaling, and tracing) degrade independently.

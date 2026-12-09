@@ -17,7 +17,7 @@ using Json = nlohmann::json;
 
 constexpr std::size_t package_limit = 64 * 1024 * 1024;
 constexpr std::string_view version_reference_hash =
-    "ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63";
+    "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd";
 constexpr std::string_view steam_app = "359320";
 constexpr std::string_view repository = "Fenris159/EDUP-NHOE";
 #ifdef _WIN32

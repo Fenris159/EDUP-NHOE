@@ -1726,6 +1726,14 @@ bool VerifyMotionSourceExecute(std::uintptr_t addr, TargetMemoryReader reader,
          actual == kMotionSourceExecuteSignature;
 }
 
+bool VerifyStateMgrApply(std::uintptr_t addr, TargetMemoryReader reader,
+                         void* reader_context) noexcept {
+  if (!addr || !reader) return false;
+  std::array<unsigned char, kStateMgrApplySignature.size()> actual{};
+  return reader(reader_context, addr, actual.data(), actual.size()) &&
+         actual == kStateMgrApplySignature;
+}
+
 bool VerifyQueuePostEvent(std::uintptr_t addr, std::uintptr_t expected_index_addr,
                           TargetMemoryReader reader, void* reader_context,
                           std::size_t max_scan_bytes) noexcept {

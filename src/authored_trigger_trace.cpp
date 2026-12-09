@@ -36,10 +36,10 @@ static_assert(std::atomic<PostFn>::is_always_lock_free && std::atomic<StateFn>::
 
 constexpr std::size_t kCapacity = 1024;
 constexpr U64 kMaxBytes = 16ULL * 1024 * 1024;
-constexpr std::array<Address, 5> kRvas{{0x4a236c0, 0x4a28fd0, 0x4a3d690, 0x4d03950, 0x4d035f0}};
+constexpr std::array<Address, 5> kRvas{{0x4ad0f40, 0x4ad6850, 0x4aeaf10, 0x4db1070, 0x4db0d10}};
 constexpr std::array<std::array<unsigned char, 32>, 5> kSignatures{{
     {{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x4c,0x89,0x74,0x24,0x20,0x41,0x57,0x48,0x83,0xec,0x60,0x45,0x33,0xd2,0x49,0x8b,0xf1}},
-    {{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b,0xfa,0x8b,0xd9,0xe8,0xcd,0x98,0x7c,0xfb,0x48,0x8b,0x0d,0x86,0x57,0x62,0x01,0xba,0x07,0x00,0x00,0x00,0x44}},
+    {{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b,0xfa,0x8b,0xd9,0xe8,0x2d,0xd7,0x71,0xfb,0x48,0x8b,0x0d,0xb6,0xee,0x63,0x01,0xba,0x07,0x00,0x00,0x00,0x44}},
     {{0x44,0x89,0x44,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8d,0x6c,0x24,0xd9,0x48,0x81,0xec,0xf8,0x00,0x00,0x00,0x48,0x8b,0x01,0x45,0x0f,0xb6}},
     {{0x48,0x8b,0x54,0x24,0x28,0x4c,0x89,0x41,0x70,0x4c,0x89,0x49,0x68,0x41,0x0f,0xb6,0x81,0x90,0x00,0x00,0x00,0x88,0x42,0x04,0x81,0x62,0x04,0xff,0x00,0x00,0x00,0x8b}},
     {{0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x78,0xc7,0x42,0x0c,0x2d,0x00,0x00,0x00,0x4c,0x8b,0xf1,0x48,0x8b,0x49,0x68,0x0f,0x57,0xc9,0x4c,0x89,0x64,0x24,0x68,0x4c,0x8b}}
@@ -115,6 +115,9 @@ bool ReadBytes(Address address, void* out, std::size_t size) noexcept {
   if (address < 65536 || address > std::numeric_limits<Address>::max() - size) return false;
   SIZE_T count = 0;
   return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, &count) && count == size;
+}
+bool ReadTargetMemory(void*, Address address, void* out, std::size_t size) noexcept {
+  return ReadBytes(address, out, size);
 }
 template <typename T> bool ReadAt(Address base, Address offset, T& value) noexcept {
   return base <= std::numeric_limits<Address>::max() - offset && ReadBytes(base + offset, &value, sizeof(value));
@@ -492,11 +495,22 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
       if (!ReadBytes(fixture->addresses[i], observed.data(), observed.size()) || observed != fixture->signatures[i]) error = ERROR_REVISION_MISMATCH;
       else targets[i] = reinterpret_cast<void*>(fixture->addresses[i]);
     } else {
-      const bool require_exact_sig = !resolved_targets || i >= 2;
+      const Address addr = image + target_rvas[i];
+      bool sig_ok = true;
       if (!target_rvas[i] || target_rvas[i] > image_size || observed.size() > image_size - target_rvas[i] ||
-          !ReadBytes(image + target_rvas[i], observed.data(), observed.size()) ||
-          (require_exact_sig && observed != kSignatures[i])) error = ERROR_REVISION_MISMATCH;
-      else targets[i] = reinterpret_cast<void*>(image + target_rvas[i]);
+          !ReadBytes(addr, observed.data(), observed.size())) {
+        sig_ok = false;
+      } else if (!resolved_targets) {
+        sig_ok = (observed == kSignatures[i]);
+      } else if (i == 2) {
+        sig_ok = VerifyStateMgrApply(addr, &ReadTargetMemory, nullptr);
+      } else if (i == 3) {
+        sig_ok = VerifyMotionSourceInit(addr, &ReadTargetMemory, nullptr);
+      } else if (i == 4) {
+        sig_ok = VerifyMotionSourceExecute(addr, &ReadTargetMemory, nullptr);
+      }
+      if (!sig_ok) error = ERROR_REVISION_MISMATCH;
+      else targets[i] = reinterpret_cast<void*>(addr);
     }
   }
   if (error != ERROR_SUCCESS) { installation_error.store(error); ReleaseSRWLockExclusive(&lifecycle); return error; }
@@ -506,7 +520,7 @@ static DWORD StartTrace(Address image, std::size_t image_size, bool verified, co
     active_game_sha256 = (game_sha256 && *game_sha256)
         ? std::string(game_sha256)
         : ((fixture || resolved_targets) ? std::string{}
-                                         : std::string("ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63"));
+                                         : std::string("acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"));
   } catch (...) { active_game_sha256.clear(); }
   controlled_fixture.store(fixture != nullptr, std::memory_order_release);
   observation_window.Initialize(fixture && fixture->observation_clock ? fixture->observation_clock : &MonotonicMs,
