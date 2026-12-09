@@ -181,6 +181,16 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "Other")) ParsePercent(value, 200, config.native.Category(NativeMotionCategory::Other));
     return;
   }
+  if (EqualsIgnoreCase(section, "Comfort")) {
+    if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, config.comfort.enabled);
+    else if (EqualsIgnoreCase(key, "PeakCeiling")) ParsePercent(value, 100, config.comfort.peak_ceiling);
+    else if (EqualsIgnoreCase(key, "ApplyToNative")) ParseBool(value, config.comfort.apply_to_native);
+    else if (EqualsIgnoreCase(key, "SustainTaper")) ParseBool(value, config.comfort.sustain_taper);
+    else if (EqualsIgnoreCase(key, "SustainGripCeiling")) ParsePercent(value, 100, config.comfort.sustain_grip_ceiling);
+    else if (EqualsIgnoreCase(key, "SustainTriggerCeiling")) ParsePercent(value, 100, config.comfort.sustain_trigger_ceiling);
+    else if (EqualsIgnoreCase(key, "MuteMenuCameras")) ParseBool(value, config.comfort.mute_menu_cameras);
+    return;
+  }
   if (EqualsIgnoreCase(section, "OnFoot")) {
     if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, config.onfoot_enabled);
     else if (EqualsIgnoreCase(key, "Strength")) ParsePercent(value, 100, config.onfoot_strength);

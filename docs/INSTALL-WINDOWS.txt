@@ -1,4 +1,4 @@
-EDUP - NHOE 0.15.1 - WINDOWS MANUAL INSTALL
+EDUP - NHOE 0.16.0 - WINDOWS MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
@@ -100,9 +100,14 @@ A clean install ships nhoe.ini with added effects at 60%.
 - Controller fallback: Defaults to [Controller] Output=auto (GameInput with
   XInput fallback). Set Output=xinput and restart to force two-motor XInput for
   troubleshooting. Input and bindings stay unchanged.
-- On-foot gait: Walking stays silent; running and sprinting trigger contacts
-  above native humanoid-speed 2.0 (unknown gait stays silent). This inferred
-  threshold and surface coverage still need gameplay feedback.
+- On-foot gait: Walking and normal jogging stay silent (including on station
+  concourses); footsteps trigger only when actively sprinting
+  (native humanoid_locomotion == 6.0; unknown gait stays silent).
+- Comfort caps & preview-camera mute: [Comfort] defaults to Enabled=1,
+  PeakCeiling=85, ApplyToNative=1, SustainTaper=1 (32/18), and
+  MuteMenuCameras=1 (even on preserved nhoe.ini files that omit [Comfort]).
+  Set ApplyToNative=0 (or Enabled=0) and MuteMenuCameras=0 live in nhoe.ini
+  for 100% unmodified native Frontier output.
 - VR: Scales initial output to 60% without reading input or requesting focus.
 
 SHIP WEAPONS

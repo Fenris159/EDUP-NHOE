@@ -32,10 +32,12 @@ def main():
         baseline = run("baseline", original)
         assert baseline["returncode"] == 0, baseline
         mutants = {
-            "walking_enabled": ("if (!actor->speed_known || actor->speed <= kMaxWalkingSpeed) return;", "if (!actor->speed_known) return;"),
-            "running_disabled": ("actor->speed <= kMaxWalkingSpeed", "actor->speed >= kMaxWalkingSpeed"),
-            "gait_survives_focus_loss": ("for (auto& actor : actors_) actor.speed_known = false;", "/* copied fault: retain old gait */"),
-            "inactive_gait_enabled": ("actor->speed_known = active_ &&", "actor->speed_known ="),
+            "sprint_gate_bypassed": ("if (!actor->locomotion_known || !IsSprintLocomotion(actor->locomotion)) {\n        ++stats_.rejected;\n        return;\n      }", "(void)IsSprintLocomotion(actor->locomotion); if (!actor->locomotion_known) return;"),
+            "death_preserves_pulses": ("if (entering_death) pulses_ = {};", "/* copied fault: leave old pulses on death */"),
+            "non_sprint_locomotion_enabled": ("std::fabs(locomotion - kSprintLocomotion) <= kSprintLocomotionTolerance;", "locomotion > (kSprintLocomotion * 0.5f) && kSprintLocomotionTolerance > 0.0f;"),
+            "sprint_disabled": ("std::fabs(locomotion - kSprintLocomotion) <= kSprintLocomotionTolerance;", "std::fabs(locomotion - kSprintLocomotion) < -kSprintLocomotionTolerance;"),
+            "gait_survives_focus_loss": ("for (auto& actor : actors_) actor.locomotion_known = false;", "/* copied fault: retain old gait */"),
+            "inactive_gait_enabled": ("actor->locomotion_known = active_ &&", "actor->locomotion_known ="),
             "vehicle_requires_inside": ("!actor->attached || !actor->vehicle_view", "!actor->attached || !actor->inside || !actor->vehicle_view"),
             "vehicle_ignores_attachment": ("!actor->attached || !actor->vehicle_view", "!actor->vehicle_view"),
             "missile_on_projectile": ("input.id == 313889439", "input.id == 1591166666"),
@@ -49,7 +51,7 @@ def main():
             "ignore_watchdog": ("hold.object && now >= hold.deadline", "false"),
             "ignore_unregistration": ("if (input.result == 1 && actor) { ClearOwner(input.object); *actor = {}; }", "if (input.result == 1 && actor) { *actor = {}; }"),
             "duplicate_landing": ("if (Cue(now, group))", "if ((Cue(now, group), true))"),
-            "locomotion_walk_enabled": ("if (actor->locomotion_known && actor->locomotion <= kMaxWalkingLocomotion) return;", "/* copied fault: allow walk locomotion */"),
+            "unknown_gait_enabled": ("if (!actor->locomotion_known || !IsSprintLocomotion(actor->locomotion)) {\n        ++stats_.rejected;\n        return;\n      }", "if (actor->locomotion_known && !IsSprintLocomotion(actor->locomotion)) {\n        ++stats_.rejected;\n        return;\n      }"),
             "turbolift_ignores_location": ("location_state_ == odyssey::kStHangar);", "true);"),
             "ebreach_ignores_proximity": ("effective_dist > 5.0f", "effective_dist > 500.0f"),
             "spatial_ignores_missing_distance": (": (local_self ? 0.0f : -1.0f);", ": (local_self ? 0.0f : 0.0f);"),

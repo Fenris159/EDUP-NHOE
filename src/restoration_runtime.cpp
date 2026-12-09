@@ -204,6 +204,7 @@ ConfigLoadStatus LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp
 }
 void ApplyNativeConfig(const HapticsConfig& config) noexcept {
   XInputOutputSetNativeStrength(config.native.EffectiveMainScale(), config.native.EffectiveTriggerScale());
+  XInputOutputSetComfortConfig(config.comfort);
   SetNativeMotionCategoryScales(config.native);
   GameInputOutputSetFfbConfig(config.ffb);
 #ifndef ED_CROSSOVER_COMPAT
@@ -218,6 +219,7 @@ void SaveStatus() noexcept {
     const auto gi_stats = GameInputOutputGetStats();
     const auto supplemental = GetOnFootRuntimeStats();
     const auto trace_stats = GetOnFootEventTraceStats();
+    const auto comfort_cfg = XInputOutputGetComfortConfig();
     const auto event_bridge = EventBridgeGetStats();
 #ifndef ED_CROSSOVER_COMPAT
     const auto di_ffb = DInputFfbGetStats();
@@ -348,7 +350,12 @@ void SaveStatus() noexcept {
       ",\"event_bridge_enabled\":" + std::to_string(event_bridge.enabled) +
       ",\"event_bridge_active\":" + std::to_string(event_bridge.active) +
       ",\"event_bridge_error\":" + std::to_string(event_bridge.error) +
-      ",\"event_bridge_published\":" + std::to_string(event_bridge.published)
+      ",\"event_bridge_published\":" + std::to_string(event_bridge.published) +
+      ",\"comfort_enabled\":" + std::to_string(comfort_cfg.enabled) +
+      ",\"comfort_apply_to_native\":" + std::to_string(comfort_cfg.apply_to_native) +
+      ",\"comfort_mute_menu_cameras\":" + std::to_string(comfort_cfg.mute_menu_cameras) +
+      ",\"camera_mute_mask\":" + std::to_string(trace_stats.camera_mute_mask) +
+      ",\"camera_muted\":" + std::to_string(XInputOutputCameraMuted())
 #ifdef ED_VR_HAPTICS_MIRROR
       + ",\"vr_listening\":" + std::to_string(VrOutputGetStats().listening)
       + ",\"vr_error\":" + std::to_string(VrOutputGetStats().error)
@@ -684,6 +691,10 @@ DWORD WINAPI Run(void*) noexcept {
       EventBridgeSetError(ERROR_REVISION_MISMATCH);
       telemetry_requested = false;
     }
+    if (targets.wwise_events_ready) {
+      XInputOutputSetCameraMuteQuery(&OnFootEventTraceCameraMuteMask);
+      OnFootEventTraceSetCameraMuteEnabled(config.comfort.mute_menu_cameras);
+    }
     const auto consumer = (wwise_sources_requested && targets.wwise_events_ready) ? &QueueOnFootInput : nullptr;
     const auto ship_begin = (ship_requested && targets.wwise_events_ready) ? &BeginShipWeaponInput : nullptr;
     const DWORD source_result = !targets.wwise_events_ready
@@ -751,7 +762,7 @@ DWORD WINAPI Run(void*) noexcept {
     if (result) throw result;
     start_error.store(ERROR_SUCCESS, std::memory_order_release);
     startup_stage = "running";
-    bool previous_ready = false; unsigned ticks = 0, control_ticks = 0;
+    bool previous_ready = false, previous_camera_muted = false; unsigned ticks = 0, control_ticks = 0;
     while (WaitForSingleObject(stop_event, 20) != WAIT_OBJECT_0) {
       XINPUT_CAPABILITIES capability{};
       const auto gain = NaturalRestorationGetStatus();
@@ -803,12 +814,27 @@ DWORD WINAPI Run(void*) noexcept {
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
                          sco_allowed && feedback_ready);
+#ifdef ED_CROSSOVER_COMPAT
+      MacOutputPoll();
+#endif
       ServiceAuthoredShipMotion();
       if (++control_ticks >= 25) {
         control_ticks = 0;
         const auto reload_status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, false);
         if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
+          if (targets.wwise_events_ready && config.comfort.mute_menu_cameras) {
+            const auto mute_trace = GetOnFootEventTraceStats();
+            if (!mute_trace.started) {
+              OnFootEventTraceSetCameraMuteEnabled(true);
+              const DWORD mute_start = StartOnFootEventTrace(
+                  image, size, true, false, log_directory.c_str(), &targets.wwise_events, active_sha_cstr);
+              onfoot_trace_error.store(mute_start);
+            } else {
+              const DWORD mute_enable = OnFootEventTraceSetCameraMuteEnabled(true);
+              if (mute_enable) onfoot_trace_error.store(mute_enable);
+            }
+          }
           if (wwise_sources_active) {
             ApplyHapticsConfig(config);
             feedback_allowed = feedback_requested && config.AnyOnFootEngineEnabled();
@@ -856,6 +882,8 @@ DWORD WINAPI Run(void*) noexcept {
               EventBridgeStop();
               SaveStatus();
             }
+          } else {
+            SaveStatus();
           }
         }
         if (telemetry_requested && wwise_sources_active) {
@@ -920,7 +948,10 @@ DWORD WINAPI Run(void*) noexcept {
         }
       }
       const bool active = XInputOutputGetStats().ready;
-      if (active != previous_ready || ++ticks >= 250) { SaveStatus(); ticks = 0; previous_ready = active; }
+      const bool camera_muted = XInputOutputCameraMuted();
+      if (active != previous_ready || camera_muted != previous_camera_muted || ++ticks >= 250) {
+        SaveStatus(); ticks = 0; previous_ready = active; previous_camera_muted = camera_muted;
+      }
     }
   } catch (DWORD failure) { result = failure ? failure : ERROR_GEN_FAILURE; }
   catch (...) { result = ERROR_NOT_ENOUGH_MEMORY; }
@@ -929,6 +960,9 @@ DWORD WINAPI Run(void*) noexcept {
   SetOnFootTelemetrySink(nullptr);
   EventBridgeStop();
   ClearOnFootEventConsumer();
+  XInputOutputSetCameraMuteQuery(nullptr);
+  OnFootEventTraceSetCameraMuteEnabled(false);
+  XInputOutputSetStationMenuMute(false);
   XInputOutputBeginShutdown();
   XInputOutputSetReady(false, false, false);
   GameInputOutputStop();

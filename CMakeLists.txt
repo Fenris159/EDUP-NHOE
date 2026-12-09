@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.15.1 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.16.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,7 +27,7 @@ function(trace_settings target)
 endfunction()
 
 if(BUILD_TESTING)
-  foreach(name IN ITEMS natural_gain motor_ownership_policy vr_haptics mac_haptics mac_controller_check native_motion_metadata ship_motion_playback gameinput_compat_policy ffb_mapping)
+  foreach(name IN ITEMS natural_gain motor_ownership_policy comfort_limiter vr_haptics mac_haptics mac_controller_check native_motion_metadata ship_motion_playback gameinput_compat_policy ffb_mapping)
     add_executable(${name}_verification verification/${name}.cpp)
     trace_settings(${name}_verification)
     add_test(NAME ${name} COMMAND ${name}_verification)

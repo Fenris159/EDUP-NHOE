@@ -133,12 +133,12 @@ class OnFootHaptics {
     std::uint64_t object = 0;
     bool registered = false, attached_known = false, attached = false, inside = false, first = false, vehicle_view = false;
     bool docked = false;
-    bool ammo_known = false, fired = false, speed_known = false, locomotion_known = false;
+    bool ammo_known = false, fired = false, locomotion_known = false;
     bool gravity_known = false, footplant_velocity_known = false, quiet_footsteps = false, fuel_known = false;
     bool wpn_suppressed = false, wpn_boosted = false;
     bool repair_cutting = false, shield_active_known = false, shield_active = true;
     bool bleeding_out = false, data_out_of_range = false;
-    float ammo = 0, speed = 0, locomotion = 0, gravity = 1.0f, footplant_velocity = 0;
+    float ammo = 0, locomotion = 0, gravity = 1.0f, footplant_velocity = 0;
     float jetpack_fuel = 1.0f, powerlink_progress = 0, analyser_progress = 0;
     float fieldsampler_speed = 1.0f, ebreach_progress = 0, lockon_prop = 0, shield_prop = 1.0f;
     float health_level = 1.0f, bleedout_prop = 0, caustic_strength = 0.5f;

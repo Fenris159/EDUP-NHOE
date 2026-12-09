@@ -17,6 +17,7 @@ struct OnFootEventTraceStats {
   std::uint64_t position_calls = 0, state_calls = 0;
   std::uint64_t queue_drops = 0, admission_drops = 0, storage_drops = 0;
   std::uint64_t bytes_written = 0;
+  std::uint32_t camera_mute_mask = 0;
 };
 
 // Optional recording only. The host supplies explicit sidecar-marker opt-in
@@ -55,6 +56,12 @@ using OnFootSetStateObserver = void (*)(std::uint32_t group, std::uint32_t state
                                         DWORD incoming_error, DWORD outgoing_error) noexcept;
 bool OnFootEventTraceOwnsSetState() noexcept;
 void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept;
+// Enables/disables lock-free tracking of full-screen preview menu and external
+// vanity camera states via Wwise SetState. Re-enables the SetState hook when
+// already started, clears the mute bitmask on disable, and disables unused hooks.
+DWORD OnFootEventTraceSetCameraMuteEnabled(bool enabled) noexcept;
+// Lock-free atomic snapshot of the active camera/menu mute bitmask (0 = unmuted).
+std::uint32_t OnFootEventTraceCameraMuteMask() noexcept;
 bool ShipMotionStopReady() noexcept;
 bool StopShipMotion(std::uint32_t event, std::uint64_t object, std::uint32_t playing) noexcept;
 // Re-arm recording on existing validated hooks after a clean recorder stop.
@@ -83,4 +90,5 @@ DWORD StartOnFootEventTraceControlledFixture(const OnFootEventTraceFixtureTarget
 DWORD StartOnFootEventSourcesControlledFixture(const OnFootEventTraceFixtureTarget& target,
                                                OnFootInputConsumer consumer,
                                                ShipWeaponBegin ship_begin = nullptr) noexcept;
+DWORD StartOnFootEventCameraMuteControlledFixture(const OnFootEventTraceFixtureTarget& target) noexcept;
 }  // namespace edtrace

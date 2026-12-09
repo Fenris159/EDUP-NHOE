@@ -228,13 +228,13 @@ int main() {
     // ECM
     util.Accept({OnFootInputKind::Post,99,7000,1272333429u,0,7},true,false);
     const auto ecm = util.Sample(7022);
-    Check(ecm.high > 0.60f && ecm.left > 0.30f, "ECM delivers EM shockwave across all 4 motors");
+    Check(ecm.high > 0.48f && ecm.left > 0.24f, "ECM delivers EM shockwave across all 4 motors");
     // Shutdown Field Neutraliser V1 & Thargoid Pulse Neutraliser V2 (StopPlayedEvent cancellation)
     Check(ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, 3257270621u),
           "Thargoid Pulse Neutraliser V2 observes StopPlayedEvent");
     util.Accept({OnFootInputKind::Post,99,8000,3257270621u,0,8},true,false);
     const auto sfn = util.Sample(8100);
-    Check(sfn.high > 0.30f && sfn.left > 0.15f, "Thargoid Pulse Neutraliser V2 sustains harmonic counter-field");
+    Check(sfn.high > 0.20f && sfn.left > 0.09f, "Thargoid Pulse Neutraliser V2 sustains harmonic counter-field");
     util.Accept({OnFootInputKind::StopPlayedEvent,99,8200,3257270621u,0,8,1},true,false);
     Check(!edtrace::HapticNonzero(util.Sample(8205)), "StopPlayedEvent cancels active Neutraliser");
     // Point Defence Turret & newly added AX/Guardian/SLF hardpoints

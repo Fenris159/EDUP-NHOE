@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -265,10 +266,10 @@ std::string EventLine(const std::string& text,U32 event) {
 }
 }
 int wmain(int argc,wchar_t** argv) {
-  if (argc != 3) return 2;
-  verification_result_path = argv[2];
+  if (argc != 3 && argc != 4) return 2;
+  const bool menu_only_mode = argc == 4 && std::wcscmp(argv[2], L"menu-only") == 0;
+  verification_result_path = argv[argc - 1];
   try {
-    VerifySingleUseRequest(argv[1]);
     const Address image = Bits(GetModuleHandleW(nullptr));
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
@@ -280,7 +281,78 @@ int wmain(int argc,wchar_t** argv) {
     target.extended_addresses = {{Bits(&OwnedSetPos),Bits(&OwnedSetMultiPos),Bits(&OwnedSetState)}};
     for (std::size_t i = 0; i < target.extended_addresses.size(); ++i)
       std::memcpy(target.extended_signatures[i].data(),reinterpret_cast<const void*>(target.extended_addresses[i]),32);
-    target.observation_clock = &Clock; target.max_capture_ms = 600001;
+    target.observation_clock = &Clock;
+    if (menu_only_mode) {
+      target.max_capture_ms = 600000;
+      // Verify native-only menu_only startup path (no consumer, no capture):
+      // enables ONLY SetState (bit 8), tracks camera mute bitmask and session
+      // failsafes, supports live disable/re-enable, and upgrades cleanly to a
+      // live consumer without recreating hooks.
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS,
+            "pre-start camera mute enable failed");
+      Check(edtrace::StartOnFootEventCameraMuteControlledFixture(target) == ERROR_SUCCESS,
+            "menu-only controlled fixture start failed");
+      Check(edtrace::GetOnFootEventTraceStats().hook_mask == (1u << 8) &&
+            edtrace::OnFootEventTraceOwnsSetState(),
+            "menu-only start must enable only the SetState hook");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 1u &&
+            edtrace::GetOnFootEventTraceStats().camera_mute_mask == 1u,
+            "menu-only SetState hook tracks ShipYard mute bit");
+      // Pause/Game must NOT clear active ShipYard mute; MainGameflow=Menu and
+      // InLoadingScreen=True MUST clear all bits.
+      Check(call_set_state(3677675732u, 3092587493u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "MainGameflow=Pause preserves ShipYard mute");
+      Check(call_set_state(3677675732u, 702482391u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "MainGameflow=Game preserves ShipYard mute after pause resume");
+      Check(call_set_state(3677675732u, 2607556080u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "MainGameflow=Menu clears stale mute on exit to main menu");
+      Check(call_set_state(1112732945u, 1256264639u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == (1u << 3),
+            "External_VanityGUIVisible sets vanity bit in menu-only mode");
+      Check(call_set_state(1955047116u, 3053630529u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "InLoadingScreen=True clears stale mute on reload/mode switch");
+      // Live disable clears mask and disables SetState; live re-enable re-arms it!
+      Check(call_set_state(4275619030u, 2788831924u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "OutFitting sets mute bit before live disable");
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(false) == ERROR_SUCCESS &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 0u &&
+            edtrace::GetOnFootEventTraceStats().hook_mask == 0,
+            "live disabling camera mute clears mask and disables SetState hook");
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS &&
+            edtrace::GetOnFootEventTraceStats().hook_mask == (1u << 8) &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "live re-enabling camera mute re-arms SetState hook cleanly");
+      Check(call_set_state(2327735549u, 1845389165u) == 1 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == (1u << 2),
+            "re-armed SetState hook tracks Holo-Me Body");
+      // Repeated enable(true) (as during unrelated INI hot-reload) preserves active mask!
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS &&
+            edtrace::OnFootEventTraceCameraMuteMask() == (1u << 2),
+            "redundant enable(true) preserves active mute bitmask across INI reloads");
+      // Live upgrade from menu-only to full consumer works cleanly!
+      Check(edtrace::AttachOnFootEventConsumer(&Consume) == ERROR_SUCCESS &&
+            (edtrace::GetOnFootEventTraceStats().hook_mask & 0x1DFu) == 0x1DFu,
+            "AttachOnFootEventConsumer upgrades cleanly from menu-only startup");
+      const std::size_t before_posts = consumed;
+      PostEvent(1851848329u);
+      Check(consumed == before_posts + 1, "upgraded consumer receives live post events");
+      edtrace::ClearOnFootEventConsumer();
+      edtrace::OnFootEventTraceSetCameraMuteEnabled(false);
+      Check(edtrace::StopOnFootEventTrace() && edtrace::GetOnFootEventTraceStats().hook_mask == 0 &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "menu-only fixture shuts down cleanly");
+      Check(VerificationResult("PASS"), "menu-only result file failed");
+      std::puts("PASS menu-only startup, session failsafes, live toggle, and consumer upgrade");
+      return 0;
+    }
+    VerifySingleUseRequest(argv[1]);
+    target.max_capture_ms = 600001;
     Check(edtrace::StartOnFootEventTraceControlledFixture(target,argv[1]) == ERROR_INVALID_PARAMETER,"longer-than-ten-minute recording accepted");
     target.max_capture_ms = 600000;
     const auto missing_directory = std::wstring(argv[1]) + L"\\nonexistent";
@@ -370,8 +442,101 @@ int wmain(int argc,wchar_t** argv) {
       Check(consumed_parameters == before_params + 1,"global Supercruise_SCOInterference RTPC reaches consumer");
       Parameter(4196473400u,4.0f,778);
       Check(consumed_parameters == before_params + 2,"wheelsOnGround_selfVehicle RTPC reaches consumer");
+      // Unused Humanoid_speed (2410709172) must NOT be forwarded into the live queue.
+      Parameter(2410709172u,5.5f,778);
+      Check(consumed_parameters == before_params + 2,"unused Humanoid_speed RTPC is not forwarded to live consumer");
       const auto ext_stats = edtrace::GetOnFootEventTraceStats();
       Check(ext_stats.position_calls == 503 && ext_stats.state_calls == 2,"extended hook counters track calls accurately");
+
+      // Verify lock-free pull camera/menu mute bitmask across all 4 state groups
+      // (GUI_StationMenu, GUI_CarrierManagement, AvatarEditor, CameraMode),
+      // overlapping bitmask isolation, and session/death failsafes!
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS,
+            "enabling camera mute tracking failed");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=ShipYard enables mute");
+      Check(call_set_state(4275619030u, 482765745u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "GUI_StationMenu=Services disables mute");
+      Check(call_set_state(4275619030u, 2788831924u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=OutFitting enables mute");
+      Check(call_set_state(4275619030u, 2099012289u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "GUI_StationMenu=Services_Damaged keeps damaged station effects unmuted");
+      Check(call_set_state(4275619030u, 1776654749u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=FleetCarrier_Livery enables mute");
+      Check(call_set_state(4275619030u, 2112398805u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "GUI_StationMenu=FleetCarrier_Management clears mute");
+      Check(call_set_state(4275619030u, 1326657900u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=EngineersWorkshop_Home enables mute");
+      Check(call_set_state(4275619030u, 1783646919u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=EngineersWorkshop_Browse keeps mute");
+      Check(call_set_state(4275619030u, 3910977413u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "GUI_StationMenu=EngineersWorkshop_Results keeps mute");
+      Check(call_set_state(4275619030u, 3626256742u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "GUI_StationMenu=_NoStationMenu clears mute");
+      // Carrier 3D view vs static view
+      Check(call_set_state(545900802u, 2753618539u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u << 1),
+            "GUI_CarrierManagement=On_3dView enables mute");
+      Check(call_set_state(545900802u, 3131967384u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "GUI_CarrierManagement=On_StaticView clears mute");
+      // Holo-Me AvatarEditor overlapping with ShipYard
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard enables station-menu mute bit");
+      Check(call_set_state(2327735549u, 1845389165u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u | (1u << 2)),
+            "AvatarEditor=Body sets independent mute bit");
+      Check(call_set_state(2327735549u, 930712164u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "closing AvatarEditor keeps ShipYard mute active");
+      Check(call_set_state(4275619030u, 3626256742u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "closing ShipYard finally unmutes once all bits are clear");
+      Check(call_set_state(2327735549u, 2338792953u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u << 2),
+            "AvatarEditor=Shoulder enables mute");
+      Check(call_set_state(2327735549u, 930712164u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "AvatarEditor=Off clears mute");
+      // External Vanity camera vs gameplay exterior cameras + outside_station preservation
+      Check(call_set_state(1112732945u, 401894465u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "CameraMode=External_Turret stays unmuted");
+      Check(call_set_state(1112732945u, 62368970u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "CameraMode=External_Gunner stays unmuted");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard sets station-menu bit before vanity overlap");
+      Check(call_set_state(1112732945u, 893736375u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u | (1u << 3)),
+            "CameraMode=External_VanityGUIHidden sets vanity bit");
+      Check(call_set_state(3238956108u, 1639163599u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u << 3),
+            "player_location=outside_station clears ShipYard bit but preserves External_Vanity mute");
+      Check(call_set_state(1112732945u, 3253018038u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "CameraMode=Internal_Seat clears vanity bit (ShipYard was already cleared by outside_station)");
+      // Session/load/death failsafes
+      Check(call_set_state(1112732945u, 1256264639u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u << 3),
+            "CameraMode=External_VanityGUIVisible enables mute");
+      Check(call_set_state(1340660066u, 198343527u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "PlayerVesselShutdown=ShutDown failsafe clears all mute bits");
+      Check(call_set_state(1112732945u, 1256264639u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == (1u << 3),
+            "re-arm External_Vanity before death failsafe");
+      Check(call_set_state(1141615480u, 779278001u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "OnFootDeath=Death failsafe clears vanity mute bit");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard before GameTransition/Dead failsafes");
+      Check(call_set_state(3677675732u, 1802050790u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "MainGameflow=GameTransition clears stale mute");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard before Dead failsafe");
+      Check(call_set_state(3677675732u, 2044049779u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "MainGameflow=Dead clears stale mute");
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard before Dead_CQC failsafe");
+      Check(call_set_state(3677675732u, 1393337765u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "MainGameflow=Dead_CQC clears stale mute");
+      Check(call_set_state(0u, 2083421123u) == 2 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "failed SetState (result != 1) does not mutate camera mute mask");
+      // While consumer is attached, SetState remains hooked so disabling camera
+      // mute retention does NOT lose Wwise's latched menu state (allowing live
+      // MuteMenuCameras 1->0->1 toggles in ShipYard without waiting for a new SetState).
+      Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "ShipYard latched before camera-mute retention toggle");
+      Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(false) == ERROR_SUCCESS &&
+            edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+            "with SetState still hooked, shadow mute mask preserves live latched ShipYard state");
+      Check(call_set_state(4275619030u, 3626256742u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+            "leaving ShipYard while retention flag is false still clears shadow mute mask");
     }
 
     for (int i = 0; i < 2200; ++i) PostEvent(123456789u);
@@ -497,11 +662,23 @@ int wmain(int argc,wchar_t** argv) {
     Check(consumed == consumed_before_reattach + 1,
           "AttachOnFootEventConsumer did not forward live post after re-enabling hooks");
     edtrace::ClearOnFootEventConsumer();
+    Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS,
+          "re-enabling camera mute before consumer stop failed");
+    Check(edtrace::StopOnFootEventTrace(), "stop with camera mute active failed");
+    Check(edtrace::GetOnFootEventTraceStats().hook_mask == (1u << 8),
+          "camera mute must retain only the SetState hook when consumer is detached");
+    Check(call_set_state(4275619030u, 2083421123u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 1u,
+          "retained SetState hook still tracks ShipYard in native-only mode");
+    edtrace::OnFootEventTraceSetCameraMuteEnabled(false);
+    Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
+          "disabling camera mute clears mask and disables retained SetState hook");
     Check(edtrace::StopOnFootEventTrace(), "final hook shutdown after consumer re-attach failed");
     Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0, "hooks stayed enabled after second shutdown");
     Check(VerificationResult("PASS"),"result file failed"); std::puts("PASS bounded native impact recording and forwarding"); return 0;
   } catch (const std::exception& error) {
-    edtrace::ClearOnFootEventConsumer(); edtrace::StopOnFootEventTrace();
+    edtrace::ClearOnFootEventConsumer();
+    edtrace::OnFootEventTraceSetCameraMuteEnabled(false);
+    edtrace::StopOnFootEventTrace();
     VerificationResult(std::string("FAIL ")+error.what()); std::fprintf(stderr,"FAIL %s\n",error.what()); return 1;
   }
 }

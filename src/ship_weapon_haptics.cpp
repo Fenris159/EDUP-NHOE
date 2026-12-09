@@ -72,23 +72,23 @@ struct Shape {
 // not identify a trigger, and the pulse follows the same envelope as the grips.
 constexpr Shape kShapes[] = {
     {0, 60, {.15f,.25f,.25f,.25f}, {.09f,.15f,.12f,.12f}}, // Beam
-    {76, 0, {.36f,.28f,.45f,.45f}, {}},                    // Multicannon
+    {76, 0, {.32f,.24f,.34f,.34f}, {}},                    // Multicannon
     {65, 0, {.10f,.32f,.30f,.30f}, {}},                    // Pulse laser
     {85, 0, {.15f,.35f,.35f,.35f}, {}},                    // Burst laser
-    {135, 0, {.43f,.33f,.60f,.60f}, {}},                   // Plasma accelerator
+    {135, 0, {.40f,.30f,.46f,.46f}, {}},                   // Plasma accelerator
     {70, 0, {.16f,.32f,.35f,.35f}, {}},                    // Plasma repeater
     {120, 24, {.33f,.25f,.40f,.40f}, {}},                  // Missile
-    {195, 38, {.49f,.24f,.55f,.55f}, {}},                  // Torpedo
+    {195, 38, {.46f,.24f,.46f,.46f}, {}},                  // Torpedo
     {92, 0, {.28f,.23f,.45f,.45f}, {}},                    // Flak
-    {105, 0, {.45f,.36f,.55f,.55f}, {}},                   // Fragment cannon
+    {105, 0, {.42f,.32f,.44f,.44f}, {}},                   // Fragment cannon
     {115, 18, {.23f,.15f,.30f,.30f}, {}},                  // Mine
     {0, 65, {.08f,.14f,.12f,.12f}, {.04f,.08f,.06f,.06f}}, // Mining laser
     {100, 14, {.27f,.23f,.40f,.40f}, {}},                  // Seismic charge launcher
     {220, 18, {.24f,.42f,.18f,.18f}, {}},                  // Heat Sink Launcher (cryo vent + canister eject)
     {240, 20, {.28f,.40f,.24f,.24f}, {}},                  // Caustic Sink Launcher (acid purge + eject)
     {0, 40, {.12f,.32f,.10f,.10f}, {.08f,.22f,.06f,.06f}}, // Chaff Launcher (held metallic foil burst)
-    {320, 22, {.34f,.62f,.32f,.32f}, {}},                  // Electronic Countermeasure (EM shockwave)
-    {0, 75, {.24f,.38f,.18f,.18f}, {.18f,.28f,.14f,.14f}}, // Shutdown Field / Thargoid Pulse Neutraliser
+    {320, 22, {.30f,.50f,.26f,.26f}, {}},                  // Electronic Countermeasure (EM shockwave)
+    {0, 75, {.22f,.34f,.16f,.16f}, {.15f,.22f,.10f,.10f}}, // Shutdown Field / Thargoid Pulse Neutraliser
     {55, 0, {.10f,.24f}, {}},                              // Point Defence Turret (rapid hull chatter)
 };
 constexpr std::uint32_t kSizePercent[] = {65, 80, 100, 120, 140};

@@ -12,15 +12,15 @@ constexpr std::uint64_t kActiveWatchdogMs = 120000;
 struct Point { unsigned ms; float low, high; };
 // Uneven bursts on both motors settle as the ship stabilizes.
 constexpr std::array<Point, 20> kEngage{{
-    {0,0,0}, {30,.94f,.73f}, {90,.44f,.31f}, {150,.85f,.66f}, {215,.34f,.42f},
-    {282,.76f,.29f}, {365,.36f,.49f}, {459,.66f,.28f}, {517,.28f,.35f}, {624,.57f,.44f},
-    {746,.29f,.24f}, {843,.50f,.29f}, {948,.25f,.32f}, {1100,.43f,.24f}, {1240,.25f,.19f},
-    {1430,.34f,.22f}, {1615,.19f,.12f}, {1810,.23f,.15f}, {2100,.11f,.07f}, {2500,0,0},
+    {0,0,0}, {30,.62f,.48f}, {90,.29f,.20f}, {150,.56f,.44f}, {215,.22f,.28f},
+    {282,.50f,.19f}, {365,.24f,.32f}, {459,.44f,.18f}, {517,.18f,.23f}, {624,.38f,.29f},
+    {746,.19f,.16f}, {843,.33f,.19f}, {948,.16f,.21f}, {1100,.28f,.16f}, {1240,.16f,.13f},
+    {1430,.22f,.15f}, {1615,.13f,.08f}, {1810,.15f,.10f}, {2100,.07f,.05f}, {2500,0,0},
 }};
 // The high motor softens early while the low motor carries the slowdown.
 constexpr std::array<Point, 8> kDisengage{{
-    {0,0,0}, {80,.27f,.18f}, {180,.56f,.31f}, {390,.54f,.27f},
-    {850,.43f,.19f}, {1400,.26f,.095f}, {1980,.10f,.027f}, {2500,0,0},
+    {0,0,0}, {80,.20f,.14f}, {180,.42f,.24f}, {390,.40f,.20f},
+    {850,.32f,.14f}, {1400,.19f,.07f}, {1980,.08f,.02f}, {2500,0,0},
 }};
 
 template <std::size_t Size>
@@ -211,11 +211,16 @@ HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
       const float buffet_low = 0.82f + 0.18f * TriangleWave(elapsed, 170);
       const float buffet_high = 0.78f + 0.22f * TriangleWave(elapsed, 110);
       const float buffet_trig = 0.80f + 0.20f * TriangleWave(elapsed, 130);
+      // Keep impulse triggers quiet during routine SCO cruising (<= 0.75) and
+      // add only a subtle accent up to 0.08 at peak violent turbulence (> 0.75).
+      const float trig_env = interference_ > 0.75f
+          ? ((interference_ - 0.75f) / 0.25f) * 0.08f * buffet_trig
+          : 0.0f;
       const HapticFrame turbulence{
-          HapticUnit(0.36f * interference_ * buffet_low),
-          HapticUnit(0.30f * interference_ * buffet_high),
-          HapticUnit(0.16f * interference_ * buffet_trig),
-          HapticUnit(0.16f * interference_ * buffet_trig),
+          HapticUnit(0.24f * interference_ * buffet_low),
+          HapticUnit(0.20f * interference_ * buffet_high),
+          HapticUnit(trig_env),
+          HapticUnit(trig_env),
       };
       const float turb_scale = master * ClampScale(scales_.turbulence, 2.0f);
       result = HapticMaximum(result, ScaleFrame(turbulence, turb_scale));

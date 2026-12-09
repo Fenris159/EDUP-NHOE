@@ -398,13 +398,134 @@ int wmain(int argc, wchar_t** argv) {
     Check(wwise(1, &scaled_native) == 0, "native strength 0% mutes authored motors cleanly"); read(&snapshot);
     Check(snapshot.left == 0 && snapshot.right == 0, "native 0% produces exact zero output");
     edtrace::XInputOutputSetNativeStrength(1.0f, 1.0f);
+    // Mixer-stage [Comfort] limiter: caps native when ApplyToNative=1, tapers held
+    // native cues on ticks without new Wwise frames, and restores unmodified native
+    // live when ApplyToNative=0 or Enabled=0.
+    static std::uint64_t comfort_now_ms = 10000;
+    static std::uint32_t pull_mute_mask = 0;
+    const auto test_comfort_clock = []() noexcept -> std::uint64_t { return comfort_now_ms; };
+    const auto test_mute_query = []() noexcept -> std::uint32_t { return pull_mute_mask; };
+    edtrace::XInputOutputSetComfortClockForTest(test_comfort_clock);
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, true});
+    XINPUT_VIBRATION max_native{65535, 65535};
+    Check(wwise(1, &max_native) == 0, "comfort limiter caps full-scale native frame"); read(&snapshot);
+    Check(snapshot.left == 55704 && snapshot.right == 55704,
+          "ApplyToNative=1 enforces 85% PeakCeiling on native rumble");
+    // Tick-driven sustain taper of held native cue (NO new Wwise frames!)
+    comfort_now_ms = 11500;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 55704 && snapshot.right == 55704,
+          "held native cue stays at 85% PeakCeiling through 1.5 s grace window");
+    comfort_now_ms = 12500;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left >= 38300 && snapshot.left <= 38380 && snapshot.right == snapshot.left,
+          "held native cue tapers smoothly at 2.5 s midpoint via tick refresh");
+    comfort_now_ms = 13600;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 20971 && snapshot.right == 20971,
+          "held native cue settles at 32% sustain ceiling without new Wwise frames");
+    // Live ApplyToNative 1->0 restores raw 65535 immediately on next tick without a Wwise frame
+    edtrace::XInputOutputSetComfortConfig({true, false, true, 0.85f, 0.32f, 0.18f, true});
+    comfort_now_ms = 13620;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 65535 && snapshot.right == 65535,
+          "live ApplyToNative=0 immediately restores raw native output on next tick");
+    // Live ApplyToNative 0->1 resets stale load and enforces fresh 85% PeakCeiling (not 32%)
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, true});
+    comfort_now_ms = 13640;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 55704 && snapshot.right == 55704,
+          "live ApplyToNative 0->1 resets load and re-applies PeakCeiling on next tick");
+    // Live Enabled 1->0 immediately restores raw 65535 on next tick without a Wwise frame
+    edtrace::XInputOutputSetComfortConfig({false, true, true, 0.85f, 0.32f, 0.18f, true});
+    comfort_now_ms = 13660;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 65535 && snapshot.right == 65535,
+          "live Enabled=0 immediately restores raw native output on next tick");
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, true});
+    XINPUT_VIBRATION below_cap{12345, 54321};
+    Check(wwise(1, &below_cap) == 0, "comfort limiter passes sub-ceiling native frame"); read(&snapshot);
+    Check(snapshot.left == 12345 && snapshot.right == 54321 &&
+          snapshot.pointer == reinterpret_cast<ULONG_PTR>(&below_cap),
+          "sub-ceiling native words and pointer stay exact with comfort enabled");
+    edtrace::XInputOutputSetComfortConfig({true, false, true, 0.85f, 0.32f, 0.18f, true});
+    Check(wwise(1, &max_native) == 0, "ApplyToNative=0 passes full-scale native frame"); read(&snapshot);
+    Check(snapshot.left == 65535 && snapshot.right == 65535,
+          "ApplyToNative=0 restores 100% unmodified native output");
+    Check(wwise(1, &zero) == 0, "clear native before added comfort cap test");
+    edtrace::XInputOutputSetOnFootFrame({1.0f, 1.0f, 0, 0}, true); read(&snapshot);
+    Check(snapshot.left == 55704 && snapshot.right == 55704,
+          "ApplyToNative=0 still enforces 85% PeakCeiling on added haptics");
+    edtrace::XInputOutputSetOnFootFrame({}, true);
+    // Camera/menu mute combined with ComfortLimiter + pull-based query + MuteMenuCameras toggle
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, true});
+    edtrace::XInputOutputSetCameraMuteQuery(test_mute_query);
+    comfort_now_ms = 20000;
+    Check(wwise(1, &max_native) == 0, "native starts hot before pull-mute + comfort test");
+    comfort_now_ms = 23600;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 20971 && snapshot.right == 20971, "held native tapered before pull-mute");
+    pull_mute_mask = 1u;
+    Check(edtrace::XInputOutputCameraMuted(), "pull query reports camera mute active");
+    comfort_now_ms = 23620;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "pull-based camera mute silences comfort-limited native rumble immediately");
+    // Live MuteMenuCameras=0 overrides active camera mute and restores fresh comfort headroom
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, false});
+    Check(!edtrace::XInputOutputCameraMuted(), "MuteMenuCameras=0 disables camera mute");
+    comfort_now_ms = 23640;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 55704 && snapshot.right == 55704,
+          "MuteMenuCameras=0 restores comfort-capped native with reset fatigue headroom");
+    // Re-enabling MuteMenuCameras=1 while mask is still nonzero immediately re-mutes
+    edtrace::XInputOutputSetComfortConfig({true, true, true, 0.85f, 0.32f, 0.18f, true});
+    Check(edtrace::XInputOutputCameraMuted(), "MuteMenuCameras=1 re-activates camera mute");
+    comfort_now_ms = 23660;
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "re-enabling MuteMenuCameras=1 immediately silences active native rumble");
+    pull_mute_mask = 0u;
+    edtrace::XInputOutputSetCameraMuteQuery(nullptr);
+    edtrace::XInputOutputSetComfortClockForTest(nullptr);
+    edtrace::XInputOutputSetComfortConfig({false, true, true, 0.85f, 0.32f, 0.18f, true});
+    // Station menu mute (ShipYard / OutFitting / GameStore): silences both active native
+    // and added output immediately, avoids redundant zero writes, handles unready transitions,
+    // and resumes cleanly on exit.
+    XINPUT_VIBRATION hangar_loop{22000, 18000};
+    Check(wwise(1, &hangar_loop) == 0, "hangar rumble starts before station menu mute"); read(&snapshot);
+    Check(snapshot.left == 22000 && snapshot.right == 18000, "hangar rumble active before mute");
+    edtrace::XInputOutputSetStationMenuMute(true);
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "entering ShipYard/OutFitting immediately silences already-active native rumble");
+    const auto muted_calls = snapshot.set_calls;
+    edtrace::XInputOutputSetOnFootFrame({.60f, .50f, .40f, .40f}, true); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0 && snapshot.set_calls == muted_calls,
+          "added cues stay silent and do not spam zero writes while station menu mute is active");
+    Check(wwise(1, &hangar_loop) == 0, "native frame during station menu mute stays silent"); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "incoming Wwise native frames are muted during ShipYard/OutFitting");
+    // Mute toggled while route is not ready must still hold once route becomes ready
+    edtrace::XInputOutputSetStationMenuMute(false);
+    edtrace::XInputOutputSetReady(false, true, true);
+    edtrace::XInputOutputSetStationMenuMute(true);
+    edtrace::XInputOutputSetReady(true, true, true);
+    Check(wwise(1, &hangar_loop) == 0, "native frame after unready->ready with mute active stays silent"); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,
+          "mute engaged while route was unready stays active after readiness returns");
+    edtrace::XInputOutputSetOnFootFrame({}, true);
+    edtrace::XInputOutputSetStationMenuMute(false);
+    edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+    Check(snapshot.left == 22000 && snapshot.right == 18000,
+          "closing ShipYard/OutFitting restores ongoing native rumble");
     Check(wwise(1,&zero) == 0,"authored stop after travel pulse");
     edtrace::StartOnFootFeedback(.5f,true,.5f,true,nullptr,nullptr,true,.5f);
     // Verify native Wwise SCO works directly with OnFoot and ShipCombat disabled!
     edtrace::TickOnFootFeedback(false,890,{},false,true);
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Switch,7700,890,1615599055u,2077084437u,0,1,0});
     edtrace::TickOnFootFeedback(false,920,{},false,true); read(&snapshot);
-    Check(snapshot.left > 30000 && snapshot.right > 23000,
+    Check(snapshot.left > 19500 && snapshot.right > 15000,
           "native Wwise SCOBoost=Warmup reaches output at configured strength with OnFoot and ShipCombat off");
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,7700,925,1436387846u,0,1,0,0});
     edtrace::TickOnFootFeedback(false,925,{},false,true); read(&snapshot);
@@ -427,12 +548,12 @@ int wmain(int argc, wchar_t** argv) {
     Check(snapshot.left == 0 && snapshot.right == 0,"queued native release reaches the physical-output boundary");
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1100,1200,3666194424,0,1,0,0});
     edtrace::TickOnFootFeedback(true,1212); read(&snapshot);
-    Check(snapshot.left == 19660 && snapshot.right == 13107,"queued jetpack ignition reaches output at configured strength");
+    Check(snapshot.left == 15073 && snapshot.right == 9830,"queued jetpack ignition reaches output at configured strength");
     edtrace::TickOnFootFeedback(true,1290); read(&snapshot);
-    Check(snapshot.left == 9830 && snapshot.right == 5242,"queued jetpack sustained state reaches output");
+    Check(snapshot.left == 7208 && snapshot.right == 4259,"queued jetpack sustained state reaches output");
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1100,1300,3666194431,0,1,0,0});
     edtrace::TickOnFootFeedback(true,1350); read(&snapshot);
-    Check(snapshot.left == 4915 && snapshot.right == 2621,"queued jetpack cutoff fades at output");
+    Check(snapshot.left == 3604 && snapshot.right == 2129,"queued jetpack cutoff fades at output");
     edtrace::TickOnFootFeedback(true,1400); read(&snapshot);
     Check(snapshot.left == 0 && snapshot.right == 0,"queued jetpack cutoff ends at output");
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Register,1200,1500,0,0,0,1,0});
@@ -452,15 +573,20 @@ int wmain(int argc, wchar_t** argv) {
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1840,1497268741,0,0,1,1});
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1840,103566125,0,0,1,1});
     edtrace::TickOnFootFeedback(false,1840);
-    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1850,2410709172,0,0,1,6});
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1850,1913340400,0,0,1,6});
     edtrace::TickOnFootFeedback(true,1860);
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1400,1870,63371630,0,1,0,0});
     edtrace::TickOnFootFeedback(true,1870); read(&snapshot);
-    Check(snapshot.left == 0 && snapshot.right == 0,"queued inactive speed cannot enable running after focus regain");
-    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1880,2410709172,0,0,1,6});
+    Check(snapshot.left == 0 && snapshot.right == 0,"queued inactive sprint locomotion cannot enable footsteps after focus regain");
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1875,1913340400,0,0,1,10});
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1875,2410709172,0,0,1,6});
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1400,1875,63371630,0,1,0,0});
+    edtrace::TickOnFootFeedback(true,1875); read(&snapshot);
+    Check(snapshot.left == 0 && snapshot.right == 0,"concourse walk/jog locomotion and speed stay silent");
+    edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Parameter,1400,1880,1913340400,0,0,1,6});
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1400,1880,63371630,0,1,0,0});
     edtrace::TickOnFootFeedback(true,1880); read(&snapshot);
-    Check(snapshot.left == 2621 && snapshot.right == 1966,"fresh foreground running metadata restores contact feedback");
+    Check(snapshot.left == 5242 && snapshot.right == 2949,"fresh foreground sprint locomotion restores contact feedback");
     edtrace::TickOnFootFeedback(false,1940);
     edtrace::QueueOnFootInput({edtrace::OnFootInputKind::Post,1100,1950,1697380579,0,1,0,0});
     edtrace::TickOnFootFeedback(true,1960); read(&snapshot);
@@ -517,12 +643,12 @@ int wmain(int argc, wchar_t** argv) {
     Check(snapshot.left == 0 && snapshot.right == 0,"multicannon spool is quiet before its shot");
     ship({Kind::Post,hardpoint,2400,1489337830,0,1});
     edtrace::TickOnFootFeedback(false,2400,{},true); read(&snapshot);
-    Check(snapshot.left == 9437 && snapshot.right == 7339,"small multicannon delivers a pulse on its shot cue");
+    Check(snapshot.left == 8388 && snapshot.right == 6291,"small multicannon delivers a pulse on its shot cue");
     edtrace::TickOnFootFeedback(false,3230,{},true); read(&snapshot);
     Check(snapshot.left == 0 && snapshot.right == 0,"multicannon pulse ends during a pause");
     ship({Kind::Post,hardpoint,3240,1489337830,0,1});
     edtrace::TickOnFootFeedback(false,3240,{},true); read(&snapshot);
-    Check(snapshot.left == 9437 && snapshot.right == 7339,"later shots can resume during the same multicannon hold");
+    Check(snapshot.left == 8388 && snapshot.right == 6291,"later shots can resume during the same multicannon hold");
     ship({Kind::Post,hardpoint,3260,909378176,0,1});
     ship({Kind::Post,hardpoint,3290,1489337830,0,1});
     edtrace::TickOnFootFeedback(false,3290,{},true); read(&snapshot);

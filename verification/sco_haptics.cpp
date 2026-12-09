@@ -57,7 +57,7 @@ int main() {
   const auto first_peak = sco.Sample(1330);
   const auto dip = sco.Sample(1390);
   const auto second_peak = sco.Sample(1450);
-  Check(first_peak.low > .80f && dip.low < .6f && second_peak.low > dip.low + .25f,
+  Check(first_peak.low > .58f && dip.low < .35f && second_peak.low > dip.low + .25f,
         "Warmup engagement begins with distinct uneven jolts");
 
   // Warmup -> Engage must NOT restart the 2.5 s surge.
@@ -72,15 +72,22 @@ int main() {
   Frame(sco.Sample(3930), 0, 0, "repeated Engage switch cannot restart the surge");
 
   // Global Supercruise_SCOInterference RTPC (object == UINT64_MAX) drives dynamic turbulence!
+  // Routine cruising interference (<= 0.75) keeps impulse triggers quiet to avoid finger fatigue.
+  ScoInterference(sco, 0.5f, 3940);
+  const auto turb_cruise = sco.Sample(3945);
+  Check(turb_cruise.low > .08f && turb_cruise.high > .06f &&
+        turb_cruise.left == 0.0f && turb_cruise.right == 0.0f,
+        "routine SCO cruising keeps impulse triggers quiet while grips buffet");
   ScoInterference(sco, 0.8f, 3950);
   const auto turb = sco.Sample(3960);
-  Check(turb.low > .20f && turb.high > .18f && turb.left > .08f && turb.right > .08f,
-        "global Supercruise_SCOInterference RTPC adds dynamic turbulence while SCO is active");
+  Check(turb.low > .15f && turb.high > .12f && turb.left > .01f && turb.right > .01f,
+        "global Supercruise_SCOInterference RTPC adds dynamic turbulence and subtle peak trigger accent above 0.75");
   // Also supports 0..100 scale cleanly & modulates low/high asynchronously across periods
   ScoInterference(sco, 100.0f, 3970);
   const auto turb_max = sco.Sample(3980);
   const auto turb_later = sco.Sample(4035);
-  Check(turb_max.low > turb.low && turb_max.low <= 0.37f, "interference normalizes 0..100 domain safely");
+  Check(turb_max.low > turb.low && turb_max.low <= 0.25f && turb_max.left <= 0.085f,
+        "interference normalizes 0..100 domain safely within ergonomic sustain limits");
   Check(std::fabs((turb_max.low / turb_max.high) - (turb_later.low / turb_later.high)) > 0.02f,
         "asymmetric turbulence modulates low and high motors out of phase");
   // Once 0..100 scale is latched (> 1.5), a low percentage like 1.0 stays 1% (not 100%).
@@ -131,7 +138,7 @@ int main() {
   Frame(sco.Sample(7050), 0, 0, "focus regain does not replay old surge or stale interference");
   // Disengaging after focus regain still plays the smooth slowdown cleanly!
   ScoSwitch(sco, ody::kSwScoDisengage, 7100);
-  Check(sco.Sample(7280).low > 0.50f, "disengaging after focus regain still delivers smooth slowdown");
+  Check(sco.Sample(7280).low > 0.38f, "disengaging after focus regain still delivers smooth slowdown");
 
   // Abrupt Active -> Idle without Disengage cancels cleanly without playing slowdown.
   sco.Reset();

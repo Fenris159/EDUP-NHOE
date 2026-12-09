@@ -52,6 +52,29 @@ bool gamepad_focused = true;
 bool explicit_quiet_mode = false;
 std::atomic<bool> fallback_active{false};
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
+std::atomic<bool> station_menu_muted{false};
+std::atomic<bool> mute_menu_cameras_enabled{true};
+std::atomic<CameraMuteMaskQuery> camera_mute_query{nullptr};
+std::atomic<ComfortClock> comfort_clock{nullptr};
+// Standalone XInputOutput starts with comfort limiting disabled until runtime
+// configuration applies [Comfort] from nhoe.ini via XInputOutputSetComfortConfig.
+ComfortLimiter comfort_limiter{ComfortConfig{false, true, true, 0.85f, 0.32f, 0.18f, true}};
+XINPUT_VIBRATION last_dispatched_main{};
+float last_dispatched_left = 0, last_dispatched_right = 0;
+bool last_dispatched_valid = false;
+bool comfort_config_dirty = false;
+bool last_mixed_menu_muted = false;
+
+std::uint64_t ComfortNowMs() noexcept {
+  const auto fn = comfort_clock.load(std::memory_order_acquire);
+  return fn ? fn() : GetTickCount64();
+}
+bool EffectiveMenuMuted() noexcept {
+  if (!mute_menu_cameras_enabled.load(std::memory_order_acquire)) return false;
+  if (station_menu_muted.load(std::memory_order_acquire)) return true;
+  const auto query = camera_mute_query.load(std::memory_order_acquire);
+  return query && query() != 0u;
+}
 
 WORD Word(float value) noexcept { return static_cast<WORD>(HapticUnit(value) * 65535.0f); }
 WORD ScaleWord(WORD value, float scale) noexcept {
@@ -61,7 +84,14 @@ WORD ScaleWord(WORD value, float scale) noexcept {
   return scaled >= 65535.0f ? 65535 : static_cast<WORD>(scaled + 0.5f);
 }
 struct Mixed { XINPUT_VIBRATION main{}; float left = 0, right = 0; bool override_output = false; };
-Mixed Mix() noexcept {
+Mixed Mix(std::uint64_t now_ms, bool menu_muted) noexcept {
+  if (menu_muted) {
+    comfort_limiter.Reset();
+    const bool native_modified = authored_request.wLeftMotorSpeed != 0 ||
+                                 authored_request.wRightMotorSpeed != 0 ||
+                                 authored_left > 0.0f || authored_right > 0.0f;
+    return {{0, 0}, 0.0f, 0.0f, HapticNonzero(onfoot_frame) || native_modified};
+  }
   const float main_scale = native_main_scale.load(std::memory_order_acquire);
   const float trigger_scale = native_trigger_scale.load(std::memory_order_acquire);
   const WORD authored_low = ScaleWord(authored_request.wLeftMotorSpeed, main_scale);
@@ -69,14 +99,32 @@ Mixed Mix() noexcept {
   const float authored_l = trigger_scale == 1.0f ? HapticUnit(authored_left) : HapticUnit(authored_left * trigger_scale);
   const float authored_r = trigger_scale == 1.0f ? HapticUnit(authored_right) : HapticUnit(authored_right * trigger_scale);
   const WORD low = Word(onfoot_frame.low), high = Word(onfoot_frame.high);
-  const WORD out_low = low > authored_low ? low : authored_low;
-  const WORD out_high = high > authored_high ? high : authored_high;
+  const WORD raw_low = low > authored_low ? low : authored_low;
+  const WORD raw_high = high > authored_high ? high : authored_high;
+  const float raw_l = HapticUnit(onfoot_frame.left) > authored_l ? HapticUnit(onfoot_frame.left) : authored_l;
+  const float raw_r = HapticUnit(onfoot_frame.right) > authored_r ? HapticUnit(onfoot_frame.right) : authored_r;
+  WORD out_low = raw_low;
+  WORD out_high = raw_high;
+  float out_l = raw_l;
+  float out_r = raw_r;
+  if (comfort_limiter.Enabled()) {
+    const HapticFrame authored_f{
+        static_cast<float>(authored_low) / 65535.0f,
+        static_cast<float>(authored_high) / 65535.0f,
+        authored_l,
+        authored_r,
+    };
+    const HapticFrame limited = comfort_limiter.Apply(authored_f, onfoot_frame, now_ms);
+    const float raw_low_f = static_cast<float>(raw_low) / 65535.0f;
+    const float raw_high_f = static_cast<float>(raw_high) / 65535.0f;
+    out_low = limited.low < raw_low_f - 1e-6f ? Word(limited.low) : raw_low;
+    out_high = limited.high < raw_high_f - 1e-6f ? Word(limited.high) : raw_high;
+    out_l = limited.left;
+    out_r = limited.right;
+  }
   const bool native_modified = out_low != authored_request.wLeftMotorSpeed ||
                                out_high != authored_request.wRightMotorSpeed;
-  return {{out_low, out_high},
-          HapticUnit(onfoot_frame.left) > authored_l ? HapticUnit(onfoot_frame.left) : authored_l,
-          HapticUnit(onfoot_frame.right) > authored_r ? HapticUnit(onfoot_frame.right) : authored_r,
-          HapticNonzero(onfoot_frame) || native_modified};
+  return {{out_low, out_high}, out_l, out_r, HapticNonzero(onfoot_frame) || native_modified};
 }
 
 // Slot 1 can also be used by unrelated callers. Serialize its native writes
@@ -274,8 +322,16 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   if (managed && known) {
     // Preserve Frontier's native <= 0.05 converter noise floor so distant
     // sub-cutoff ambient/exterior NPC bleed stays silent when docked.
+    const bool menu_muted = EffectiveMenuMuted();
     authored_request = snapshot;
-    authored_left = mixed.left; authored_right = mixed.right; mixed = Mix();
+    authored_left = mixed.left; authored_right = mixed.right;
+    mixed = Mix(ComfortNowMs(), menu_muted);
+    last_mixed_menu_muted = menu_muted;
+    last_dispatched_main = mixed.main;
+    last_dispatched_left = mixed.left;
+    last_dispatched_right = mixed.right;
+    last_dispatched_valid = true;
+    comfort_config_dirty = false;
   }
   selected_request_known = known; selected_request = mixed.main; selected_left = mixed.left; selected_right = mixed.right;
   selected_override = managed && known && mixed.override_output;
@@ -306,6 +362,15 @@ DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t s
   if (!verified || !image || !max_return_rva || size <= max_return_rva || !target) return ERROR_REVISION_MISMATCH;
   if (original.load()) return ERROR_ALREADY_INITIALIZED;
   shutdown_mute = wwise_original_active = false;
+  AcquireSRWLockExclusive(&mixer_lock);
+  comfort_limiter.Reset();
+  station_menu_muted.store(false, std::memory_order_release);
+  mute_menu_cameras_enabled.store(comfort_limiter.MuteMenuCameras(), std::memory_order_release);
+  last_mixed_menu_muted = false;
+  last_dispatched_main = {}; last_dispatched_left = 0; last_dispatched_right = 0;
+  last_dispatched_valid = false;
+  comfort_config_dirty = false;
+  ReleaseSRWLockExclusive(&mixer_lock);
   main_image = image; main_size = size;
   active_return_rvas = resolved_returns;
 #ifdef ED_CROSSOVER_COMPAT
@@ -380,6 +445,8 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   if(mixed_mac_generation!=generation) {
     mixed_mac_generation=generation;
     authored_request={};authored_left=0;authored_right=0;onfoot_frame={};
+    comfort_limiter.Reset();
+    last_dispatched_main={};last_dispatched_left=0;last_dispatched_right=0;last_dispatched_valid=false;
   }
   const bool mac_owned=MacOutputBlocksFallback();
   // Backend handoff and output submissions share the mixer's order. Native
@@ -396,6 +463,13 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   const bool enabled = base_ready && controller_connected;
 #endif
   ready.store(enabled, std::memory_order_release);
+  if (!enabled || !focused) {
+    comfort_limiter.Reset();
+    last_dispatched_main = {}; last_dispatched_left = 0; last_dispatched_right = 0;
+    last_dispatched_valid = false;
+    last_mixed_menu_muted = false;
+    comfort_config_dirty = false;
+  }
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
   if ((!enabled || !focused) && fallback_active.load(std::memory_order_acquire)) {
     XINPUT_VIBRATION zero{};
@@ -439,8 +513,37 @@ void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   // Supplemental disable/fault removes only its contribution. Global route
   // cancellation clears authored state in SetReady under this same lock.
   const bool current = HapticNonzero(onfoot_frame);
-  Mixed mixed = route_ready ? Mix() : Mixed{};
-  if (!previous && !current) { ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming); return; }
+  const bool menu_muted = EffectiveMenuMuted();
+  const bool mute_changed = route_ready && (menu_muted != last_mixed_menu_muted);
+  const bool authored_active = authored_request.wLeftMotorSpeed || authored_request.wRightMotorSpeed ||
+                               authored_left > 0 || authored_right > 0;
+  const bool comfort_refresh = route_ready && !menu_muted && authored_active &&
+                               (comfort_config_dirty || (comfort_limiter.Enabled() && comfort_limiter.ApplyToNative()));
+  if (!previous && !current && !comfort_refresh && !mute_changed) {
+    comfort_config_dirty = false;
+    ReleaseSRWLockExclusive(&mixer_lock);
+    SetLastError(incoming);
+    return;
+  }
+  Mixed mixed = route_ready ? Mix(ComfortNowMs(), menu_muted) : Mixed{};
+  if (route_ready) last_mixed_menu_muted = menu_muted;
+  comfort_config_dirty = false;
+  if ((!previous && !current) || (route_ready && menu_muted)) {
+    const bool changed = !last_dispatched_valid ||
+                         mixed.main.wLeftMotorSpeed != last_dispatched_main.wLeftMotorSpeed ||
+                         mixed.main.wRightMotorSpeed != last_dispatched_main.wRightMotorSpeed ||
+                         std::fabs(mixed.left - last_dispatched_left) > 0.001f ||
+                         std::fabs(mixed.right - last_dispatched_right) > 0.001f;
+    if (!changed) {
+      ReleaseSRWLockExclusive(&mixer_lock);
+      SetLastError(incoming);
+      return;
+    }
+  }
+  last_dispatched_main = mixed.main;
+  last_dispatched_left = mixed.left;
+  last_dispatched_right = mixed.right;
+  last_dispatched_valid = route_ready;
   const bool saved_known = selected_request_known, saved_override = selected_override;
   const auto saved_request = selected_request; const float saved_left = selected_left, saved_right = selected_right;
   selected_request_known = true; selected_override = true; selected_request = mixed.main;
@@ -449,8 +552,9 @@ void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   SetLastError(incoming);
   DispatchOwnedMotor(&SelectedOutput, true, true, Writer::OnFoot, 0, &mixed.main, true, mixed.main, nullptr, nullptr, triggers);
   selected_request_known = saved_known; selected_override = saved_override; selected_request = saved_request;
+  selected_left = saved_left; selected_right = saved_right;
   ReleaseSRWLockExclusive(&mixer_lock);
-  selected_left = saved_left; selected_right = saved_right; SetLastError(incoming);
+  SetLastError(incoming);
 }
 void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexcept {
   const auto clamp = [](float v) noexcept {
@@ -458,5 +562,34 @@ void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexce
   };
   native_main_scale.store(clamp(main_scale), std::memory_order_release);
   native_trigger_scale.store(clamp(trigger_scale), std::memory_order_release);
+}
+void XInputOutputSetComfortConfig(const ComfortConfig& config) noexcept {
+  const DWORD incoming = GetLastError();
+  AcquireSRWLockExclusive(&mixer_lock);
+  comfort_limiter.SetConfig(config);
+  mute_menu_cameras_enabled.store(comfort_limiter.MuteMenuCameras(), std::memory_order_release);
+  comfort_config_dirty = true;
+  ReleaseSRWLockExclusive(&mixer_lock);
+  SetLastError(incoming);
+}
+ComfortConfig XInputOutputGetComfortConfig() noexcept {
+  const DWORD incoming = GetLastError();
+  AcquireSRWLockExclusive(&mixer_lock);
+  const ComfortConfig copy = comfort_limiter.Config();
+  ReleaseSRWLockExclusive(&mixer_lock);
+  SetLastError(incoming);
+  return copy;
+}
+void XInputOutputSetCameraMuteQuery(CameraMuteMaskQuery query) noexcept {
+  camera_mute_query.store(query, std::memory_order_release);
+}
+void XInputOutputSetStationMenuMute(bool muted) noexcept {
+  station_menu_muted.store(muted, std::memory_order_release);
+}
+bool XInputOutputCameraMuted() noexcept {
+  return EffectiveMenuMuted();
+}
+void XInputOutputSetComfortClockForTest(ComfortClock clock) noexcept {
+  comfort_clock.store(clock, std::memory_order_release);
 }
 }

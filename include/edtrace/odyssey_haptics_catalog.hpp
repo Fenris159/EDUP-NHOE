@@ -136,6 +136,149 @@ constexpr std::uint32_t kStCzAsphyxiationDeath = 3392158511u;
 constexpr std::uint32_t kStPlayerVesselShutdown = 1340660066u;
 constexpr std::uint32_t kStShutDown = 198343527u;
 
+// Verified in EliteDangerous64.exe (0x144262ee0, 0x141f331b0, 0x141f21a60, 0x1441df4a0,
+// 0x14425f7f0, 0x1447acd30, 0x143e16df0, 0x143e28ad0, 0x14484ec70):
+// Frontier mutes native Motion195 root 373542019 (-108 dB) for GUI_StationMenu == GameStore
+// while leaving other preview/external cameras unmuted despite moving Wwise listener 1 out
+// of the cockpit/body. Keep Services, Services_Damaged, FleetCarrier_Management, and active
+// gameplay cameras (Internal_Seat, External_Turret, External_Gunner) unmuted.
+constexpr std::uint32_t kStGuiStationMenu = 4275619030u;                   // GUI_StationMenu (0xfed8c4d6)
+constexpr std::uint32_t kStNoStationMenu = 3626256742u;                    // _NoStationMenu
+constexpr std::uint32_t kStStationMenuNone = 748895195u;                   // None
+constexpr std::uint32_t kStStationMenuShipYard = 2083421123u;              // ShipYard
+constexpr std::uint32_t kStStationMenuOutFitting = 2788831924u;            // OutFitting
+constexpr std::uint32_t kStStationMenuGameStore = 3925557546u;             // GameStore
+constexpr std::uint32_t kStStationMenuFleetCarrierLivery = 1776654749u;    // FleetCarrier_Livery
+constexpr std::uint32_t kStStationMenuFleetCarrierMgmt = 2112398805u;      // FleetCarrier_Management
+constexpr std::uint32_t kStStationMenuEngineersHome = 1326657900u;         // EngineersWorkshop_Home
+constexpr std::uint32_t kStStationMenuEngineersBrowse = 1783646919u;       // EngineersWorkshop_Browse
+constexpr std::uint32_t kStStationMenuEngineersResults = 3910977413u;      // EngineersWorkshop_Results
+constexpr std::uint32_t kStStationMenuServices = 482765745u;               // Services
+constexpr std::uint32_t kStStationMenuServicesDamaged = 2099012289u;       // Services_Damaged
+
+constexpr std::uint32_t kStGuiCarrierManagement = 545900802u;              // GUI_CarrierManagement
+constexpr std::uint32_t kStCarrierMgmtOn3dView = 2753618539u;              // On_3dView
+constexpr std::uint32_t kStCarrierMgmtOnStaticView = 3131967384u;          // On_StaticView
+constexpr std::uint32_t kStCarrierMgmtOff = 930712164u;                    // Off
+
+constexpr std::uint32_t kStAvatarEditor = 2327735549u;                     // AvatarEditor
+constexpr std::uint32_t kStAvatarEditorOff = 930712164u;                   // Off
+constexpr std::uint32_t kStAvatarEditorBody = 1845389165u;                 // Body
+constexpr std::uint32_t kStAvatarEditorShoulder = 2338792953u;             // Shoulder
+
+constexpr std::uint32_t kStCameraMode = 1112732945u;                       // CameraMode
+constexpr std::uint32_t kStCameraInternalSeat = 3253018038u;               // Internal_Seat
+constexpr std::uint32_t kStCameraExternalTurret = 401894465u;              // External_Turret
+constexpr std::uint32_t kStCameraExternalGunner = 62368970u;               // External_Gunner
+constexpr std::uint32_t kStCameraExternalVanityVisible = 1256264639u;      // External_VanityGUIVisible
+constexpr std::uint32_t kStCameraExternalVanityHidden = 893736375u;        // External_VanityGUIHidden
+constexpr std::uint32_t kStCameraExternalVanityLostVisible = 3577361756u;  // External_VanityCamSignalLostGUIVisible
+constexpr std::uint32_t kStCameraExternalVanityLostHidden = 668109374u;    // External_VanityCamSignalLostGUIHidden
+
+// Verified in EliteDangerous64.exe (0x1440c8c20 + table 0x145ea1880, 0x1441dfe70):
+// Session lifecycle failsafes so exiting to menu, loading screens, mode switches,
+// or death never leave a stale menu/camera mute bit set on reload.
+constexpr std::uint32_t kStMainGameflow = 3677675732u;                     // MainGameflow
+constexpr std::uint32_t kStMainGameflowMenu = 2607556080u;                 // Menu
+constexpr std::uint32_t kStMainGameflowGame = 702482391u;                  // Game
+constexpr std::uint32_t kStMainGameflowGameTransition = 1802050790u;       // GameTransition
+constexpr std::uint32_t kStMainGameflowPausePrePause = 1193991715u;        // Pause_PrePause
+constexpr std::uint32_t kStMainGameflowPause = 3092587493u;                // Pause
+constexpr std::uint32_t kStMainGameflowDead = 2044049779u;                 // Dead
+constexpr std::uint32_t kStMainGameflowDeadCqc = 1393337765u;              // Dead_CQC
+
+constexpr std::uint32_t kStInLoadingScreen = 1955047116u;                  // InLoadingScreen
+constexpr std::uint32_t kStLoadingTrue = 3053630529u;                      // True
+constexpr std::uint32_t kStLoadingFalse = 2452206122u;                     // False
+
+constexpr bool IsMutedStationMenuState(std::uint32_t state) noexcept {
+  return state == kStStationMenuShipYard ||
+         state == kStStationMenuOutFitting ||
+         state == kStStationMenuGameStore ||
+         state == kStStationMenuFleetCarrierLivery ||
+         state == kStStationMenuEngineersHome ||
+         state == kStStationMenuEngineersBrowse ||
+         state == kStStationMenuEngineersResults;
+}
+
+constexpr bool IsMutedAvatarEditorState(std::uint32_t state) noexcept {
+  return state == kStAvatarEditorBody || state == kStAvatarEditorShoulder;
+}
+
+constexpr bool IsExternalVanityCameraState(std::uint32_t state) noexcept {
+  return state == kStCameraExternalVanityVisible ||
+         state == kStCameraExternalVanityHidden ||
+         state == kStCameraExternalVanityLostVisible ||
+         state == kStCameraExternalVanityLostHidden;
+}
+
+constexpr bool IsCameraMuteSessionResetState(std::uint32_t group, std::uint32_t state) noexcept {
+  if (group == kStMainGameflow) {
+    // Keep Pause / Pause_PrePause / Game untouched so opening the pause menu
+    // inside ShipYard or Vanity Camera preserves muting when resumed.
+    return state == kStMainGameflowMenu ||
+           state == kStMainGameflowGameTransition ||
+           state == kStMainGameflowDead ||
+           state == kStMainGameflowDeadCqc;
+  }
+  if (group == kStInLoadingScreen) {
+    return state == kStLoadingTrue;
+  }
+  if (group == kStOnFootDeath || group == kStOnFootDeathSlow) {
+    return state == kStDeath ||
+           state == kStAsphyxiationDeath ||
+           state == kStCzDeath ||
+           state == kStCzAsphyxiationDeath;
+  }
+  return group == kStPlayerVesselShutdown && state == kStShutDown;
+}
+
+constexpr std::uint32_t kCameraMuteStationMenu = 1u << 0;
+constexpr std::uint32_t kCameraMuteCarrier3d = 1u << 1;
+constexpr std::uint32_t kCameraMuteAvatar = 1u << 2;
+constexpr std::uint32_t kCameraMuteVanity = 1u << 3;
+
+constexpr bool IsCameraMuteTrackedState(std::uint32_t group, std::uint32_t state) noexcept {
+  return group == kStGuiStationMenu ||
+         group == kStGuiCarrierManagement ||
+         group == kStAvatarEditor ||
+         group == kStCameraMode ||
+         (group == kStPlayerLocation && state == kStOutsideStation) ||
+         IsCameraMuteSessionResetState(group, state);
+}
+
+// Updates the per-group camera/menu mute bitmask for a successful AK::SoundEngine::SetState.
+// Keeping one bit per Wwise state group ensures overlapping menus/cameras never clear each
+// other early, while open-space transitions clear only station-bound menu bits and session
+// exits/loading screens/deaths clear all bits.
+constexpr std::uint32_t UpdateCameraMuteMask(std::uint32_t mask,
+                                             std::uint32_t group,
+                                             std::uint32_t state) noexcept {
+  if (group == kStGuiStationMenu) {
+    return IsMutedStationMenuState(state) ? (mask | kCameraMuteStationMenu)
+                                          : (mask & ~kCameraMuteStationMenu);
+  }
+  if (group == kStGuiCarrierManagement) {
+    return (state == kStCarrierMgmtOn3dView) ? (mask | kCameraMuteCarrier3d)
+                                             : (mask & ~kCameraMuteCarrier3d);
+  }
+  if (group == kStAvatarEditor) {
+    return IsMutedAvatarEditorState(state) ? (mask | kCameraMuteAvatar)
+                                           : (mask & ~kCameraMuteAvatar);
+  }
+  if (group == kStCameraMode) {
+    return IsExternalVanityCameraState(state) ? (mask | kCameraMuteVanity)
+                                              : (mask & ~kCameraMuteVanity);
+  }
+  if (group == kStPlayerLocation && state == kStOutsideStation) {
+    return mask & ~(kCameraMuteStationMenu | kCameraMuteCarrier3d);
+  }
+  if (IsCameraMuteSessionResetState(group, state)) {
+    return 0u;
+  }
+  return mask;
+}
+
 // --- Native Motion195 Exclusion Guard (NEVER duplicate these!) ---
 constexpr bool IsExcludedNativeMotionEvent(std::uint32_t id) noexcept {
   switch (id) {
@@ -192,19 +335,22 @@ struct SurfaceEnvelope {
   std::uint32_t land_ms;
 };
 
+// Sprint footstep tuning: Left motor (low) carries the grounded footfall thud/weight
+// (0.15..0.18), while Right motor (high) adds surface-dependent texture / lighter buzz
+// (0.09..0.16), with a 20 ms plateau in onfoot_haptics.cpp for crisp ERM spin-up.
 inline constexpr std::array<SurfaceEnvelope, 12> kSurfaceEnvelopes{{
   {{0, 0, 0, 0}, 0, {0, 0, 0, 0}, 0},                             // None
-  {{.06f, .14f, 0, 0}, 50, {.40f, .44f, 0, 0}, 165},              // MetalSolid (NV ImpactMetal1)
-  {{.09f, .17f, 0, 0}, 62, {.46f, .50f, 0, 0}, 190},              // MetalGrate (NV ImpactMetal1 + SwitchHeavy1)
-  {{.09f, .11f, 0, 0}, 52, {.44f, .30f, 0, 0}, 170},              // RigidStone (NV Concrete1)
-  {{.09f, .14f, 0, 0}, 54, {.44f, .34f, 0, 0}, 175},              // RockGritty
-  {{.09f, .12f, 0, 0}, 62, {.42f, .32f, 0, 0}, 180},              // PlasticResonant
-  {{.07f, .15f, 0, 0}, 65, {.38f, .42f, 0, 0}, 195},              // GranularGravel (NV FootstepGravel1)
-  {{.08f, .13f, 0, 0}, 60, {.40f, .38f, 0, 0}, 185},              // IceHard (NV FootstepSnow1 crisp)
-  {{.09f, .09f, 0, 0}, 62, {.40f, .28f, 0, 0}, 190},              // SnowFrozen (damped pack)
-  {{.08f, .06f, 0, 0}, 55, {.42f, .24f, 0, 0}, 175},              // Sand (NV FootstepGrass1 / verified baseline)
-  {{.10f, .05f, 0, 0}, 62, {.42f, .22f, 0, 0}, 190},              // OrganicFungus (soft damped)
-  {{.08f, .08f, 0, 0}, 55, {.42f, .26f, 0, 0}, 175},              // Fallback17 (NV LightImpact)
+  {{.16f, .13f, 0, 0}, 65, {.40f, .44f, 0, 0}, 165},              // MetalSolid (NV ImpactMetal1)
+  {{.18f, .16f, 0, 0}, 75, {.46f, .50f, 0, 0}, 190},              // MetalGrate (NV ImpactMetal1 + SwitchHeavy1)
+  {{.16f, .11f, 0, 0}, 68, {.44f, .30f, 0, 0}, 170},              // RigidStone (NV Concrete1)
+  {{.16f, .14f, 0, 0}, 70, {.44f, .34f, 0, 0}, 175},              // RockGritty
+  {{.15f, .12f, 0, 0}, 75, {.42f, .32f, 0, 0}, 180},              // PlasticResonant
+  {{.15f, .15f, 0, 0}, 78, {.38f, .42f, 0, 0}, 195},              // GranularGravel (NV FootstepGravel1)
+  {{.16f, .13f, 0, 0}, 72, {.40f, .38f, 0, 0}, 185},              // IceHard (NV FootstepSnow1 crisp)
+  {{.16f, .10f, 0, 0}, 74, {.40f, .28f, 0, 0}, 190},              // SnowFrozen (damped pack)
+  {{.16f, .09f, 0, 0}, 70, {.42f, .24f, 0, 0}, 175},              // Sand (NV FootstepGrass1)
+  {{.17f, .09f, 0, 0}, 75, {.42f, .22f, 0, 0}, 190},              // OrganicFungus (soft damped)
+  {{.16f, .11f, 0, 0}, 70, {.42f, .26f, 0, 0}, 175},              // Fallback17 (NV LightImpact)
 }};
 
 struct SurfaceEventMatch {
@@ -305,15 +451,15 @@ inline bool MatchSpatialExplosionOrWorldEvent(std::uint32_t id, SpatialCueSpec& 
       return true;
     // Small audio-only explosions (Missile, CargoContainer, Flechette, ThargoidSubmunition)
     case 776914815u: case 324152492u: case 652837067u: case 2304923010u:
-      out = {45.0f, {.85f, .65f, .25f, .25f}, 480, 12, 45, 14, true};
+      out = {45.0f, {.60f, .48f, .20f, .20f}, 440, 12, 40, 14, true};
       return true;
     // Medium audio-only explosions (Mortar, Skimmer, Scavenger, Mine)
     case 2441375074u: case 3728998915u: case 3817970107u: case 1310435880u:
-      out = {65.0f, {.95f, .75f, .30f, .30f}, 650, 15, 65, 14, true};
+      out = {65.0f, {.72f, .58f, .26f, .26f}, 580, 15, 55, 14, true};
       return true;
     // Large audio-only explosions (VehicleExplosionPrimary_Small_o, StationDamageInnerDock*)
     case 1124285800u: case 2853041622u: case 3297836363u: case 2399678887u:
-      out = {140.0f, {1.0f, .85f, .35f, .35f}, 950, 20, 90, 14, true};
+      out = {140.0f, {.85f, .72f, .32f, .32f}, 850, 20, 80, 14, true};
       return true;
     // Energy Link overloaded charging port sparks (proximity < 6 m)
     case 1094120761u:
@@ -329,12 +475,12 @@ inline bool MatchSpatialExplosionOrWorldEvent(std::uint32_t id, SpatialCueSpec& 
       return true;
     // Thargoid Titan Torus Mega-Shockwave (huge radius in space!)
     case 2943508331u:
-      out = {25000.0f, {1.0f, .85f, .40f, .40f}, 1400, 80, 260, 18, true};
+      out = {25000.0f, {.85f, .74f, .34f, .34f}, 1200, 80, 120, 18, true};
       return true;
     // Thargoid Titan Core Damage, Death Explosions, Membrane Splash, Interceptor Shockwave Travel, Panic Shield Break
     case 3300867383u: case 2140158571u: case 2732904529u: case 2877942961u:
     case 3678338947u: case 4070957137u: case 237579963u:
-      out = {15000.0f, {.90f, .70f, .25f, .25f}, 900, 35, 140, 18, true};
+      out = {15000.0f, {.80f, .64f, .24f, .24f}, 800, 35, 90, 18, true};
       return true;
     // Ship Limpet Launch (ventral cargo hatch ~20-75 m from cockpit on Small..Large hulls)
     case 2595013081u:

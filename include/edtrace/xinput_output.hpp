@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/comfort_limiter.hpp"
 #include "edtrace/motor_dispatch.hpp"
 #include "edtrace/haptic_frame.hpp"
 #include "edtrace/runtime_targets.hpp"
@@ -46,4 +47,17 @@ MotorBackend XInputOutputNativeBackend() noexcept;
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool ready) noexcept;
 // Scales native Frontier Wwise rumble independently of added haptics (1.0 = unmodified).
 void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexcept;
+// Configures the mixer-stage ergonomic peak ceiling, sustain taper, and camera mute.
+void XInputOutputSetComfortConfig(const ComfortConfig& config) noexcept;
+ComfortConfig XInputOutputGetComfortConfig() noexcept;
+// Pull-based lock-free query for the active camera/menu mute bitmask (0 = unmuted).
+using CameraMuteMaskQuery = std::uint32_t (*)() noexcept;
+void XInputOutputSetCameraMuteQuery(CameraMuteMaskQuery query) noexcept;
+// Direct mute override for standalone verification (gated by MuteMenuCameras).
+void XInputOutputSetStationMenuMute(bool muted) noexcept;
+// Reports whether camera/menu muting is currently active in the mixer.
+bool XInputOutputCameraMuted() noexcept;
+// Verification-only monotonic clock override for deterministic comfort-taper tests.
+using ComfortClock = std::uint64_t (*)() noexcept;
+void XInputOutputSetComfortClockForTest(ComfortClock clock) noexcept;
 }

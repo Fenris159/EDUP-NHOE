@@ -1,4 +1,4 @@
-EDUP - NHOE 0.15.1 - LINUX / PROTON MANUAL INSTALL
+EDUP - NHOE 0.16.0 - LINUX / PROTON MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
@@ -113,9 +113,14 @@ A clean install ships nhoe.ini with added effects at 60%.
   Other USB, dongle, and driver paths depend on what Proton exposes. Missing
   triggers pulse the matching idle grip at half strength. See DIAGNOSTICS when
   output falls back.
-- On-foot gait: Walking stays silent; running and sprinting trigger contacts
-  above native humanoid-speed 2.0 (unknown gait stays silent). This inferred
-  threshold and surface coverage still need gameplay feedback.
+- On-foot gait: Walking and normal jogging stay silent (including on station
+  concourses); footsteps trigger only when actively sprinting
+  (native humanoid_locomotion == 6.0; unknown gait stays silent).
+- Comfort caps & preview-camera mute: [Comfort] defaults to Enabled=1,
+  PeakCeiling=85, ApplyToNative=1, SustainTaper=1 (32/18), and
+  MuteMenuCameras=1 (even on preserved nhoe.ini files that omit [Comfort]).
+  Set ApplyToNative=0 (or Enabled=0) and MuteMenuCameras=0 live in nhoe.ini
+  for 100% unmodified native Frontier output.
 - VR and permissions: Initial VR output scales to 60%. Keep Steam Input and
   controls configured normally—the VR bridge never reads input or requests
   focus. This ZIP leaves Linux HID permissions unchanged and does not install

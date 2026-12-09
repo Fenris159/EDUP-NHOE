@@ -51,18 +51,18 @@ int main() {
   }
   {
     OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
-    Post(engine,7,1697380579,1000); Frame(engine.Sample(1000),{.12f,.18f,0,.65f},"rifle onset reaches intended motors");
-    Frame(engine.Sample(1100),{.03f,.08f,0,.30f},"automatic fire sustains after onset");
+    Post(engine,7,1697380579,1000); Frame(engine.Sample(1000),{.12f,.18f,0,.46f},"rifle onset reaches intended motors");
+    Frame(engine.Sample(1100),{.03f,.08f,0,.20f},"automatic fire sustains after onset");
     Post(engine,7,1119934880,1100); Frame(engine.Sample(1100),{},"native release stops sustained fire");
-    Post(engine,7,1697380579,2000); Frame(engine.Sample(3499),{.03f,.08f,0,.30f},"held fire remains before watchdog boundary");
+    Post(engine,7,1697380579,2000); Frame(engine.Sample(3499),{.03f,.08f,0,.20f},"held fire remains before watchdog boundary");
     Frame(engine.Sample(3500),{},"missing native release cannot hold forever");
     Post(engine,7,1697380579,4000); Parameter(engine,7,3661999171,1.2f,5000);
-    Frame(engine.Sample(5499),{.03f,.08f,0,.30f},"native duration update renews a held effect");
+    Frame(engine.Sample(5499),{.03f,.08f,0,.20f},"native duration update renews a held effect");
     Frame(engine.Sample(5500),{},"stale native duration expires exactly");
   }
   {
     OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
-    Post(engine,7,451507206,1000); Frame(engine.Sample(1060),{.06f,.15f,0,.34f},"pistol impulse has a finite decay");
+    Post(engine,7,451507206,1000); Frame(engine.Sample(1060),{.06f,.13f,0,.24f},"pistol impulse has a finite decay");
     Frame(engine.Sample(1120),{},"pistol impulse ends at its boundary");
     Post(engine,7,1697380579,2000); engine.SetActive(false); Frame(engine.Sample(2000),{},"focus or mode loss clears all output");
     engine.SetActive(true); Frame(engine.Sample(2010),{},"focus regain does not replay old fire");
@@ -87,59 +87,131 @@ int main() {
     const auto low_g = engine.Sample(2010);
     Check(low_g.low > 0.34f && low_g.low < 0.40f,"low-G normal landing keeps crisp tactile weight");
     Post(engine,7,1271357006,2010);  // HUM_Shared_JumpLand_Impact_Metal 10 ms after normal landing
-    Frame(engine.Sample(2025),{.72f,.52f,.16f,.16f},
+    Frame(engine.Sample(2025),{.64f,.50f,.14f,.14f},
           "hard landing uses its own cue group and supersedes normal landing within 30 ms");
     // Hard landing also clearly outweighs even the strongest normal surface (MetalGrate 0.46/0.50) at 1.0G
     Parameter(engine,7,2685955085,1.0f,2300);
     Parameter(engine,7,2163055706,2.0f,2300);
     Post(engine,7,2477942780,2300);  // Metal_Grate landing
     Post(engine,7,1271357006,2310);  // Hard landing 10 ms later
-    Frame(engine.Sample(2325),{.72f,.52f,.16f,.16f},
+    Frame(engine.Sample(2325),{.64f,.50f,.14f,.14f},
           "hard landing outweighs Metal_Grate on both low and high motors");
   }
   {
     OnFootHaptics engine; Local(engine,7); Local(engine,8); engine.SetActive(true);
-    Post(engine,7,63371630,1000); Frame(engine.Sample(1000),{},"unknown gait never enables walking vibration");
-    Parameter(engine,7,2410709172,1.5f,1100);
-    Post(engine,7,63371632,1100); Frame(engine.Sample(1100),{},"walking vibration is zero");
-    Parameter(engine,7,2410709172,2.0f,1200);
-    Post(engine,7,2344147335,1200); Frame(engine.Sample(1200),{},"walking boundary stays silent");
-    Parameter(engine,8,2410709172,6.0f,1300);
-    Post(engine,7,2344147353,1300); Frame(engine.Sample(1300),{},"another emitter cannot enable the local gait");
-    Parameter(engine,7,2410709172,3.0f,1400,0);
-    Post(engine,7,63371630,1400); Frame(engine.Sample(1400),{},"failed speed requests cannot enable running");
-    Parameter(engine,7,2410709172,3.0f,1500);
-    Post(engine,7,63371630,1500); Frame(engine.Sample(1500),{.08f,.06f,0,0},"running retains its contact pulse");
-    Frame(engine.Sample(1555),{},"running contact ends at 55 ms");
-    Parameter(engine,7,2410709172,6.0f,1600);
-    Post(engine,7,2344147353,1600); Frame(engine.Sample(1600),{.07f,.15f,0,0},"sprinting on gravel produces distinct granular crunch");
-    Frame(engine.Sample(1665),{},"gravel crunch ends at 65 ms");
-    Post(engine,7,63371632,3000); Frame(engine.Sample(3000),{.08f,.06f,0,0},"applied native speed persists until changed");
-    Parameter(engine,7,2410709172,1.5f,3100);
-    Post(engine,7,63371630,3100); Frame(engine.Sample(3100),{},"returning to walking disables new contacts");
-    Parameter(engine,7,2410709172,-1.0f,3200);
-    Post(engine,7,63371630,3200); Frame(engine.Sample(3200),{},"negative movement metadata is silent");
-    Parameter(engine,7,2410709172,6.0f,3300); engine.SetActive(false); engine.SetActive(true);
-    Post(engine,7,63371630,3300); Frame(engine.Sample(3300),{},"focus regain needs a new native speed update");
-    engine.SetActive(false); Parameter(engine,7,2410709172,6.0f,3350); engine.SetActive(true);
-    Post(engine,7,63371630,3350); Frame(engine.Sample(3350),{},"inactive speed requests cannot restore an old running state");
-    Parameter(engine,7,2410709172,6.0f,3400); Parameter(engine,7,103566125,0,3400);
-    Parameter(engine,7,103566125,1,3500);
-    Post(engine,7,63371630,3500); Frame(engine.Sample(3500),{},"ownership regain does not reuse an old running state");
-    Parameter(engine,7,2410709172,6.0f,3600); Local(engine,7);
-    Post(engine,7,63371630,3600); Frame(engine.Sample(3600),{},"reused emitter loses its old gait");
+    Post(engine,7,63371630,1000); Frame(engine.Sample(1000),{},"unknown gait never enables footstep vibration");
+
+    // Humanoid_speed alone (without explicit sprint humanoid_locomotion == 6.0) MUST stay silent.
+    std::uint64_t t = 1100;
+    for (float speed : {1.5f, 2.0f, 3.0f, 6.0f, 8.0f}) {
+      Parameter(engine,7,2410709172,speed,t);
+      Post(engine,7,63371632,t); Frame(engine.Sample(t),{},"Humanoid_speed alone never enables footsteps");
+      t += 100;
+    }
+
+    // All non-sprint humanoid_locomotion profiles stay strictly silent on both planet and concourse:
+    // 0..2 crouch, 3..5 combat walk/jog/non-sprint run, 7..8 other, 9..10 concourse walk/jog, 11 slide/over-threshold,
+    // plus off-tolerance values around 6.0.
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStSocialSpace,t);
+    for (float non_sprint : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 5.9f, 6.1f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f}) {
+      Parameter(engine,7,1913340400,non_sprint,t);
+      Parameter(engine,7,2410709172,6.0f,t);
+      Post(engine,7,1941504945,t); Frame(engine.Sample(t),{},"non-sprint humanoid_locomotion stays silent on Metal_Solid");
+      Post(engine,7,3267942691,t + 40); Frame(engine.Sample(t + 40),{},"non-sprint humanoid_locomotion stays silent on Carpet_Metal");
+      Post(engine,7,63371630,t + 80); Frame(engine.Sample(t + 80),{},"non-sprint humanoid_locomotion stays silent on Sand");
+      t += 120;
+    }
+
+    Parameter(engine,8,1913340400,6.0f,t);
+    Post(engine,7,2344147353,t); Frame(engine.Sample(t),{},"another emitter cannot enable local sprint gait");
+    t += 100;
+    Parameter(engine,7,1913340400,6.0f,t,0);
+    Post(engine,7,63371630,t); Frame(engine.Sample(t),{},"failed locomotion requests cannot enable sprinting");
+    t += 100;
+
+    // Active sprint (MovementProfile 11 -> humanoid_locomotion == 6.0) enables dual-motor footsteps on concourse & planet.
+    Parameter(engine,7,1913340400,6.0f,t);
+    Post(engine,7,1941504945,t);
+    Frame(engine.Sample(t),{.16f,.13f,0,0},"active sprint on concourse Metal_Solid produces grounded thud + metallic ring");
+    Frame(engine.Sample(t + 19),{.16f,.13f,0,0},"Metal_Solid sprint step holds 20 ms ERM spin-up plateau");
+    Frame(engine.Sample(t + 65),{},"Metal_Solid sprint contact ends at 65 ms");
+    t += 100;
+    Post(engine,7,63371630,t);
+    Frame(engine.Sample(t),{.16f,.09f,0,0},"active sprint on Sand delivers grounded thud + light granular shift");
+    Frame(engine.Sample(t + 19),{.16f,.09f,0,0},"Sand sprint step holds 20 ms ERM spin-up plateau");
+    Frame(engine.Sample(t + 70),{},"Sand sprint contact ends at 70 ms");
+    t += 100;
+    Post(engine,7,2344147353,t);
+    Frame(engine.Sample(t),{.15f,.15f,0,0},"active sprint on gravel produces grounded crunch + granular scatter");
+    Frame(engine.Sample(t + 78),{},"gravel crunch ends at 78 ms");
+    t += 1400;
+    Post(engine,7,63371632,t); Frame(engine.Sample(t),{.16f,.09f,0,0},"applied native sprint state persists until changed");
+    t += 100;
+
+    // Exiting sprint to concourse jog (10.0), combat jog (4.0), fast non-sprint run (5.0), or walk (3.0/9.0) immediately silences footsteps.
+    for (float exit_gait : {5.0f, 4.0f, 10.0f, 9.0f, 3.0f, 0.0f}) {
+      Parameter(engine,7,1913340400,6.0f,t);
+      Parameter(engine,7,1913340400,exit_gait,t + 10);
+      Post(engine,7,63371630,t + 20); Frame(engine.Sample(t + 20),{},"exiting sprint immediately disables new footstep contacts");
+      t += 100;
+    }
+
+    Parameter(engine,7,1913340400,6.0f,t);
+    Parameter(engine,7,1913340400,-1.0f,t + 10);
+    Post(engine,7,63371630,t + 20); Frame(engine.Sample(t + 20),{},"negative locomotion metadata clears sprint and stays silent");
+    t += 100;
+    Parameter(engine,7,1913340400,6.0f,t); engine.SetActive(false); engine.SetActive(true);
+    Post(engine,7,63371630,t); Frame(engine.Sample(t),{},"focus regain needs a new native sprint update");
+    t += 100;
+    engine.SetActive(false); Parameter(engine,7,1913340400,6.0f,t); engine.SetActive(true);
+    Post(engine,7,63371630,t); Frame(engine.Sample(t),{},"inactive locomotion requests cannot restore an old sprint state");
+    t += 100;
+    Parameter(engine,7,1913340400,6.0f,t); Parameter(engine,7,103566125,0,t);
+    Parameter(engine,7,103566125,1,t + 50);
+    Post(engine,7,63371630,t + 50); Frame(engine.Sample(t + 50),{},"ownership regain does not reuse an old sprint state");
+    t += 100;
+    Parameter(engine,7,1913340400,6.0f,t); Local(engine,7);
+    Post(engine,7,63371630,t); Frame(engine.Sample(t),{},"reused emitter loses its old sprint gait");
+    t += 100;
+    // Non-sprint walk/jog suppression increments rejected stats
+    const auto rej_before_walk = engine.Stats().rejected;
+    Parameter(engine,7,1913340400,10.0f,t);
+    Post(engine,7,63371630,t);
+    Check(engine.Stats().rejected == rej_before_walk + 1 && !HapticNonzero(engine.Sample(t)),
+          "non-sprint footstep rejection increments rejected telemetry counter");
+    t += 100;
+    // OnFootDeath clears in-flight pulses (including trigger kicks, while playing
+    // the collapse thud) and invalidates sprint gait
+    Parameter(engine,7,1913340400,6.0f,t);
+    Post(engine,7,63371630,t);
+    Post(engine,7,1697380579,t);  // kinetic rifle onset adds right-trigger kick
+    Check(engine.Sample(t).right > 0.40f, "pre-death rifle trigger pulse active alongside sprint step");
+    State(engine,1141615480,779278001,t + 10);  // OnFootDeath = Death
+    Frame(engine.Sample(t + 30),{.85f,.50f,0,0},"death clears prior pulses and plays collapse thud");
+    t += 450;
+    Post(engine,7,63371630,t);
+    Frame(engine.Sample(t),{},"OnFootDeath clears stale sprint gait on reused emitter");
+    t += 100;
+    // OnFootLocation=NotOnFoot invalidates sprint gait across boarding/disembarking
+    State(engine,1141615480,655265632,t);  // Alive
+    Parameter(engine,7,1913340400,6.0f,t + 10);
+    Post(engine,7,63371630,t + 10);
+    Check(HapticNonzero(engine.Sample(t + 10)), "fresh sprint locomotion resumes after respawn");
+    State(engine,1686696083,1647747807,t + 100);  // OnFootLocation = NotOnFoot
+    Post(engine,7,63371630,t + 120);
+    Frame(engine.Sample(t + 120),{},"OnFootLocation=NotOnFoot clears stale sprint gait on reused emitter");
   }
   {
     OnFootHaptics engine; Local(engine,7,false); engine.SetActive(true);
     Post(engine,7,3666194431,900); Frame(engine.Sample(900),{},"orphan jetpack cutoff is silent");
     Post(engine,7,3666194424,1000); Frame(engine.Sample(1000),{},"jetpack begins at zero");
-    Frame(engine.Sample(1012),{.60f,.40f,0,0},"jetpack ignition reaches its designed main-motor kick");
-    Frame(engine.Sample(1065),{.45f,.28f,0,0},"ignition settles into thrust");
-    Frame(engine.Sample(1090),{.30f,.16f,0,0},"jetpack sustain needs no invented third event");
-    Post(engine,7,3666194424,2000); Frame(engine.Sample(2012),{.30f,.16f,0,0},"repeated jetpack start does not re-kick or stack");
+    Frame(engine.Sample(1012),{.46f,.30f,0,0},"jetpack ignition reaches its designed main-motor kick");
+    Frame(engine.Sample(1065),{.34f,.215f,0,0},"ignition settles into thrust");
+    Frame(engine.Sample(1090),{.22f,.13f,0,0},"jetpack sustain needs no invented third event");
+    Post(engine,7,3666194424,2000); Frame(engine.Sample(2012),{.22f,.13f,0,0},"repeated jetpack start does not re-kick or stack");
     Local(engine,8,false); Post(engine,8,3666194431,3000);
-    Frame(engine.Sample(3000),{.30f,.16f,0,0},"another emitter cannot stop local thrust");
-    Post(engine,7,3666194431,5000); Frame(engine.Sample(5050),{.15f,.08f,0,0},"native cutoff fades current jetpack contribution");
+    Frame(engine.Sample(3000),{.22f,.13f,0,0},"another emitter cannot stop local thrust");
+    Post(engine,7,3666194431,5000); Frame(engine.Sample(5050),{.11f,.065f,0,0},"native cutoff fades current jetpack contribution");
     Frame(engine.Sample(5100),{},"cutoff reaches silence at exactly 100 ms");
     Post(engine,7,4217999457,5200);
     Frame(engine.Sample(5200),{},"recharge start UI stays silent");
@@ -151,7 +223,7 @@ int main() {
   {
     OnFootHaptics engine; Local(engine,7,false); engine.SetActive(true);
     Post(engine,7,3666194424,1000); Post(engine,7,3666194424,10950);
-    Frame(engine.Sample(10999),{.30f,.16f,0,0},"jetpack remains active until its missing-stop bound");
+    Frame(engine.Sample(10999),{.22f,.13f,0,0},"jetpack remains active until its missing-stop bound");
     Frame(engine.Sample(11000),{},"missing jetpack stop clears at ten seconds without restarting");
     Post(engine,7,3666194431,11001); Frame(engine.Sample(11001),{},"late cutoff after watchdog stays silent");
     Post(engine,7,3666194424,12000); engine.SetActive(false); engine.SetActive(true);
@@ -168,9 +240,9 @@ int main() {
   }
   {
     struct Expected { unsigned id; float right; };
-    const Expected samples[] = {{1697380579,.65f},{3630856506,.42f},{3755637326,.60f},{238052904,.98f},
-      {2117087806,.95f},{451507206,.68f},{878784778,.45f},{2173789774,.75f},
-      {2780503128,.90f},{1492093878,.86f},{1020436630,.48f},{3918225526,.38f}};
+    const Expected samples[] = {{1697380579,.46f},{3630856506,.32f},{3755637326,.44f},{238052904,.68f},
+      {2117087806,.64f},{451507206,.48f},{878784778,.34f},{2173789774,.50f},
+      {2780503128,.60f},{1492093878,.56f},{1020436630,.36f},{3918225526,.28f}};
     for (const auto& item : samples) {
       OnFootHaptics engine; Local(engine,7); engine.SetActive(true); Post(engine,7,item.id,1000);
       Check(Same(engine.Sample(1000).right,item.right),"each weapon family has its own intended trigger strength");
@@ -225,22 +297,30 @@ int main() {
     Check(!cache.Query(500).valid, "Unregister clears cached emitter position");
   }
 
-  // --- Terrain surfaces, humanoid_locomotion, Gravity micro-G, Quiet mod & Hard landing ---
+  // --- Terrain surfaces, sprint-only humanoid_locomotion (6.0), Gravity micro-G, Quiet mod & Hard landing ---
   {
     OnFootHaptics engine; Local(engine,7); engine.SetActive(true);
-    Parameter(engine,7,1913340400,2.5f,1000);  // walk locomotion <= 3.0
-    Post(engine,7,1941504945,1000); Frame(engine.Sample(1000),{},"humanoid_locomotion <= 3.0 keeps walking silent");
-    Parameter(engine,7,1913340400,3.5f,1100);  // run locomotion > 3.0
-    Post(engine,7,1941504945,1100); Frame(engine.Sample(1100),{.06f,.14f,0,0},"Metal_Solid run step gives crisp metallic clank");
-    Post(engine,7,2731902977,1200); Frame(engine.Sample(1200),{.09f,.17f,0,0},"Metal_Grate gives hollow deck clang");
-    Post(engine,7,3305300391,1300); Frame(engine.Sample(1300),{.09f,.11f,0,0},"Concrete gives firm rigid strike");
-    Post(engine,7,1606340947,1400); Frame(engine.Sample(1400),{.08f,.13f,0,0},"Ice_Gravel gives crystalline crunch");
-    Post(engine,7,2191221150,1500); Frame(engine.Sample(1500),{.10f,.05f,0,0},"Organic_Fungus gives soft damped thud");
+    Parameter(engine,7,1913340400,4.0f,950);   // normal planet walk/jog (non-sprint)
+    Post(engine,7,1941504945,950); Frame(engine.Sample(950),{},"normal walk/jog (locomotion 4.0) keeps footsteps silent");
+    Parameter(engine,7,1913340400,10.0f,1000); // concourse normal walk/jog (non-sprint)
+    Post(engine,7,1941504945,1000); Frame(engine.Sample(1000),{},"concourse walk/jog (locomotion 10.0) keeps footsteps silent");
+    Parameter(engine,7,1913340400,6.0f,1100);  // active sprint (MovementProfile 11)
+    Post(engine,7,1941504945,1100); Frame(engine.Sample(1100),{.16f,.13f,0,0},"Metal_Solid sprint step gives grounded thud + metallic clank");
+    Post(engine,7,2731902977,1200); Frame(engine.Sample(1200),{.18f,.16f,0,0},"Metal_Grate gives heavier deck thud + resonant clang");
+    Post(engine,7,3305300391,1300); Frame(engine.Sample(1300),{.16f,.11f,0,0},"Concrete gives firm rigid stride");
+    Post(engine,7,1606340947,1400); Frame(engine.Sample(1400),{.16f,.13f,0,0},"Ice_Gravel gives crisp crystalline crunch");
+    Post(engine,7,2191221150,1500); Frame(engine.Sample(1500),{.17f,.09f,0,0},"Organic_Fungus gives soft damped thud + subtle brush");
+    for (std::size_t i = 1; i < odyssey::kSurfaceEnvelopes.size(); ++i) {
+      const auto& env = odyssey::kSurfaceEnvelopes[i];
+      Check(env.step_peak.low >= 0.15f && env.step_peak.high >= 0.09f && env.step_peak.low >= env.step_peak.high &&
+            env.step_peak.left == 0.0f && env.step_peak.right == 0.0f,
+            "every sprint surface drives both grip motors with left thud weight >= right surface texture");
+    }
     Parameter(engine,7,2685955085,0.05f,1600);  // micro-G < 0.1G magnetic boots
-    Post(engine,7,1941504945,1600); Frame(engine.Sample(1600),{.06f,.18f,0,0},"micro-G adds magnetic-boot lock click");
+    Post(engine,7,1941504945,1600); Frame(engine.Sample(1600),{.16f,.17f,0,0},"micro-G adds magnetic-boot lock click");
     Parameter(engine,7,2685955085,1.0f,1700); Parameter(engine,7,3719105271,1.0f,1700);
-    Post(engine,7,1941504945,1700); Frame(engine.Sample(1700),{.036f,.084f,0,0},"Footstep_Quiet_Mod attenuates step by 40 percent");
-    Post(engine,7,1271357006,2000); Frame(engine.Sample(2015),{.72f,.52f,.16f,.16f},"Hard landing delivers heavy impact plateau");
+    Post(engine,7,1941504945,1700); Frame(engine.Sample(1700),{.096f,.078f,0,0},"Footstep_Quiet_Mod attenuates step by 40 percent");
+    Post(engine,7,1271357006,2000); Frame(engine.Sample(2015),{.64f,.50f,.14f,.14f},"Hard landing delivers heavy impact plateau");
   }
 
   // --- Spatial proximity grenades, explosions, explicit attachedToPlayer=0 & docked-pad guards ---
@@ -252,11 +332,11 @@ int main() {
     Frame(engine.Sample(1120),{},"frag grenade beyond 30 m radius stays silent");
     Switch(engine,800,1042566077,2593565465,1200);  // Frag
     Post(engine,800,388898315,1200,1,0.0f,0.0f);
-    Frame(engine.Sample(1220),{1.0f,.85f,.35f,.35f},"frag grenade at 0 m delivers full blast plateau");
+    Frame(engine.Sample(1220),{.85f,.72f,.32f,.32f},"frag grenade at 0 m delivers full blast plateau");
     Switch(engine,800,1042566077,580059305,2000);   // EMP
     Post(engine,800,388898315,2000,1,0.0f,1.0f);    // hard right azimuth
     const auto emp = engine.Sample(2015);
-    Check(emp.high > emp.low && emp.right > emp.left && emp.high > 0.9f, "EMP grenade right-biased crackle and stereo pan");
+    Check(emp.high > emp.low && emp.right > emp.left && emp.high > 0.70f, "EMP grenade right-biased crackle and stereo pan");
     Post(engine,800,776914815,3000,1,15.0f,0.0f);   // Explosion_Missile at 15 m / 45 m
     Check(HapticNonzero(engine.Sample(3020)), "audio-only Explosion_Missile scales by proximity");
 
@@ -299,13 +379,13 @@ int main() {
     // Arc Cutter: Idle vs cutting contact
     Switch(engine,7,2867262041,1874288895,1000);  // Idle
     Post(engine,7,1635639225,1000);
-    Frame(engine.Sample(1050),{.06f,.18f,0,.24f},"Arc Cutter idle plasma beam sizzle");
+    Frame(engine.Sample(1050),{.05f,.13f,0,.15f},"Arc Cutter idle plasma beam sizzle");
     Switch(engine,7,2867262041,999999,1100);      // Cutting contact (!= Idle)
-    Check(engine.Sample(1110).right >= 0.38f && engine.Sample(1110).low == 0.16f, "Arc Cutter cutting contact intensifies beam");
+    Check(engine.Sample(1110).right >= 0.20f && engine.Sample(1110).low == 0.14f, "Arc Cutter cutting contact intensifies beam");
     Post(engine,7,4025087524,1200); Frame(engine.Sample(1300),{},"Arc Cutter stop ends beam");
     // Energy Link progress ramp & complete
     Post(engine,7,1757545388,2000); Parameter(engine,7,256174814,1.0f,2050);
-    Frame(engine.Sample(2050),{.22f,.28f,0,.34f},"Energy Link rises to full progress");
+    Frame(engine.Sample(2050),{.18f,.22f,0,.22f},"Energy Link rises to full progress");
     Switch(engine,7,2244323877,2631133988,2100);  // complete
     Frame(engine.Sample(2100),{.10f,.20f,0,.24f},"Energy Link completion chime pulse");
     // Genetic Sampler bio-pulse & ring fail double-tap
@@ -332,8 +412,8 @@ int main() {
     Switch(engine,7,3320563394,1660748712,1000);  // ShieldActive
     Post(engine,7,2322902225,1000); Frame(engine.Sample(1000),{.22f,.46f,.14f,.14f},"shielded hit plays crisp barrier crackle");
     Switch(engine,7,3320563394,1143734593,1300);  // ShieldInactive
-    Post(engine,7,2322902225,1300); Frame(engine.Sample(1310),{.62f,.42f,.20f,.20f},"unshielded suit hit plays heavy body impact");
-    Post(engine,7,4212463416,1600); Frame(engine.Sample(1620),{.85f,.78f,.40f,.40f},"shield break delivers shattering burst");
+    Post(engine,7,2322902225,1300); Frame(engine.Sample(1310),{.52f,.36f,.16f,.16f},"unshielded suit hit plays heavy body impact");
+    Post(engine,7,4212463416,1600); Frame(engine.Sample(1620),{.74f,.66f,.32f,.32f},"shield break delivers shattering burst");
     // Low health heartbeat & OnFootDeath clears active loops + plays collapse thud
     Parameter(engine,7,1170945824,0.15f,2500);
     Check(HapticNonzero(engine.Sample(2520)), "low health starts lub-dub heartbeat");
@@ -371,10 +451,10 @@ int main() {
     // Titan Mega-Shockwave proximity
     Registered(engine,201);
     Post(engine,201,2943508331,4000,1,5000.0f,0.0f);
-    Check(engine.Sample(4100).low > 0.65f, "Titan Mega-Shockwave scales over space radius");
+    Check(engine.Sample(4100).low > 0.55f, "Titan Mega-Shockwave scales over space radius");
     // Escape Pod (dedicated local sequence emitter without attached/inside)
     Registered(engine,206);
-    Post(engine,206,2464460068,5000); Frame(engine.Sample(5025),{.75f,.55f,.20f,.20f},"Escape Pod launch jolt");
+    Post(engine,206,2464460068,5000); Frame(engine.Sample(5025),{.68f,.50f,.18f,.18f},"Escape Pod launch jolt");
     Frame(engine.Sample(5500),{.22f,.14f,0,0},"Escape Pod sustain rumble");
     Post(engine,206,2464460067,5600); Frame(engine.Sample(5750),{},"Escape Pod stop clears rumble");
   }
@@ -434,7 +514,7 @@ int main() {
     Registered(engine,612); Parameter(engine,612,103566125,1,5400);  // HitNotify_s emitter
     Switch(engine,601,odyssey::kSwShieldStatus,odyssey::kSwShieldTimeout,5500);
     Post(engine,612,odyssey::kEvHitNotifySelf,5500);
-    Frame(engine.Sample(5515),{.62f,.42f,.20f,.20f},"shield_Status=Timeout counts as unshielded self-hit");
+    Frame(engine.Sample(5515),{.52f,.36f,.16f,.16f},"shield_Status=Timeout counts as unshielded self-hit");
     Switch(engine,601,odyssey::kSwShieldStatus,odyssey::kSwShieldReformed,5800);
     Switch(engine,611,odyssey::kSwShieldActiveGroup,odyssey::kSwShieldInactive,5810);  // enemy unshielded
     Post(engine,611,odyssey::kEvHitConfirmOutgoing,5810);
@@ -453,7 +533,7 @@ int main() {
     Switch(engine,620,1979902012,998496889,6600);  // First (before inside=1 arrives!)
     Post(engine,620,odyssey::kEvPowerLinkStart1,6600);
     Parameter(engine,620,odyssey::kRtpcPowerLinkProgress,50.0f,6610);
-    Frame(engine.Sample(6620),{.15f,.19f,0,.23f},"PowerLink normalizes 0..100 bank scale (50 -> 0.5)");
+    Frame(engine.Sample(6620),{.125f,.155f,0,.16f},"PowerLink normalizes 0..100 bank scale (50 -> 0.5)");
     Post(engine,620,odyssey::kEvPowerLinkStop1,6650);
     Post(engine,620,odyssey::kEvAnalyserStart1,6800);
     Check(HapticNonzero(engine.Sample(6810)), "CompAnalyser starts cleanly on attached+First even before inside=1");
@@ -503,7 +583,7 @@ int main() {
     Frame(engine.Sample(3960),{},"FuelScoop loop fades out cleanly after tank full");
     // Neutron FSD Supercharge cancelled on Hyperdrive Jump
     Post(engine,700,odyssey::kEvFsdSuperchargeStart,4200);
-    Check(engine.Sample(4250).high > 0.25f && engine.Sample(4250).left == 0.14f, "FSD supercharge delivers jet-cone buffet");
+    Check(engine.Sample(4250).high > 0.18f && engine.Sample(4250).left == 0.08f, "FSD supercharge delivers jet-cone buffet");
     Post(engine,700,odyssey::kEvHyperdriveJump,4400);
     Frame(engine.Sample(4560),{},"Hyperdrive jump cleanly stops FSD supercharge loop");
     // Composition Scanner (CodexScanner)
@@ -521,7 +601,7 @@ int main() {
     // Interdiction Capture / Success & docked suppression
     Post(engine,700,odyssey::kEvFuelReplenishStart,6600);
     Post(engine,700,odyssey::kEvInterdictionCapture,6700);
-    Frame(engine.Sample(6730),{.78f,.64f,.30f,.30f},"Interdiction_Capture delivers heavy tether snap and clears FuelScoop");
+    Frame(engine.Sample(6730),{.70f,.56f,.26f,.26f},"Interdiction_Capture delivers heavy tether snap and clears FuelScoop");
     Frame(engine.Sample(7200),{},"FuelScoop remains cleared after interdiction capture");
     Post(engine,700,odyssey::kEvInterdictionSuccess,7500);
     Frame(engine.Sample(7520),{.32f,.28f,.14f,.14f},"Interdiction_Success delivers crisp evasion snap");
@@ -690,7 +770,7 @@ int main() {
     // 4. Sustained beam + multibeam overlap on independent transient emitters, per-object _es_ stop & 60 ms fade
     Post(sh,900,odyssey::kEvShipShieldBeamStart,500);
     const auto single_beam = sh.Sample(560);
-    Check(single_beam.low > 0.14f && single_beam.high > 0.22f && single_beam.left > 0.10f,
+    Check(single_beam.low > 0.11f && single_beam.high > 0.18f && single_beam.left > 0.08f,
           "ShipShield_bs_Impact sustains continuous shield-beam absorption shimmer");
     Post(sh,901,odyssey::kEvShipShieldMultiBeamStart,600);
     const auto multi_beam = sh.Sample(670);
@@ -920,10 +1000,10 @@ int main() {
 
     // Spawned at close proximity (4 m): 3-stage eject snap -> drop gap -> heavy ground plop -> settle
     Post(srv,1031,odyssey::kEvMiningRigSpawned,5400,1,4.0f,0.0f);
-    Frame(srv.Sample(5410),{.34f,.54f,.42f,.42f},"MEV Rhino rig eject stage 1: quick pneumatic clamp snap");
+    Frame(srv.Sample(5410),{.26f,.40f,.28f,.28f},"MEV Rhino rig eject stage 1: quick pneumatic clamp snap");
     Frame(srv.Sample(5470),{},"MEV Rhino rig eject has brief 50 ms drop gap before ground impact");
-    Frame(srv.Sample(5525),{.86f,.38f,.24f,.24f},"MEV Rhino rig eject stage 2: heavy ground plop");
-    Frame(srv.Sample(5695),{.24f,.10f,.06f,.06f},"MEV Rhino rig eject stage 3: damped chassis settle");
+    Frame(srv.Sample(5525),{.56f,.28f,.18f,.18f},"MEV Rhino rig eject stage 2: heavy ground plop");
+    Frame(srv.Sample(5695),{.20f,.09f,.05f,.05f},"MEV Rhino rig eject stage 3: damped chassis settle");
     Frame(srv.Sample(5775),{},"MEV Rhino rig eject completes cleanly");
 
     // Duplicate Spawned post within 500 ms (PlanetaryMiningModule + MiningRig) is deduped
@@ -1090,6 +1170,55 @@ int main() {
     Check(HapticNonzero(stop_guard.Sample(1100)), "failed and non-player stop events cannot cancel active fuel scoop");
     Post(stop_guard, ship, odyssey::kEvFuelReplenishStop, 1110, 1);  // real player stop
     Frame(stop_guard.Sample(1240), {}, "valid player stop event cancels active fuel scoop");
+
+    // Verified camera/menu mute states across all 4 independent Wwise state groups:
+    // GUI_StationMenu, GUI_CarrierManagement, AvatarEditor, and CameraMode.
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuShipYard), "ShipYard is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuOutFitting), "OutFitting is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuFleetCarrierLivery), "FleetCarrier_Livery is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuGameStore), "GameStore is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuEngineersHome), "EngineersWorkshop_Home is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuEngineersBrowse), "EngineersWorkshop_Browse is muted");
+    Check(odyssey::IsMutedStationMenuState(odyssey::kStStationMenuEngineersResults), "EngineersWorkshop_Results is muted");
+    Check(!odyssey::IsMutedStationMenuState(odyssey::kStStationMenuServices), "Services stays active");
+    Check(!odyssey::IsMutedStationMenuState(odyssey::kStStationMenuServicesDamaged), "Services_Damaged stays active");
+    Check(!odyssey::IsMutedStationMenuState(odyssey::kStStationMenuFleetCarrierMgmt), "FleetCarrier_Management stays active");
+    Check(!odyssey::IsMutedStationMenuState(odyssey::kStNoStationMenu), "_NoStationMenu stays active");
+    Check(!odyssey::IsMutedStationMenuState(odyssey::kStStationMenuNone), "None stays active");
+    Check(!odyssey::IsMutedStationMenuState(3862165196u), "Missions stays active");
+
+    Check(odyssey::IsMutedAvatarEditorState(odyssey::kStAvatarEditorBody), "AvatarEditor=Body is muted");
+    Check(odyssey::IsMutedAvatarEditorState(odyssey::kStAvatarEditorShoulder), "AvatarEditor=Shoulder is muted");
+    Check(!odyssey::IsMutedAvatarEditorState(odyssey::kStAvatarEditorOff), "AvatarEditor=Off stays active");
+
+    Check(odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalVanityVisible), "External_VanityGUIVisible is muted");
+    Check(odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalVanityHidden), "External_VanityGUIHidden is muted");
+    Check(odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalVanityLostVisible), "External_VanityCamSignalLostGUIVisible is muted");
+    Check(odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalVanityLostHidden), "External_VanityCamSignalLostGUIHidden is muted");
+    Check(!odyssey::IsExternalVanityCameraState(odyssey::kStCameraInternalSeat), "Internal_Seat stays active");
+    Check(!odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalTurret), "External_Turret stays active");
+    Check(!odyssey::IsExternalVanityCameraState(odyssey::kStCameraExternalGunner), "External_Gunner stays active");
+    Check(!odyssey::IsExternalVanityCameraState(850983285u), "Internal_VanityGUIVisible stays active");
+    Check(!odyssey::IsExternalVanityCameraState(2530850937u), "Internal_VanityGUIHidden stays active");
+
+    // Bitmask isolation: overlapping independent groups never unmute each other early,
+    // and outside_station clears only station-bound menus (preserving External_Vanity & AvatarEditor).
+    std::uint32_t mask = 0u;
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStGuiStationMenu, odyssey::kStStationMenuShipYard);
+    Check(mask == odyssey::kCameraMuteStationMenu, "ShipYard sets station menu bit");
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStAvatarEditor, odyssey::kStAvatarEditorBody);
+    Check(mask == (odyssey::kCameraMuteStationMenu | odyssey::kCameraMuteAvatar), "AvatarEditor sets independent bit");
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStAvatarEditor, odyssey::kStAvatarEditorOff);
+    Check(mask == odyssey::kCameraMuteStationMenu, "exiting AvatarEditor preserves active ShipYard mute");
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStGuiCarrierManagement, odyssey::kStCarrierMgmtOn3dView);
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStCameraMode, odyssey::kStCameraExternalVanityHidden);
+    Check(mask == (odyssey::kCameraMuteStationMenu | odyssey::kCameraMuteCarrier3d | odyssey::kCameraMuteVanity),
+          "multiple camera/menu bits combine cleanly");
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStPlayerLocation, odyssey::kStOutsideStation);
+    Check(mask == odyssey::kCameraMuteVanity,
+          "outside_station clears station-bound menus while preserving active External_Vanity camera mute");
+    mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStPlayerVesselShutdown, odyssey::kStShutDown);
+    Check(mask == 0u, "PlayerVesselShutdown=ShutDown clears all camera/menu mute bits");
   }
   std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction & channel mixing");
 }

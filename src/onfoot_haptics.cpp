@@ -14,12 +14,23 @@ constexpr std::uint32_t kThird = odyssey::kSwThird;
 constexpr std::uint32_t kAmmo = odyssey::kRtpcAmmoLoaded;
 constexpr std::uint32_t kTriggerOn = odyssey::kRtpcTriggerOn;
 constexpr std::uint32_t kTriggerDuration = odyssey::kRtpcTriggerDuration;
-// Humanoid_speed & humanoid_locomotion in the footstep bank:
-// humanoid_locomotion has a hard authored step at 3.0 -> 3.001 separating walk
-// from run/sprint; Humanoid_speed <= 2.0 stays silent. Unknown gait is quiet.
-constexpr std::uint32_t kHumanoidSpeed = odyssey::kRtpcHumanoidSpeed;
-constexpr float kMaxWalkingSpeed = 2.0f;
-constexpr float kMaxWalkingLocomotion = 3.0f;
+// Verified in EliteDangerous64.exe (HumanoidMovementComponent::IsSprinting ->
+// GetMovementProfile 0x141a3ca90 -> LocomotionRtpcBlock::Update 0x144134600):
+// humanoid_locomotion (1913340400) emits exact discrete floats per profile:
+//   0..2  = crouch (profiles 4..6 / default),
+//   3..5  = combat walk / normal jog / non-sprint fast run (profiles 1..3),
+//   6.0   = active player sprint (profile 11, IsSprinting() == true, both concourse & planet),
+//   7..8  = profiles 7..8,
+//   9..10 = concourse / casual walk & normal jog (profiles 9..10),
+//   11.0  = over-threshold / slide non-sprint (profile 12).
+// Footstep haptics trigger strictly on active sprint (6.0) with no speed-only fallback.
+constexpr float kSprintLocomotion = 6.0f;
+constexpr float kSprintLocomotionTolerance = 0.05f;
+
+bool IsSprintLocomotion(float locomotion) noexcept {
+  return std::isfinite(locomotion) &&
+         std::fabs(locomotion - kSprintLocomotion) <= kSprintLocomotionTolerance;
+}
 
 bool ValidObject(std::uint64_t object) noexcept {
   return object && object != std::numeric_limits<std::uint64_t>::max();
@@ -162,7 +173,6 @@ void OnFootHaptics::SetActive(bool active) noexcept {
     srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
     srv_thruster_active_ = false; srv_thruster_last_ms_ = 0;
     rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
-    for (auto& actor : actors_) actor.speed_known = false;
     for (auto& actor : actors_) actor.locomotion_known = false;
   }
   active_ = active;
@@ -218,7 +228,6 @@ void OnFootHaptics::StopHold(std::uint64_t object) noexcept {
 
 void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexcept {
   if (auto* actor = Find(object)) {
-    actor->speed_known = false;
     actor->locomotion_known = false;
   }
   StopHold(object);
@@ -320,19 +329,19 @@ HapticFrame OnFootHaptics::JetpackValue(const Jetpack& jetpack, std::uint64_t no
     return HapticScale(jetpack.cutoff_value, static_cast<float>(100 - (now - jetpack.cutoff)) / 100.0f);
   }
   const auto elapsed = now - jetpack.start;
-  if (elapsed < 12) return HapticScale({.60f, .40f, 0, 0}, static_cast<float>(elapsed) / 12.0f);
-  if (elapsed <= 40) return {.60f, .40f, 0, 0};
+  if (elapsed < 12) return HapticScale({.46f, .30f, 0, 0}, static_cast<float>(elapsed) / 12.0f);
+  if (elapsed <= 40) return {.46f, .30f, 0, 0};
   if (elapsed < 90) {
     const float fraction = static_cast<float>(elapsed - 40) / 50.0f;
-    return {.60f - .30f * fraction, .40f - .24f * fraction, 0, 0};
+    return {.46f - .24f * fraction, .30f - .17f * fraction, 0, 0};
   }
-  float high = .16f;
+  float high = .13f;
   if (const auto* actor = Find(jetpack.object); actor && actor->fuel_known && actor->jetpack_fuel < 0.20f) {
-    // Low-fuel sputter: ~10 Hz (100 ms period, clean at 50 Hz cadence) +-0.08 on right main motor.
+    // Low-fuel sputter: ~10 Hz (100 ms period, clean at 50 Hz cadence) +-0.06 on right main motor.
     const float wave = TriangleWave(elapsed, 100) * 2.0f - 1.0f;
-    high = HapticUnit(high + 0.08f * wave);
+    high = HapticUnit(high + 0.06f * wave);
   }
-  return {.30f, high, 0, 0};
+  return {.22f, high, 0, 0};
 }
 
 void OnFootHaptics::StartJetpack(std::uint64_t object, std::uint64_t now) noexcept {
@@ -369,14 +378,14 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       // NiceVibrations Woodsaw1 + bHaptics Drill_R: plasma torch sizzle vs 10 Hz gritty cutting chatter.
       if (actor && actor->repair_cutting) {
         const float flutter = TriangleWave(elapsed, 100) * 2.0f - 1.0f;  // 10 Hz (unaliased at 50 Hz)
-        return {.16f, HapticUnit(.34f + .05f * flutter), 0, HapticUnit(.44f + .06f * flutter)};
+        return {.14f, HapticUnit(.24f + .04f * flutter), 0, HapticUnit(.24f + .04f * flutter)};
       }
-      return {.06f, .18f, 0, .24f};
+      return {.05f, .13f, 0, .15f};
     }
     case LoopKind::EnergyLink: {
       // bHaptics Charging_T1_R: rises with normalized PowerLink_Recharge_Progress (0..100 -> 0..1).
       const float p = actor ? ClampUnit(actor->powerlink_progress) : 0.0f;
-      return {.08f + .14f * p, .10f + .18f * p, 0, .12f + .22f * p};
+      return {.07f + .11f * p, .09f + .13f * p, 0, .10f + .12f * p};
     }
     case LoopKind::AnalyserScan: {
       // NiceVibrations Beep1 + bHaptics Scan_T1: 5 Hz (200 ms) rising scan pulse.
@@ -454,7 +463,7 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       // Neutron / White Dwarf jet-cone crackling turbulence.
       const float low_w = 0.70f + 0.30f * TriangleWave(elapsed, 150);
       const float high_w = 0.68f + 0.32f * TriangleWave(elapsed, 100);
-      return {HapticUnit(.32f * low_w), HapticUnit(.38f * high_w), .14f, .14f};
+      return {HapticUnit(.24f * low_w), HapticUnit(.28f * high_w), .08f, .08f};
     }
     case LoopKind::CodexScan: {
       const float p = ClampUnit(codex_scan_progress_);
@@ -491,8 +500,8 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       // Sustained enemy beam hitting player ship shields (ShipShield_bs_Impact):
       // crisp onset contact tapering into ~9 Hz shield-capacitor shimmer.
       const HapticFrame raw = elapsed < 50
-          ? HapticFrame{.22f, .34f, .16f, .16f}
-          : HapticFrame{.16f, .24f + .06f * TriangleWave(elapsed, 110), .12f, .12f};
+          ? HapticFrame{.20f, .30f, .14f, .14f}
+          : HapticFrame{.13f, .18f + .04f * TriangleWave(elapsed, 110), .09f, .09f};
       return ScaleShipShieldImpact(raw, scales_.hull_size_scaling ? ship_size_ : 0.0f,
                                    ship_shield_known_, ship_shield_strength_, loop.azimuth);
     }
@@ -500,8 +509,8 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
       // Multiple enemy beams draining player ship shields (ShipShield_bs_Impact_multibeam):
       // heavier overload shimmer across main and trigger motors.
       const HapticFrame raw = elapsed < 60
-          ? HapticFrame{.30f, .44f, .22f, .22f}
-          : HapticFrame{.24f, .34f + .08f * TriangleWave(elapsed, 90), .18f, .18f};
+          ? HapticFrame{.26f, .36f, .18f, .18f}
+          : HapticFrame{.18f, .26f + .06f * TriangleWave(elapsed, 90), .12f, .12f};
       return ScaleShipShieldImpact(raw, scales_.hull_size_scaling ? ship_size_ : 0.0f,
                                    ship_shield_known_, ship_shield_strength_, loop.azimuth);
     }
@@ -972,6 +981,10 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
     if (input.state == odyssey::kStNotOnFoot) {
       vital_low_health_ = false; vital_low_oxygen_ = false;
       vital_bleeding_out_ = false; vital_health_alarm_ = false;
+      for (auto& actor : actors_) {
+        actor.locomotion_known = false;
+        actor.locomotion = 0.0f;
+      }
       for (auto& loop : loops_) {
         if (loop.kind == LoopKind::Turbolift || loop.kind == LoopKind::LowVitalsHeartbeat ||
             loop.kind == LoopKind::CzCapturing || loop.kind == LoopKind::CzContested ||
@@ -999,6 +1012,11 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
     death_state_ = input.state;
     if (IsDeathStateValue(input.state)) {
       held_ = {}; jetpacks_ = {}; loops_ = {};
+      if (entering_death) pulses_ = {};
+      for (auto& actor : actors_) {
+        actor.locomotion_known = false;
+        actor.locomotion = 0.0f;
+      }
       vital_low_health_ = false; vital_low_oxygen_ = false;
       vital_bleeding_out_ = false; vital_health_alarm_ = false;
       srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
@@ -1038,7 +1056,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
     }
     if (entering_shutdown && active_ && effects_permitted) {
       if (Cue(input.milliseconds, 25, 250)) {
-        PulseFor(0, input.milliseconds, 480, {.55f, .75f, .35f, .35f}, 15, 60, Aspect::CausticAndThargoid);
+        PulseFor(0, input.milliseconds, 440, {.50f, .66f, .28f, .28f}, 15, 50, Aspect::CausticAndThargoid);
         ++stats_.accepted;
       }
     }
@@ -1085,10 +1103,10 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
     }
     const std::uint32_t gtype = actor ? actor->grenade_type : 0u;
     if (gtype == odyssey::kSwGrenadeEmp) {
-      const auto p1 = SpatialAttenuate({.45f, .95f, .55f, .55f}, effective_dist, 25.0f, input.azimuth, true);
+      const auto p1 = SpatialAttenuate({.38f, .72f, .34f, .34f}, effective_dist, 25.0f, input.azimuth, true);
       if (!HapticNonzero(p1)) { ++stats_.rejected; return true; }
       if (Cue(now, 11, 40)) {
-        const auto p2 = SpatialAttenuate({.25f, .70f, .35f, .35f}, effective_dist, 25.0f, input.azimuth, true);
+        const auto p2 = SpatialAttenuate({.22f, .52f, .22f, .22f}, effective_dist, 25.0f, input.azimuth, true);
         PulseAt(input.object, now, now, 240, p1, 8, 35, Aspect::Grenades);
         PulseAt(input.object, now, now + 180, 300, p2, 10, 25, Aspect::Grenades);
         ++stats_.accepted;
@@ -1103,9 +1121,9 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       if (Cue(now, 11, 40)) { PulseFor(input.object, now, 110, peak, 0, 20, Aspect::Grenades); ++stats_.accepted; }
     } else {
       // Frag grenade (bHaptics FragGrenadeExplosion + NiceVibrations HeavyImpact)
-      const auto peak = SpatialAttenuate({1.0f, .85f, .35f, .35f}, effective_dist, 30.0f, input.azimuth, true);
+      const auto peak = SpatialAttenuate({.85f, .72f, .32f, .32f}, effective_dist, 30.0f, input.azimuth, true);
       if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
-      if (Cue(now, 11, 40)) { PulseFor(input.object, now, 560, peak, 12, 55, Aspect::Grenades); ++stats_.accepted; }
+      if (Cue(now, 11, 40)) { PulseFor(input.object, now, 520, peak, 12, 50, Aspect::Grenades); ++stats_.accepted; }
     }
     return true;
   }
@@ -1173,9 +1191,9 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
         // 1) Crisp pneumatic clamp release / eject snap (0..55 ms)
         // 2) Brief 50 ms free-fall gap -> heavy ground plop / thud (105..285 ms)
         // 3) Damped chassis/rig settle (285..365 ms)
-        PulseAt(input.object, now, now, 55, ScaleGain({.34f, .54f, .42f, .42f}, gain), 0, 20, Aspect::RhinoMiningRig);
-        PulseAt(input.object, now, now + 105, 180, ScaleGain({.86f, .38f, .24f, .24f}, gain), 8, 45, Aspect::RhinoMiningRig);
-        PulseAt(input.object, now, now + 285, 80, ScaleGain({.24f, .10f, .06f, .06f}, gain), 0, 15, Aspect::RhinoMiningRig);
+        PulseAt(input.object, now, now, 55, ScaleGain({.26f, .40f, .28f, .28f}, gain), 0, 20, Aspect::RhinoMiningRig);
+        PulseAt(input.object, now, now + 105, 180, ScaleGain({.56f, .28f, .18f, .18f}, gain), 8, 45, Aspect::RhinoMiningRig);
+        PulseAt(input.object, now, now + 285, 80, ScaleGain({.20f, .09f, .05f, .05f}, gain), 0, 15, Aspect::RhinoMiningRig);
         ++stats_.accepted;
       }
       return true;
@@ -1305,7 +1323,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     const bool cockpit_local = actor && (actor->attached_known ? actor->attached : actor->inside);
     if (!input.playing || !active_ || !cockpit_local) { ++stats_.rejected; return true; }
     if (Cue(now, 25, 250)) {
-      PulseFor(input.object, now, 600, {.55f, .75f, .35f, .35f}, 18, 80, Aspect::CausticAndThargoid);
+      PulseFor(input.object, now, 520, {.50f, .66f, .28f, .28f}, 18, 60, Aspect::CausticAndThargoid);
       ++stats_.accepted;
     }
     return true;
@@ -1319,7 +1337,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
   // Fleet Carrier / Station Escape Pod launch sequence (dedicated player sequence emitter)
   if (input.id == odyssey::kEvEscapePodStart) {
     if (!input.playing || !active_ || explicitly_non_player) { ++stats_.rejected; return true; }
-    PulseFor(input.object, now, 400, {.75f, .55f, .20f, .20f}, 18, 65, Aspect::EscapePod);
+    PulseFor(input.object, now, 380, {.68f, .50f, .18f, .18f}, 18, 55, Aspect::EscapePod);
     StartLoop(input.object, LoopKind::EscapePod, now, 20000);
     ++stats_.accepted; return true;
   }
@@ -1424,7 +1442,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       StopLoopByKind(LoopKind::FuelScoop, now, 80);
       StopLoopByKind(LoopKind::FsdSupercharge, now, 80);
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
-      if (Cue(now, 38, 150)) { PulseFor(input.object, now, 420, {.78f, .64f, .30f, .30f}, 15, 60, Aspect::Interdiction); ++stats_.accepted; }
+      if (Cue(now, 38, 150)) { PulseFor(input.object, now, 380, {.70f, .56f, .26f, .26f}, 15, 50, Aspect::Interdiction); ++stats_.accepted; }
       return true;
     case odyssey::kEvInterdictionSuccess:
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
@@ -1826,7 +1844,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       return true;
     case odyssey::kEvPowerLinkOverload:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 19)) { PulseFor(input.object, now, 220, {.30f, .45f, 0, .72f}, 8, 40, Aspect::EnergyLink); ++stats_.accepted; }
+      if (Cue(now, 19)) { PulseFor(input.object, now, 220, {.26f, .38f, 0, .52f}, 8, 35, Aspect::EnergyLink); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldScannerPulse:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
@@ -2005,7 +2023,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       case odyssey::kEvMeleeImpactInflicted:
         value = {.36f, .44f, 0, .48f}; duration = 150; attack = 8; plateau = 25; group = 3; aspect = Aspect::Melee; break;
       case odyssey::kEvMeleeImpactSelf:
-        value = {.68f, .48f, .18f, .18f}; duration = 220; attack = 8; plateau = 35; group = 29; aspect = Aspect::Melee; break;
+        value = {.58f, .42f, .16f, .16f}; duration = 210; attack = 8; plateau = 30; group = 29; aspect = Aspect::Melee; break;
       case odyssey::kEvShieldOffline:
         if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
         player_shield_known_ = true; player_shield_active_ = false;
@@ -2025,7 +2043,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
         if (shielded) {
           value = {.22f, .46f, .14f, .14f}; duration = 120;
         } else {
-          value = {.62f, .42f, .20f, .20f}; duration = 190; attack = 8; plateau = 30;
+          value = {.52f, .36f, .16f, .16f}; duration = 185; attack = 8; plateau = 28;
         }
         group = 29; aspect = Aspect::IncomingDamage; break;
       }
@@ -2158,10 +2176,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
     const bool explicitly_non_player = actor->attached_known && !actor->attached;
     const bool fp_or_hud = actor->inside && !explicitly_non_player;
 
-    if (input.id == kHumanoidSpeed) {
-      actor->speed = input.value;
-      actor->speed_known = active_ && effects_permitted && input.value >= 0 && actor->attached && actor->inside;
-    } else if (input.id == odyssey::kRtpcHumanoidLocomotion) {
+    if (input.id == odyssey::kRtpcHumanoidLocomotion) {
       actor->locomotion = input.value;
       actor->locomotion_known = active_ && effects_permitted && input.value >= 0 && actor->attached && actor->inside;
     } else if (input.id == odyssey::kRtpcGravity && input.value >= 0) {
@@ -2452,9 +2467,9 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   if (const auto surf = odyssey::MatchSurfaceEvent(input.id); surf.material != odyssey::SurfaceMaterial::None) {
     const auto& env = odyssey::kSurfaceEnvelopes[static_cast<std::size_t>(surf.material)];
     if (!surf.is_landing) {
-      if (actor->locomotion_known && actor->locomotion <= kMaxWalkingLocomotion) return;
-      if (!actor->locomotion_known) {
-        if (!actor->speed_known || actor->speed <= kMaxWalkingSpeed) return;
+      if (!actor->locomotion_known || !IsSprintLocomotion(actor->locomotion)) {
+        ++stats_.rejected;
+        return;
       }
       value = env.step_peak;
       if (actor->quiet_footsteps) value = HapticScale(value, 0.60f);
@@ -2463,6 +2478,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
         value.high = HapticUnit(value.high + 0.04f);
       }
       duration = env.step_ms;
+      plateau = 20;
       group = 0;
       aspect = Aspect::Footsteps;
     } else {
@@ -2485,7 +2501,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   }
 
   if (odyssey::IsHardLandingEvent(input.id)) {
-    value = {.72f, .52f, .16f, .16f}; duration = 240; attack = 10; plateau = 40; group = 52; aspect = Aspect::HardLandings;
+    value = {.64f, .50f, .14f, .14f}; duration = 230; attack = 10; plateau = 38; group = 52; aspect = Aspect::HardLandings;
   } else if (odyssey::IsCrouchOrBrushEvent(input.id)) {
     value = {.07f, .06f, 0, 0}; duration = 50; plateau = 20; group = 9; aspect = Aspect::CrouchAndFlora;
   } else {
@@ -2504,7 +2520,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
         player_shield_known_ = true; player_shield_active_ = false;
         actor->shield_active_known = true; actor->shield_active = false;
         StopLoopByKind(LoopKind::ShieldRecharge, now);
-        value = {.85f, .78f, .40f, .40f}; duration = 420; attack = 8; plateau = 50; group = 4; aspect = Aspect::SuitShields; break;
+        value = {.74f, .66f, .32f, .32f}; duration = 380; attack = 8; plateau = 45; group = 4; aspect = Aspect::SuitShields; break;
       default:
         return;
     }

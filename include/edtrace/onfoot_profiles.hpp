@@ -7,18 +7,18 @@ namespace edtrace {
 struct OnFootWeaponPattern { HapticFrame onset, sustain; std::uint32_t duration; bool held; };
 struct OnFootWeaponRoute { std::uint32_t id; std::uint8_t pattern; bool start; };
 inline constexpr std::array<OnFootWeaponPattern, 12> kOnFootWeapons{{
-  {{0.12f, 0.18f, 0.00f, 0.65f}, {0.03f, 0.08f, 0.00f, 0.30f}, 90, true}, // assaultrifle_kinetic
-  {{0.05f, 0.16f, 0.00f, 0.42f}, {0.01f, 0.10f, 0.00f, 0.25f}, 100, true}, // assaultrifle_laser
-  {{0.20f, 0.12f, 0.00f, 0.60f}, {0.10f, 0.05f, 0.00f, 0.34f}, 140, true}, // assaultrifle_plasma
-  {{0.60f, 0.25f, 0.10f, 0.98f}, {0.00f, 0.00f, 0.00f, 0.00f}, 360, false}, // h_launcher_rocket
-  {{0.50f, 0.24f, 0.08f, 0.95f}, {0.00f, 0.00f, 0.00f, 0.00f}, 320, false}, // m_launcher_rocket
-  {{0.12f, 0.30f, 0.00f, 0.68f}, {0.00f, 0.00f, 0.00f, 0.00f}, 120, false}, // pistol_kinetic
-  {{0.04f, 0.16f, 0.00f, 0.45f}, {0.00f, 0.00f, 0.00f, 0.00f}, 100, false}, // pistol_laser
-  {{0.26f, 0.13f, 0.00f, 0.75f}, {0.00f, 0.00f, 0.00f, 0.00f}, 180, false}, // pistol_plasma
-  {{0.45f, 0.24f, 0.05f, 0.90f}, {0.00f, 0.00f, 0.00f, 0.00f}, 220, false}, // shotgun_plasma_doublebarrel
-  {{0.34f, 0.18f, 0.00f, 0.86f}, {0.00f, 0.00f, 0.00f, 0.00f}, 240, false}, // sniper_plasma_charged
-  {{0.07f, 0.20f, 0.00f, 0.48f}, {0.02f, 0.12f, 0.00f, 0.24f}, 65, true}, // submachinegun_kinetic
-  {{0.03f, 0.17f, 0.00f, 0.38f}, {0.00f, 0.09f, 0.00f, 0.20f}, 80, true}, // submachinegun_laser
+  {{0.12f, 0.18f, 0.00f, 0.46f}, {0.03f, 0.08f, 0.00f, 0.20f}, 90, true},  // assaultrifle_kinetic
+  {{0.05f, 0.15f, 0.00f, 0.32f}, {0.01f, 0.09f, 0.00f, 0.17f}, 100, true}, // assaultrifle_laser
+  {{0.20f, 0.12f, 0.00f, 0.44f}, {0.10f, 0.05f, 0.00f, 0.24f}, 140, true}, // assaultrifle_plasma
+  {{0.52f, 0.24f, 0.08f, 0.68f}, {0.00f, 0.00f, 0.00f, 0.00f}, 340, false}, // h_launcher_rocket
+  {{0.44f, 0.22f, 0.06f, 0.64f}, {0.00f, 0.00f, 0.00f, 0.00f}, 300, false}, // m_launcher_rocket
+  {{0.12f, 0.26f, 0.00f, 0.48f}, {0.00f, 0.00f, 0.00f, 0.00f}, 120, false}, // pistol_kinetic
+  {{0.04f, 0.15f, 0.00f, 0.34f}, {0.00f, 0.00f, 0.00f, 0.00f}, 100, false}, // pistol_laser
+  {{0.24f, 0.13f, 0.00f, 0.50f}, {0.00f, 0.00f, 0.00f, 0.00f}, 170, false}, // pistol_plasma
+  {{0.40f, 0.22f, 0.04f, 0.60f}, {0.00f, 0.00f, 0.00f, 0.00f}, 210, false}, // shotgun_plasma_doublebarrel
+  {{0.32f, 0.18f, 0.00f, 0.56f}, {0.00f, 0.00f, 0.00f, 0.00f}, 230, false}, // sniper_plasma_charged
+  {{0.07f, 0.18f, 0.00f, 0.36f}, {0.02f, 0.10f, 0.00f, 0.16f}, 65, true},  // submachinegun_kinetic
+  {{0.03f, 0.15f, 0.00f, 0.28f}, {0.00f, 0.08f, 0.00f, 0.14f}, 80, true},  // submachinegun_laser
 }};
 inline constexpr std::array<OnFootWeaponRoute, 51> kOnFootWeaponRoutes{{
   {77079964u, 1, false},

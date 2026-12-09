@@ -88,7 +88,7 @@ def main():
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
-        for name in ("natural_gain", "motor_ownership_policy", "vr_haptics", "mac_haptics", "mac_controller_check",
+        for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "event_bridge", "ship_weapon_motion",
                      "ship_motion_playback", "gameinput_compat_policy", "ffb_mapping", "sco_haptics",
                      "runtime_targets", "openxr_output"):
@@ -119,6 +119,10 @@ def main():
         trace = owned / "native-impact-recording"
         trace.mkdir()
         run("native_impact_recording", build / "onfoot_event_trace_verification.exe", [windows(trace)], result=True)
+        trace_menu = owned / "native-camera-mute-menu-only"
+        trace_menu.mkdir()
+        run("native_camera_mute_menu_only", build / "onfoot_event_trace_verification.exe",
+            [windows(trace_menu), "menu-only"], result=True)
         run("gameinput_adapter", build / "gameinput_adapter_verification.exe", result=True)
         run("gameinput_saved_controller", build / "gameinput_adapter_verification.exe", ["saved"], result=True)
         run("gameinput_saved_invalid", build / "gameinput_adapter_verification.exe", ["saved-invalid"], result=True)

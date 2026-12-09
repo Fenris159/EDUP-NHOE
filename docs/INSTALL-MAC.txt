@@ -1,4 +1,4 @@
-EDUP - NHOE 0.15.1 - MAC / CROSSOVER MANUAL INSTALL
+EDUP - NHOE 0.16.0 - MAC / CROSSOVER MANUAL INSTALL
 
 The native four-motor companion requires macOS 11.3 or newer and ships as a
 universal Apple silicon / Intel binary. A tester felt XInput rumble in an Intel
@@ -116,8 +116,14 @@ The packaged nhoe.ini includes:
 - Native-only mode: Set Enabled=0 in [OnFoot], [ShipCombat], [SCO], [Space],
   and [SRV], then restart Elite.
 - Noise floor and gait: Frontier's <= 0.05 PC noise floor stays intact so
-  distant exterior traffic remains quiet while docked. Walking stays silent;
-  mapped running and sprinting stay enabled.
+  distant exterior traffic remains quiet while docked. Walking and normal
+  jogging stay silent (including on concourses); footsteps trigger only when
+  actively sprinting (native humanoid_locomotion == 6.0).
+- Comfort caps & preview-camera mute: [Comfort] defaults to Enabled=1,
+  PeakCeiling=85, ApplyToNative=1, SustainTaper=1 (32/18), and
+  MuteMenuCameras=1 (even on preserved nhoe.ini files that omit [Comfort]).
+  Set ApplyToNative=0 (or Enabled=0) and MuteMenuCameras=0 live in nhoe.ini
+  for 100% unmodified native Frontier output.
 
 SHIP WEAPONS
 EDUP adds hull-size-scaled grip and optional trigger feedback for matched ship

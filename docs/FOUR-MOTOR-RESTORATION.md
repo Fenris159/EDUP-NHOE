@@ -93,7 +93,7 @@ The Motion root bus applies **−96 dB**. EDUP applies a **+96 dB runtime correc
 
 The four-channel fix needs no separate trigger-only dB offset, and it does not override locally muted branches or location states. See the [native gain controller](https://github.com/Fenris159/EDUP-NHOE/blob/b17f59f0a321840e3a94ced5624dc900be173220/include/edtrace/natural_gain_control.hpp).
 
-EDUP also repairs controller routing, coordinates competing zero writes, caps overloaded grip amplitudes, and preserves Frontier's `<= 0.05` PC converter noise floor so distant exterior traffic stays silent while docked. Because these are delivery corrections, EDUP preserves authored selection and timing rather than guaranteeing bit-identical console amplitude across every controller.
+EDUP also repairs controller routing, coordinates competing zero writes, caps overloaded grip amplitudes, preserves Frontier's `<= 0.05` PC converter noise floor so distant exterior traffic stays silent while docked, and extends Frontier's `GameStore` mute to camera-relocating preview menus and external free camera (`ShipYard`, `OutFitting`, `FleetCarrier_Livery`, `EngineersWorkshop_*`, `GUI_CarrierManagement == On_3dView`, `AvatarEditor` `Body`/`Shoulder`, and `CameraMode == External_Vanity*`, while keeping `Services`, `Services_Damaged`, `FleetCarrier_Management`, `External_Turret`, and `External_Gunner` unmuted). Because these are delivery corrections, EDUP preserves authored selection and timing rather than guaranteeing bit-identical console amplitude across every controller.
 
 ## Delivering four channels to physical motors
 

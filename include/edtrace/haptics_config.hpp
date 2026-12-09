@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/comfort_limiter.hpp"
 #include "edtrace/controller_choice.hpp"
 #include "edtrace/proxy_chain.hpp"
 #include "edtrace/ffb_mapping.hpp"
@@ -149,9 +150,14 @@ struct ScoCategoryScales {
 
 struct HapticsConfig {
   NativeHapticsConfig native{};
+  ComfortConfig comfort{};
 
-  // Legacy missing-file defaults match existing runtime behavior:
+  // Default values when nhoe.ini or a section is absent:
   // OnFoot=0, ShipCombat=0, SCO=1, Strength=60, Output=auto.
+  // [Comfort] defaults to Enabled=1, PeakCeiling=85, ApplyToNative=1,
+  // SustainTaper=1 (32/18), MuteMenuCameras=1 so fresh and upgrading installs
+  // share the same ergonomic caps; set ApplyToNative=0 and MuteMenuCameras=0
+  // (or Enabled=0 + MuteMenuCameras=0) for 100% unmodified native output.
   // [Space] and [SRV] inherit [OnFoot] Enabled/Strength unless set explicitly.
   bool onfoot_enabled = false;
   float onfoot_strength = 0.60f;

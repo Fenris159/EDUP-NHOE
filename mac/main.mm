@@ -25,6 +25,7 @@ static std::uint64_t Now() {
 @property(nonatomic,strong) id<CHHapticPatternPlayer> player;
 @property(nonatomic) BOOL healthy;
 @property(nonatomic) float intensity;
+@property(nonatomic) std::uint64_t startedAt;
 @property(nonatomic) NSInteger errorCode;
 @property(nonatomic) NSInteger stoppedReason;
 -(instancetype)initWithHaptics:(GCDeviceHaptics*)haptics locality:(GCHapticsLocality)locality;
@@ -56,13 +57,27 @@ static std::uint64_t Now() {
 -(BOOL)apply:(float)value {
   if(!self.healthy) return NO;
   value=edtrace::HapticUnit(value);NSError* error=nil;
+  const auto now=Now();
   @try {
     if(value==0) {
       if(self.intensity>0&&![self.player stopAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+      self.startedAt=0;
     } else {
-      CHHapticDynamicParameter* parameter=[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:value relativeTime:0];
-      if(![self.player sendParameters:@[parameter] atTime:CHHapticTimeImmediate error:&error]||
-         ![self.player startAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+      // Send dynamic intensity before startAtTime to avoid any brief 1.0 blip
+      // on standard Core Haptics, and reinforce immediately after startAtTime
+      // when starting or refreshing the finite 120 ms safety pulse in case a
+      // controller driver resets dynamic parameters across startAtTime.
+      const BOOL needsStart=self.intensity==0||now<self.startedAt||now-self.startedAt>=50;
+      CHHapticDynamicParameter* parameter=nil;
+      if(needsStart||value!=self.intensity) {
+        parameter=[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:value relativeTime:0];
+        if(![self.player sendParameters:@[parameter] atTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+      }
+      if(needsStart) {
+        if(![self.player startAtTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+        self.startedAt=now;
+        if(![self.player sendParameters:@[parameter] atTime:CHHapticTimeImmediate error:&error]) { self.healthy=NO;self.errorCode=error.code;return NO; }
+      }
       // A finite pattern ends on its own if the companion loses the controller.
     }
   } @catch (NSException*) {
@@ -77,7 +92,7 @@ static std::uint64_t Now() {
     self.engine.stoppedHandler=^(CHHapticEngineStoppedReason reason) { (void)reason; };self.engine.resetHandler=^{};
     [self.engine stopWithCompletionHandler:nil];
   } @catch (NSException*) {}
-  self.player=nil;self.engine=nil;self.healthy=NO;
+  self.player=nil;self.engine=nil;self.healthy=NO;self.intensity=0;self.startedAt=0;
 }
 @end
 

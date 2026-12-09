@@ -143,6 +143,49 @@ void TestProxyChainConfig() {
         "ChainDll rejects path at kProxyChainPathCapacity");
 }
 
+void TestComfortConfig() {
+  const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
+  Check(empty.comfort.enabled && empty.comfort.apply_to_native &&
+        empty.comfort.sustain_taper && empty.comfort.mute_menu_cameras,
+        "missing INI enables [Comfort] peak limiter, native protection, sustain taper, and camera mute");
+  Check(Near(empty.comfort.peak_ceiling, 0.85f) &&
+        Near(empty.comfort.sustain_grip_ceiling, 0.32f) &&
+        Near(empty.comfort.sustain_trigger_ceiling, 0.18f),
+        "missing INI [Comfort] ceilings default to 85% / 32% / 18%");
+
+  const char* custom_ini =
+      "[Comfort]\r\n"
+      "Enabled=0\r\n"
+      "PeakCeiling=75\r\n"
+      "ApplyToNative=off\r\n"
+      "SustainTaper=false\r\n"
+      "SustainGripCeiling=28\r\n"
+      "SustainTriggerCeiling=14\r\n"
+      "MuteMenuCameras=0\r\n";
+  const auto custom = edtrace::ParseHapticsConfigIni(custom_ini, std::strlen(custom_ini));
+  Check(!custom.comfort.enabled && !custom.comfort.apply_to_native &&
+        !custom.comfort.sustain_taper && !custom.comfort.mute_menu_cameras,
+        "[Comfort] boolean toggles parse cleanly");
+  Check(Near(custom.comfort.peak_ceiling, 0.75f) &&
+        Near(custom.comfort.sustain_grip_ceiling, 0.28f) &&
+        Near(custom.comfort.sustain_trigger_ceiling, 0.14f),
+        "[Comfort] custom ceilings parse cleanly");
+
+  const char* clamp_ini =
+      "[Comfort]\n"
+      "PeakCeiling=180\n"
+      "SustainGripCeiling=-15\n"
+      "SustainTriggerCeiling=invalid\n"
+      "MuteMenuCameras=invalid\n";
+  const auto clamped = edtrace::ParseHapticsConfigIni(clamp_ini, std::strlen(clamp_ini));
+  Check(Near(clamped.comfort.peak_ceiling, 1.0f), "[Comfort] PeakCeiling clamps at 100%");
+  Check(Near(clamped.comfort.sustain_grip_ceiling, 0.0f), "[Comfort] negative SustainGripCeiling clamps at 0%");
+  Check(Near(clamped.comfort.sustain_trigger_ceiling, 0.18f),
+        "[Comfort] invalid SustainTriggerCeiling preserves default 18%");
+  Check(clamped.comfort.mute_menu_cameras,
+        "[Comfort] invalid MuteMenuCameras preserves default true");
+}
+
 void TestMissingAndLegacyDefaults() {
   const auto empty = edtrace::ParseHapticsConfigIni(nullptr, 0);
   Check(!empty.onfoot_enabled, "missing INI keeps OnFoot disabled");
@@ -359,6 +402,12 @@ void TestShippedTemplateFile(const char* path) {
         "shipped INI uses 60% section defaults");
   Check(Near(cfg.native.strength, 1.0f) && Near(cfg.native.main_motors, 1.0f) && Near(cfg.native.trigger_motors, 1.0f),
         "shipped INI uses 100% native defaults");
+  Check(data.find("[Comfort]\r\n") != std::string::npos &&
+        cfg.comfort.enabled && cfg.comfort.apply_to_native && cfg.comfort.sustain_taper &&
+        Near(cfg.comfort.peak_ceiling, 0.85f) &&
+        Near(cfg.comfort.sustain_grip_ceiling, 0.32f) &&
+        Near(cfg.comfort.sustain_trigger_ceiling, 0.18f),
+        "shipped INI configures [Comfort] defaults with CRLF");
   Check(cfg.ship_scales.hull_size_scaling, "shipped INI enables HullSizeScaling");
   Check(Near(cfg.ship_scales.trigger_strength, 1.0f), "fresh installs enable weapon trigger kick at 100 percent");
   Check(std::strcmp(cfg.controller_output.data(), "auto") == 0, "shipped INI sets Output=auto");
@@ -435,7 +484,7 @@ void TestOnFootSpaceSrvAndShieldScales() {
   h.Accept({edtrace::OnFootInputKind::Register, 1, 10, 0, 0, 0, 1, 0});
   h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcAttached, 0, 0, 1, 1.0f});
   h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcInside, 0, 0, 1, 1.0f});
-  h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcHumanoidSpeed, 0, 0, 1, 5.0f});
+  h.Accept({edtrace::OnFootInputKind::Parameter, 1, 10, edtrace::odyssey::kRtpcHumanoidLocomotion, 0, 0, 1, 6.0f});
   h.Accept({edtrace::OnFootInputKind::Register, 2, 10, 0, 0, 0, 1, 0});
   h.Accept({edtrace::OnFootInputKind::Register, 3, 10, 0, 0, 0, 1, 0});
   h.Accept({edtrace::OnFootInputKind::Parameter, 3, 10, edtrace::odyssey::kRtpcAttached, 0, 0, 1, 1.0f});
@@ -456,12 +505,18 @@ void TestOnFootSpaceSrvAndShieldScales() {
   cfg.onfoot_scales.ship_shield_impacts = 1.0f;
   h.SetScales(cfg.EffectiveOnFootScales());
 
-  h.Accept({edtrace::OnFootInputKind::Post, 1, 100, 63371632u, 0, 1, 1, 0});  // Sand footstep
-  Check(!edtrace::HapticNonzero(h.Sample(110)), "Footsteps=0 silences footsteps");
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 100, 63371632u, 0, 1, 1, 0});  // Sand sprint footstep
+  Check(!edtrace::HapticNonzero(h.Sample(110)), "Footsteps=0 silences sprint footsteps");
+  cfg.onfoot_scales.footsteps = 1.0f;
+  h.SetScales(cfg.EffectiveOnFootScales());
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 150, 63371632u, 0, 1, 1, 0});  // Sand sprint footstep
+  Check(edtrace::HapticNonzero(h.Sample(160)), "Footsteps=100 restores sprint footsteps");
+  cfg.onfoot_scales.footsteps = 0.0f;
+  h.SetScales(cfg.EffectiveOnFootScales());
 
-  h.Accept({edtrace::OnFootInputKind::Post, 1, 200, 1271357006u, 0, 2, 1, 0});  // Hard landing (peak low 0.72)
-  const auto hl = h.Sample(220);  // inside plateau (attack 10, plateau 40)
-  Check(Near(hl.low, 0.72f * 0.60f * 1.50f, 0.01f), "HardLandings 60% * 150% boosts above 60%");
+  h.Accept({edtrace::OnFootInputKind::Post, 1, 200, 1271357006u, 0, 2, 1, 0});  // Hard landing (peak low 0.64)
+  const auto hl = h.Sample(220);  // inside plateau (attack 10, plateau 38)
+  Check(Near(hl.low, 0.64f * 0.60f * 1.50f, 0.01f), "HardLandings 60% * 150% boosts above 60%");
 
   // 2) Space disabled -> DSS probe silent even though OnFoot is enabled!
   h.Accept({edtrace::OnFootInputKind::Post, 2, 600, edtrace::odyssey::kEvSaaFireProbe, 0, 3, 1, 0});
@@ -497,8 +552,8 @@ void TestOnFootSpaceSrvAndShieldScales() {
   h.Accept({edtrace::OnFootInputKind::Post, 2, 1500, edtrace::odyssey::kEvSrvCargoScoopDeployed, 0, 8, 1, 0});
   Check(!edtrace::HapticNonzero(h.Sample(1625)), "SrvCargoScoop=0 silences SRV cargo scoop");
   h.Accept({edtrace::OnFootInputKind::Post, 2, 1800, edtrace::odyssey::kEvMiningRigSpawned, 0, 9, 1, 0, {}, 4.0f, 0.0f});
-  const auto rig = h.Sample(1925);  // heavy ground plop (low 0.86) * 0.50 * 0.50 = 0.215
-  Check(Near(rig.low, 0.86f * 0.50f * 0.50f, 0.01f), "RhinoMiningRig=50 * SRV 50% = 25%");
+  const auto rig = h.Sample(1925);  // heavy ground plop (low 0.56) * 0.50 * 0.50 = 0.14
+  Check(Near(rig.low, 0.56f * 0.50f * 0.50f, 0.01f), "RhinoMiningRig=50 * SRV 50% = 25%");
   h.Accept({edtrace::OnFootInputKind::Parameter, 2, 2400, edtrace::odyssey::kRtpcSrvTriggerThruster, 0, 0, 1, 100.0f});
   const auto thr = h.Sample(2415);  // ignition peak low 0.32 * 0.50 * 1.20 = 0.192
   Check(Near(thr.low, 0.32f * 0.50f * 1.20f, 0.012f), "SrvThrusters=120 * SRV 50% = 60%");
@@ -550,12 +605,12 @@ void TestShipWeaponAndScoAspectScales() {
   sco.Accept({edtrace::OnFootInputKind::Parameter, std::numeric_limits<std::uint64_t>::max(),
               200, edtrace::odyssey::kRtpcScoInterference, 0, 0, 1, 1.0f}, true);
   const auto turb = sco.Sample(250);
-  Check(turb.low > 0.25f && turb.left > 0.10f, "Turbulence=150 stays active when EngageJolt=0");
+  Check(turb.low > 0.16f && turb.left > 0.05f, "Turbulence=150 stays active when EngageJolt=0");
 
   sco.Accept({edtrace::OnFootInputKind::Switch, 99, 500, edtrace::odyssey::kSwScoBoost,
               edtrace::odyssey::kSwScoDisengage, 0, 1, 0}, true);
-  const auto dis = sco.Sample(680);  // 180 ms peak low = 0.56 -> * 0.60 * 0.50 = 0.168
-  Check(Near(dis.low, 0.56f * 0.60f * 0.50f, 0.01f), "DisengageJolt=50 * master 60% = 30%");
+  const auto dis = sco.Sample(680);  // 180 ms peak low = 0.42 -> * 0.60 * 0.50 = 0.126
+  Check(Near(dis.low, 0.42f * 0.60f * 0.50f, 0.01f), "DisengageJolt=50 * master 60% = 30%");
 }
 
 }  // namespace
@@ -564,6 +619,7 @@ int main(int argc, char** argv) {
   TestControllerDeviceIds();
   TestForceFeedbackConfig();
   TestProxyChainConfig();
+  TestComfortConfig();
   TestMissingAndLegacyDefaults();
   TestFullParsingEdgeCasesAndBoms();
   if (argc > 1 && argv[1] && argv[1][0]) TestShippedTemplateFile(argv[1]);

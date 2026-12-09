@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0
+
+- Restrict on-foot footsteps strictly to active sprinting (`humanoid_locomotion == 6.0`, removing the `Humanoid_speed` fallback so concourse walking and normal jogging stay completely silent), invalidate stale sprint gait on on-foot death and `NotOnFoot` transitions, count suppressed non-sprint steps in telemetry, and stop forwarding unused `Humanoid_speed` RTPC traffic into the gameplay queue.
+- Balance sprint footsteps across both grip motors (left motor carries the footfall weight/thud with a 20 ms plateau; right motor carries surface texture) and improve macOS Core Haptics motor refresh ordering and immediate shared-memory polling (`mac/main.mm`, `src/restoration_runtime.cpp`).
+- Add a live hot-reloaded `[Comfort]` mixer-stage ergonomic limiter and rebalance added haptic intensity tiers so peak amplitudes (`PeakCeiling=85`) are reserved for rare catastrophic impacts while prolonged sustained or high-duty-cycle rumble tapers smoothly after 1.5–3.5 s (`SustainGripCeiling=32`, `SustainTriggerCeiling=18`):
+  - **Note on restored native output:** `[Comfort]` defaults to `Enabled=1`, `ApplyToNative=1`, and `MuteMenuCameras=1` on both fresh installs and existing `nhoe.ini` files that omit `[Comfort]`; set `ApplyToNative=0` (or `Enabled=0`) **and** `MuteMenuCameras=0` in `nhoe.ini` at any time to restore 100% unmodified native Frontier output.
+- Mute unintended camera-proximity vibration bleed during full-screen preview menus and external vanity cameras (`GUI_StationMenu` ShipYard/OutFitting/GameStore/FleetCarrier_Livery/EngineersWorkshop, `GUI_CarrierManagement` 3D View, `AvatarEditor` Holo-Me, and `CameraMode` `External_Vanity*`) while keeping Station Services, Damaged Services, Carrier Management static view, and active gameplay cameras (`Internal_Seat`, `External_Turret`, `External_Gunner`) active:
+  - Controlled via live hot-reloaded `[Comfort] MuteMenuCameras=1` (set `0` to disable), backed by a lock-free pull bitmask with session/loading/death failsafes (`MainGameflow`, `InLoadingScreen`, `OnFootDeath`, `PlayerVesselShutdown`, `outside_station`) and exposed in `restoration-status.json`.
+
 ## 0.15.1
 
 - Optimize docking-state checks in the haptics engine from a full actor-table scan to an O(1) maintained counter across actor registration, attachment, docking switch, and unregistration transitions.

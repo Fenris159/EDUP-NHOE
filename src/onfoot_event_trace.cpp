@@ -1,5 +1,6 @@
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/native_motion_routes.hpp"
+#include "edtrace/odyssey_haptics_catalog.hpp"
 #include "edtrace/spatial_cache.hpp"
 #include "MinHook.h"
 
@@ -34,7 +35,8 @@ static_assert(sizeof(void*) == 8 && std::atomic<U64>::is_always_lock_free &&
               std::atomic<RtpcFn>::is_always_lock_free && std::atomic<SwitchFn>::is_always_lock_free &&
               std::atomic<ObjectFn>::is_always_lock_free && std::atomic<EventActionFn>::is_always_lock_free &&
               std::atomic<SetPosFn>::is_always_lock_free && std::atomic<SetMultiPosFn>::is_always_lock_free &&
-              std::atomic<SetStateFn>::is_always_lock_free,
+              std::atomic<SetStateFn>::is_always_lock_free &&
+              std::atomic<bool>::is_always_lock_free && std::atomic<U32>::is_always_lock_free,
               "Recording requires Windows x64 lock-free atomics");
 constexpr Address kQueueRva = 0x4a23790;
 constexpr Address kEventActionRva = 0x4a21030;
@@ -59,6 +61,7 @@ constexpr std::array<std::array<unsigned char, 32>, 3> kExtendedSignatures{{
 }};
 constexpr DWORD kEventActionHook = 1u << 5;
 constexpr unsigned kExtendedHookShift = 6;
+constexpr std::size_t kSetStateExtIndex = 2;
 constexpr U64 kClosed = U64{1} << 63;
 constexpr std::size_t kCapacity = 2048;
 constexpr U64 kMaxBytes = 32ULL * 1024 * 1024, kFooterReserve = 1024;
@@ -96,6 +99,8 @@ std::atomic<SetStateFn> original_set_state{nullptr};
 std::atomic<OnFootInputConsumer> numeric_consumer{nullptr};
 std::atomic<ShipWeaponBegin> ship_weapon_begin{nullptr};
 std::atomic<OnFootSetStateObserver> state_observer{nullptr};
+std::atomic<bool> camera_mute_enabled{false};
+std::atomic<U32> camera_mute_mask{0};
 SpatialCache spatial_cache{};
 Address image_base = 0;
 std::size_t image_size = 0;
@@ -200,7 +205,7 @@ InputDelivery BeginInput(OnFootInputKind kind, U64 object, U32 id = 0) noexcept 
 bool ForwardedRtpc(U32 parameter) noexcept {
   switch (parameter) {
     case 1497268741u: case 103566125u: case 3377597109u:
-    case 1459991788u: case 3661999171u: case 2410709172u:
+    case 1459991788u: case 3661999171u:
     // Locomotion, terrain & gravity
     case 1913340400u: case 2685955085u: case 3719105271u: case 2163055706u: case 1403217257u:
     // Jetpack fuel & thrust
@@ -383,6 +388,16 @@ std::int32_t WINAPI ObserveSetState(U32 group, U32 state) noexcept {
     QueryPerformanceCounter(&end_qpc);
     observer(group, state, result, start_qpc.QuadPart, end_qpc.QuadPart, incoming, outgoing);
   }
+  if (result == 1 && odyssey::IsCameraMuteTrackedState(group, state)) {
+    U32 prev = camera_mute_mask.load(std::memory_order_acquire);
+    for (;;) {
+      const U32 next = odyssey::UpdateCameraMuteMask(prev, group, state);
+      if (next == prev || camera_mute_mask.compare_exchange_weak(
+              prev, next, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        break;
+      }
+    }
+  }
   state_calls.fetch_add(1, std::memory_order_relaxed);
   delivery.Publish(OnFootInputKind::State, 0, group, state, 0, result);
   SetLastError(outgoing);
@@ -516,7 +531,9 @@ void DisableHook() noexcept {
       hook_mask.fetch_and(~kEventActionHook,std::memory_order_release);
   }
   for (std::size_t i = 0; i < extended_targets.size(); ++i) {
-    if (i == 2 && state_observer.load(std::memory_order_acquire) != nullptr) continue;
+    if (i == kSetStateExtIndex &&
+        (state_observer.load(std::memory_order_acquire) != nullptr ||
+         camera_mute_enabled.load(std::memory_order_acquire))) continue;
     const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
     if (!(hook_mask.load(std::memory_order_acquire) & bit)) continue;
     const auto status = MH_DisableHook(extended_targets[i]);
@@ -555,7 +572,9 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
                         OnFootInputConsumer consumer = nullptr, ShipWeaponBegin ship_begin = nullptr,
                         const WwiseEventTargets* resolved_events = nullptr,
                         const char* game_sha256 = nullptr) noexcept {
-  if (!requested && !consumer) return ERROR_SUCCESS;
+  const bool menu_only = !requested && !consumer &&
+                         camera_mute_enabled.load(std::memory_order_acquire);
+  if (!requested && !consumer && !menu_only) return ERROR_SUCCESS;
   AcquireSRWLockExclusive(&lifecycle);
   if (started.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lifecycle); return ERROR_ALREADY_INITIALIZED; }
   DWORD error = ERROR_SUCCESS;
@@ -618,6 +637,7 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   ship_weapon_begin.store(ship_begin, std::memory_order_relaxed);
   numeric_consumer.store(consumer,std::memory_order_release);
   spatial_cache.Reset();
+  camera_mute_mask.store(0u, std::memory_order_release);
   position_calls.store(0, std::memory_order_relaxed);
   state_calls.store(0, std::memory_order_relaxed);
   image_base = image; image_size = size;
@@ -678,14 +698,18 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
         original_set_state.store(reinterpret_cast<SetStateFn>(extended_trampolines[2]),std::memory_order_release);
       }
     }
-    if (!error) {
+    // In menu_only mode, still create (without enabling) the base and position
+    // hooks above so live AttachOnFootEventConsumer / StartOnFootEventRecording
+    // upgrades can re-verify and enable them without recreating hooks.
+    if (!error && !menu_only) {
       for (std::size_t i = 0; i < targets.size(); ++i) {
         if (MH_EnableHook(targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
         hook_mask.fetch_or(DWORD{1} << i,std::memory_order_release);
       }
     }
     if (!error && extended_active) {
-      for (std::size_t i = 0; i < extended_targets.size(); ++i) {
+      const std::size_t first_ext = menu_only ? kSetStateExtIndex : 0u;
+      for (std::size_t i = first_ext; i < extended_targets.size(); ++i) {
         if (MH_EnableHook(extended_targets[i]) != MH_OK) { error = ERROR_INVALID_FUNCTION; break; }
         hook_mask.fetch_or(DWORD{1} << (kExtendedHookShift + i),std::memory_order_release);
       }
@@ -701,6 +725,8 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   installation_error.store(error, std::memory_order_release);
   if (error) {
     numeric_consumer.store(nullptr,std::memory_order_release);
+    camera_mute_enabled.store(false, std::memory_order_release);
+    camera_mute_mask.store(0u, std::memory_order_release);
     const DWORD exposed_hooks = hook_mask.load(std::memory_order_acquire);
     CloseAdmission(); DisableHook();
     // In-flight detours may still need trampolines from hooks already enabled.
@@ -731,6 +757,9 @@ DWORD StartOnFootEventSourcesControlledFixture(const OnFootEventTraceFixtureTarg
                                                OnFootInputConsumer consumer,
                                                ShipWeaponBegin ship_begin) noexcept {
   return StartTrace(fixture.image,fixture.image_size,true,false,nullptr,&fixture,consumer,ship_begin);
+}
+DWORD StartOnFootEventCameraMuteControlledFixture(const OnFootEventTraceFixtureTarget& fixture) noexcept {
+  return StartTrace(fixture.image,fixture.image_size,true,false,nullptr,&fixture,nullptr,nullptr);
 }
 DWORD StartOnFootEventSources(Address image, std::size_t size, bool verified,
                              OnFootInputConsumer consumer, ShipWeaponBegin ship_begin,
@@ -804,14 +833,73 @@ DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept {
 }
 void ClearOnFootEventConsumer() noexcept { numeric_consumer.store(nullptr,std::memory_order_release); }
 bool OnFootEventTraceOwnsSetState() noexcept {
-  return (hook_mask.load(std::memory_order_acquire) & (DWORD{1} << (kExtendedHookShift + 2))) != 0;
+  return (hook_mask.load(std::memory_order_acquire) & (DWORD{1} << (kExtendedHookShift + kSetStateExtIndex))) != 0;
 }
 void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept {
   state_observer.store(observer, std::memory_order_release);
   if (!observer && !numeric_consumer.load(std::memory_order_acquire) &&
+      !camera_mute_enabled.load(std::memory_order_acquire) &&
       (gate.load(std::memory_order_acquire) & kClosed) != 0) {
     DisableHook();
   }
+}
+DWORD OnFootEventTraceSetCameraMuteEnabled(bool enable) noexcept {
+  const DWORD set_state_bit = DWORD{1} << (kExtendedHookShift + kSetStateExtIndex);
+  if (!enable) {
+    camera_mute_enabled.store(false, std::memory_order_release);
+    if (!numeric_consumer.load(std::memory_order_acquire) &&
+        !state_observer.load(std::memory_order_acquire) &&
+        (gate.load(std::memory_order_acquire) & kClosed) != 0) {
+      DisableHook();
+    }
+    // Only clear the shadow mask once the SetState hook is actually disabled so
+    // an in-flight ObserveSetState CAS cannot race with shutdown reset, and live
+    // sessions that keep SetState hooked never lose Wwise's latched menu state.
+    AcquireSRWLockExclusive(&hook_shutdown);
+    if (!(hook_mask.load(std::memory_order_acquire) & set_state_bit)) {
+      camera_mute_mask.store(0u, std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&hook_shutdown);
+    return ERROR_SUCCESS;
+  }
+  AcquireSRWLockExclusive(&lifecycle);
+  if (!started.load(std::memory_order_acquire)) {
+    camera_mute_mask.store(0u, std::memory_order_release);
+    camera_mute_enabled.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&lifecycle);
+    return ERROR_SUCCESS;
+  }
+  if (installation_error.load(std::memory_order_acquire) || !extended_active) {
+    ReleaseSRWLockExclusive(&lifecycle);
+    return ERROR_INVALID_STATE;
+  }
+  AcquireSRWLockExclusive(&hook_shutdown);
+  DWORD error = ERROR_SUCCESS;
+  if (!(hook_mask.load(std::memory_order_acquire) & set_state_bit)) {
+    std::array<unsigned char, 32> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(extended_targets[kSetStateExtIndex]), bytes.data(), bytes.size()) ||
+        bytes != extended_profile_signatures[kSetStateExtIndex]) {
+      error = ERROR_REVISION_MISMATCH;
+    } else {
+      // Clear stale mask before re-enabling the hook (no ObserveSetState can be
+      // updating it while the hook is disabled).
+      camera_mute_mask.store(0u, std::memory_order_release);
+      if (MH_EnableHook(extended_targets[kSetStateExtIndex]) != MH_OK) {
+        error = ERROR_INVALID_FUNCTION;
+      } else {
+        hook_mask.fetch_or(set_state_bit, std::memory_order_release);
+      }
+    }
+  }
+  if (!error) {
+    camera_mute_enabled.store(true, std::memory_order_release);
+  }
+  ReleaseSRWLockExclusive(&hook_shutdown);
+  ReleaseSRWLockExclusive(&lifecycle);
+  return error;
+}
+std::uint32_t OnFootEventTraceCameraMuteMask() noexcept {
+  return camera_mute_mask.load(std::memory_order_acquire);
 }
 bool ShipMotionStopReady() noexcept {
   return original_event_action.load(std::memory_order_acquire) != nullptr &&
@@ -886,8 +974,9 @@ bool StopOnFootEventTrace() noexcept {
   AcquireSRWLockExclusive(&lifecycle);
   if (!(gate.load(std::memory_order_acquire) & kClosed)) observation_window.Expired();
   CloseAdmission();
-  const bool retained = numeric_consumer.load(std::memory_order_acquire) != nullptr;
-  if (!retained) DisableHook();
+  const bool has_consumer = numeric_consumer.load(std::memory_order_acquire) != nullptr;
+  const bool has_menu = camera_mute_enabled.load(std::memory_order_acquire);
+  if (!has_consumer) DisableHook();
   if (stop_event) SetEvent(stop_event);
   const bool done = !worker || WaitForSingleObject(worker, 10000) == WAIT_OBJECT_0;
   if (done) {
@@ -896,7 +985,7 @@ bool StopOnFootEventTrace() noexcept {
     if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
     stopped.store(true, std::memory_order_release);
   }
-  const bool clean = done && (retained || hook_mask.load(std::memory_order_acquire) == 0);
+  const bool clean = done && (has_consumer || has_menu || hook_mask.load(std::memory_order_acquire) == 0);
   ReleaseSRWLockExclusive(&lifecycle); return clean;
 }
 OnFootEventTraceStats GetOnFootEventTraceStats() noexcept {
@@ -909,6 +998,7 @@ OnFootEventTraceStats GetOnFootEventTraceStats() noexcept {
   result.rtpc_calls = rtpc_calls.load(); result.switch_calls = switch_calls.load();
   result.register_calls = register_calls.load(); result.unregister_calls = unregister_calls.load();
   result.position_calls = position_calls.load(); result.state_calls = state_calls.load();
-  result.admission_drops = admission_drops.load(); result.storage_drops = storage_drops.load(); result.bytes_written = bytes_written.load(); return result;
+  result.admission_drops = admission_drops.load(); result.storage_drops = storage_drops.load(); result.bytes_written = bytes_written.load();
+  result.camera_mute_mask = OnFootEventTraceCameraMuteMask(); return result;
 }
 }  // namespace edtrace
