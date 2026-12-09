@@ -977,7 +977,7 @@ void OnFootHaptics::HandleGlobalParameter(const OnFootInput& input, bool effects
     if (codex_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::CodexScan, now, 12000);
   } else if (input.id == odyssey::kRtpcManifestScanProgress) {
     manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
-    if (manifest_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
+    if (input.value >= 0.0f) RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
   } else if (input.id == odyssey::kRtpcCzCaptureProgress) {
     cz_capture_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleCzCapture]);
   } else if (input.id == odyssey::kRtpcCausticStrength) {
@@ -1502,6 +1502,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     case odyssey::kEvManifestScanOutOfRangeStart:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       manifest_scan_out_of_range_ = true;
+      RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
       if (active_ && !docked_in_ship && Cue(now, 56, 80)) {
         PulseFor(input.object, now, 65, {.06f, .14f, 0, 0}, 0, 20, Aspect::ManifestScanner);
       }
@@ -1510,6 +1511,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     case odyssey::kEvManifestScanOutOfRangeStop:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       manifest_scan_out_of_range_ = false;
+      RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
       if (active_ && !docked_in_ship && Cue(now, 56, 80)) {
         PulseFor(input.object, now, 55, {.08f, .12f, 0, 0}, 0, 20, Aspect::ManifestScanner);
       }
@@ -2341,7 +2343,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
     } else if (input.id == odyssey::kRtpcManifestScanProgress) {
       if (!explicitly_non_player) {
         manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
-        if (manifest_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::ManifestScan, input.milliseconds, 30000);
+        if (input.value >= 0.0f) RenewLoopByKind(LoopKind::ManifestScan, input.milliseconds, 30000);
       }
     } else if (input.id == odyssey::kRtpcProgressDroneTask) {
       if (!explicitly_non_player) {

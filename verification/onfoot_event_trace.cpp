@@ -1,6 +1,7 @@
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/capture_request.hpp"
 #include "edtrace/onfoot_runtime.hpp"
+#include "edtrace/ship_weapon_haptics.hpp"
 #include "edtrace/spatial_cache.hpp"
 #include "result_file.hpp"
 #include <algorithm>
@@ -32,6 +33,7 @@ using EventAction = std::int32_t (WINAPI*)(U32,U32,U64,std::int32_t,U32,U32);
 using SetPos = std::int32_t (WINAPI*)(U64,const edtrace::AkTransform*);
 using SetMultiPos = std::int32_t (WINAPI*)(U64,const edtrace::AkTransform*,std::uint16_t,std::int32_t);
 using SetState = std::int32_t (WINAPI*)(U32,U32);
+using GetIdFromString = U32 (WINAPI*)(const char*);
 std::atomic<U64> clock_ms{1000};
 unsigned consumed = 0, consumed_parameters = 0, consumed_states = 0, consumed_switches = 0;
 float last_post_distance = -99.0f, last_post_azimuth = -99.0f;
@@ -89,9 +91,11 @@ void VerifySingleUseRequest(const wchar_t* directory) {
 struct PostObservation { U32 event; U64 object; U32 flags; Callback callback; void* cookie; const void* external; U32 playing; DWORD error; };
 struct RtpcObservation { U32 parameter; float value; U64 object; std::int32_t duration,curve; bool bypass; DWORD error; };
 struct EventActionObservation { U32 event, action; U64 object; std::int32_t transition; U32 curve, playing; DWORD error; };
+struct GetIdObservation { const char* name; DWORD error; };
 PostObservation post_observed{};
 RtpcObservation rtpc_observed{};
 EventActionObservation event_action_observed{};
+GetIdObservation get_id_observed{};
 extern "C" __attribute__((noinline)) U32 WINAPI OwnedPost(U32 event,U64 object,U32 flags,Callback callback,
                                                          void* cookie,const void* external,U32 playing) {
   post_observed = {event,object,flags,callback,cookie,external,playing,GetLastError()};
@@ -141,6 +145,21 @@ extern "C" __attribute__((noinline)) std::int32_t WINAPI OwnedSetState(U32 group
   SetLastError(0x7878);
   return group ? 1 : 2;
 }
+extern "C" __attribute__((noinline)) U32 WINAPI OwnedGetIdFromString(const char* name) {
+  get_id_observed = {name, GetLastError()};
+  U32 hash = 2166136261u;
+  if (name) {
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(name); *p; ++p) {
+      unsigned char c = *p;
+      if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+      hash = (hash * 16777619u) ^ c;
+    }
+  } else {
+    hash = 0;
+  }
+  SetLastError(0x8989);
+  return hash;
+}
 Post volatile call_post = &OwnedPost;
 Rtpc volatile call_rtpc = &OwnedRtpc;
 Switch volatile call_switch = &OwnedSwitch;
@@ -148,6 +167,7 @@ EventAction volatile call_event_action = &OwnedEventAction;
 SetPos volatile call_set_pos = &OwnedSetPos;
 SetMultiPos volatile call_set_multi_pos = &OwnedSetMultiPos;
 SetState volatile call_set_state = &OwnedSetState;
+GetIdFromString volatile call_get_id = &OwnedGetIdFromString;
 std::int32_t (WINAPI* volatile call_register)(U64) = &OwnedRegister;
 std::int32_t (WINAPI* volatile call_unregister)(U64) = &OwnedUnregister;
 U32 observed_ship_motion = 0;
@@ -281,7 +301,10 @@ int wmain(int argc,wchar_t** argv) {
     target.extended_addresses = {{Bits(&OwnedSetPos),Bits(&OwnedSetMultiPos),Bits(&OwnedSetState)}};
     for (std::size_t i = 0; i < target.extended_addresses.size(); ++i)
       std::memcpy(target.extended_signatures[i].data(),reinterpret_cast<const void*>(target.extended_addresses[i]),32);
+    target.get_id_from_string = Bits(&OwnedGetIdFromString);
+    std::memcpy(target.get_id_from_string_signature.data(),reinterpret_cast<const void*>(target.get_id_from_string),16);
     target.observation_clock = &Clock;
+    edtrace::ResetDynamicShipCueRegistry();
     if (menu_only_mode) {
       target.max_capture_ms = 600000;
       // Verify native-only menu_only startup path (no consumer, no capture):
@@ -362,7 +385,12 @@ int wmain(int argc,wchar_t** argv) {
     Check(edtrace::StartOnFootEventSourcesControlledFixture(target,&Consume,&AdmitShip) == ERROR_SUCCESS,
           "the initial file error blocked a fresh start");
     Check(edtrace::StartOnFootEventRecording(missing_directory.c_str()) != ERROR_SUCCESS &&
-          edtrace::GetOnFootEventTraceStats().hook_mask == 511,"failed recorder setup disabled numeric hooks");
+          edtrace::GetOnFootEventTraceStats().hook_mask == 1023,"failed recorder setup disabled numeric hooks");
+    SetLastError(0x1357);
+    const U32 discovered_large = call_get_id("Firing_Hpt_FSDDestabiliser_Fixed_Large_lod0");
+    Check(GetLastError() == 0x8989 && get_id_observed.error == 0x1357 && discovered_large != 0 &&
+          edtrace::ShipWeaponHaptics::Observes(edtrace::OnFootInputKind::Post, discovered_large),
+          "GetIDFromString discovery hook registers dynamic cue and preserves LastError");
     Parameter(2581359525u,88.0f,std::numeric_limits<U64>::max());
     Check(!edtrace::GetOnFootEventTraceStats().capture_open && consumed_parameters == 0,"unforwarded diagnostic RTPC enabled recording or an effect input");
     Parameter(1326349511u,75.5f,std::numeric_limits<U64>::max());
@@ -386,7 +414,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto stats = edtrace::GetOnFootEventTraceStats();
     Check(stats.written == 11 && stats.post_calls == 6 && stats.rtpc_calls == 5 && !stats.queue_drops && !stats.storage_drops && !stats.logging_error,
           "recording changed call counts or lost records");
-    Check(stats.hook_mask == 511 && !stats.capture_open,"recording deadline changed live hooks or restarted itself");
+    Check(stats.hook_mask == 1023 && !stats.capture_open,"recording deadline changed live hooks or restarted itself");
     const auto text = ReadRecording(argv[1]);
     Check(text.find("\"max_capture_ms\":600000") != std::string::npos && text.find("\"native_motion_route_schema\":1") != std::string::npos,"recording metadata missing");
     const std::string end_key = "\"capture_end_qpc\":";
@@ -679,17 +707,41 @@ int wmain(int argc,wchar_t** argv) {
           "completed recording reports an interval that includes the observed post");
     edtrace::ClearOnFootEventConsumer(); Check(edtrace::StopOnFootEventTrace(),"final hook shutdown failed");
     // M2: After a capture-only trace stops (hooks disabled while started==true),
-    // AttachOnFootEventConsumer must re-enable base+extended hooks and resume live forwarding.
+    // AttachOnFootEventConsumer must re-enable base+extended+discovery hooks and resume live forwarding.
     Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0, "hooks disabled before live consumer re-attach");
+    const U32 ignored_while_disabled = call_get_id("Firing_Hpt_FSDDestabiliser_Fixed_Small_lod0");
+    Check(!edtrace::ShipWeaponHaptics::Observes(edtrace::OnFootInputKind::Post, ignored_while_disabled),
+          "disabled GetIDFromString hook must not observe calls before re-attach");
     Check(edtrace::AttachOnFootEventConsumer(&Consume) == ERROR_SUCCESS,
           "AttachOnFootEventConsumer failed after capture stop");
     const DWORD reattached_mask = edtrace::GetOnFootEventTraceStats().hook_mask;
-    Check((reattached_mask & 0x1DFu) == 0x1DFu,
-          "AttachOnFootEventConsumer did not re-enable all base and extended hooks");
+    Check((reattached_mask & 0x3DFu) == 0x3DFu,
+          "AttachOnFootEventConsumer did not re-enable base, extended, and GetIDFromString hooks");
+    const U32 discovered_after_reattach = call_get_id("Firing_Hpt_FSDDestabiliser_Fixed_Small_lod0");
+    Check(discovered_after_reattach == ignored_while_disabled &&
+          edtrace::ShipWeaponHaptics::Observes(edtrace::OnFootInputKind::Post, discovered_after_reattach),
+          "re-attached GetIDFromString hook did not resume dynamic cue discovery");
     const std::size_t consumed_before_reattach = consumed;
     PostEvent(1851848329u);
     Check(consumed == consumed_before_reattach + 1,
           "AttachOnFootEventConsumer did not forward live post after re-enabling hooks");
+    edtrace::ClearOnFootEventConsumer();
+    Check(edtrace::StopOnFootEventTrace() && edtrace::GetOnFootEventTraceStats().hook_mask == 0,
+          "shutdown before recording re-arm failed");
+    const std::wstring rearm_directory = std::wstring(argv[1]) + L"\\rearm";
+    Check(CreateDirectoryW(rearm_directory.c_str(), nullptr), "re-arm recording directory creation failed");
+    Check(edtrace::StartOnFootEventRecording(rearm_directory.c_str()) == ERROR_SUCCESS,
+          "StartOnFootEventRecording failed after consumer detach");
+    Check((edtrace::GetOnFootEventTraceStats().hook_mask & 0x3DFu) == 0x3DFu,
+          "StartOnFootEventRecording did not re-enable base, extended, and GetIDFromString hooks");
+    const U32 discovered_after_rearm = call_get_id("ManifestScanNeutraliser_Active_b");
+    Check(discovered_after_rearm != 0 &&
+          edtrace::ShipWeaponHaptics::Observes(edtrace::OnFootInputKind::Post, discovered_after_rearm),
+          "re-armed recording did not restore GetIDFromString dynamic discovery");
+    Check(edtrace::StopOnFootEventTrace() && edtrace::GetOnFootEventTraceStats().hook_mask == 0,
+          "re-armed recording shutdown failed");
+    Check(edtrace::AttachOnFootEventConsumer(&Consume) == ERROR_SUCCESS,
+          "re-attach before camera mute retention check failed");
     edtrace::ClearOnFootEventConsumer();
     Check(edtrace::OnFootEventTraceSetCameraMuteEnabled(true) == ERROR_SUCCESS,
           "re-enabling camera mute before consumer stop failed");
@@ -703,6 +755,7 @@ int wmain(int argc,wchar_t** argv) {
           "disabling camera mute clears mask and disables retained SetState hook");
     Check(edtrace::StopOnFootEventTrace(), "final hook shutdown after consumer re-attach failed");
     Check(edtrace::GetOnFootEventTraceStats().hook_mask == 0, "hooks stayed enabled after second shutdown");
+    edtrace::ResetDynamicShipCueRegistry();
     Check(VerificationResult("PASS"),"result file failed"); std::puts("PASS bounded native impact recording and forwarding"); return 0;
   } catch (const std::exception& error) {
     edtrace::ClearOnFootEventConsumer();

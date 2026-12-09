@@ -31,6 +31,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/event_bridge_win.hpp"
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/onfoot_runtime.hpp"
+#include "edtrace/ship_weapon_haptics.hpp"
 #ifdef ED_VR_HAPTICS_MIRROR
 #include "edtrace/vr_output.hpp"
 #include "edtrace/vr_auto_launch.hpp"
@@ -222,6 +223,7 @@ void SaveStatus() noexcept {
     const auto routing = GameInputOutputGetRoutingSnapshot();
     const auto gi_stats = GameInputOutputGetStats();
     const auto supplemental = GetOnFootRuntimeStats();
+    const auto dynamic_ship = GetDynamicShipCueStats();
     const auto trace_stats = GetOnFootEventTraceStats();
     const auto comfort_cfg = XInputOutputGetComfortConfig();
     const auto event_bridge = EventBridgeGetStats();
@@ -349,6 +351,10 @@ void SaveStatus() noexcept {
       ",\"ship_combat_active\":" + std::to_string(supplemental.ship_active) +
       ",\"ship_motion_posts\":" + std::to_string(supplemental.ship_motion_posts) +
       ",\"ship_motion_rejected\":" + std::to_string(supplemental.ship_motion_rejected) +
+      ",\"ship_dynamic_cues\":" + std::to_string(dynamic_ship.registered_cues) +
+      ",\"ship_dynamic_rtpcs\":" + std::to_string(dynamic_ship.registered_rtpcs) +
+      ",\"ship_dynamic_cue_overflows\":" + std::to_string(dynamic_ship.cue_overflows) +
+      ",\"ship_dynamic_rtpc_overflows\":" + std::to_string(dynamic_ship.rtpc_overflows) +
       ",\"sco_configured\":" + std::to_string(supplemental.sco_configured) +
       ",\"sco_active\":" + std::to_string(supplemental.sco_active) +
       ",\"event_bridge_enabled\":" + std::to_string(event_bridge.enabled) +

@@ -1,4 +1,4 @@
-EDUP - NHOE 0.16.2 - LINUX / PROTON MANUAL INSTALL
+EDUP - NHOE 0.17.0 - LINUX / PROTON MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing

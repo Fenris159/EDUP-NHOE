@@ -44,8 +44,15 @@ void ResetNativeWeaponMotionHullState() noexcept;
 // inside encrypted packages: FSD Destabiliser / Large Mine Launchers (Mine
 // feel) and Manifest Scan Neutraliser (ChargedModuleActivation 3-phase
 // Shutdown-Neutraliser-inspired EM counter-field).
+struct DynamicShipCueStats {
+  std::uint32_t registered_cues = 0;
+  std::uint32_t registered_rtpcs = 0;
+  std::uint32_t cue_overflows = 0;
+  std::uint32_t rtpc_overflows = 0;
+};
 bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept;
 bool IsDynamicShipRtpc(std::uint32_t id) noexcept;
+DynamicShipCueStats GetDynamicShipCueStats() noexcept;
 void ResetDynamicShipCueRegistry() noexcept;
 
 // Share the event ingress and output mixer with the on-foot effects. Ship
@@ -75,13 +82,13 @@ class ShipWeaponHaptics {
     bool active = false;
     bool fired = false;
     std::uint32_t event = 0, playing = 0;
+    bool has_charge = false;
+    float charge = 0.0f;
   };
   struct Actor {
     std::uint64_t object = 0;
     bool attached = false;
     bool owned_motion = false;
-    bool has_neutraliser_charge = false;
-    float neutraliser_charge = 0.0f;
     std::uint64_t motion_quiet_until = 0;
     Voice voice{};
     struct Motion {

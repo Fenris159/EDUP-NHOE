@@ -130,6 +130,7 @@ std::array<void*, 3> extended_targets{};
 bool extended_active = false;
 std::array<std::array<unsigned char,32>,5> profile_signatures{};
 std::array<std::array<unsigned char,32>,3> extended_profile_signatures{};
+std::array<unsigned char, 16> get_id_from_string_signature{};
 ObservationWindow observation_window;
 U64 MonotonicMs() noexcept { return GetTickCount64(); }
 
@@ -601,21 +602,23 @@ void EnableEventActionHook(Address image, std::size_t size, const OnFootEventTra
 
 void EnableGetIdFromStringHook(Address image, std::size_t size, const OnFootEventTraceFixtureTarget* fixture,
                                const WwiseEventTargets* resolved_events) noexcept {
-  if (fixture || !resolved_events || !resolved_events->get_id_from_string) return;
-  const Address rva = resolved_events->get_id_from_string;
   std::array<unsigned char, 16> bytes{};
-  if (rva > size || bytes.size() > size - rva) return;
-  const auto address = image + rva;
+  const Address rva = resolved_events ? resolved_events->get_id_from_string : 0;
+  if (!fixture && (!rva || rva > size || bytes.size() > size - rva)) return;
+  const auto address = fixture ? fixture->get_id_from_string : image + rva;
   if (!address || !ReadBytes(address, bytes.data(), bytes.size())) return;
+  if (fixture && bytes != fixture->get_id_from_string_signature) return;
   auto* target = reinterpret_cast<void*>(address);
   void* trampoline = nullptr;
   if (MH_CreateHook(target, reinterpret_cast<void*>(&ObserveGetIdFromString), &trampoline) != MH_OK) return;
   original_get_id_from_string.store(reinterpret_cast<GetIdFromStringFn>(trampoline), std::memory_order_release);
   if (MH_EnableHook(target) != MH_OK) {
+    original_get_id_from_string.store(nullptr, std::memory_order_release);
     MH_RemoveHook(target);
     return;
   }
   get_id_from_string_target = target;
+  get_id_from_string_signature = bytes;
   hook_mask.fetch_or(kGetIdFromStringHook, std::memory_order_release);
 }
 }  // namespace
@@ -670,6 +673,8 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
                                           fixture->extended_addresses[2] != 0);
   extended_active = false;
   extended_targets = {};
+  get_id_from_string_target = nullptr;
+  get_id_from_string_signature = {};
   if (!error && want_extended) {
     for (std::size_t i = 0; !error && i < extended_targets.size(); ++i) {
       const Address target = fixture ? fixture->extended_addresses[i] : image + ext_rvas[i];
@@ -853,6 +858,14 @@ DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept {
       error = ERROR_REVISION_MISMATCH;
     }
   }
+  if (!error && get_id_from_string_target &&
+      !(hook_mask.load(std::memory_order_acquire) & kGetIdFromStringHook)) {
+    std::array<unsigned char, 16> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(get_id_from_string_target), bytes.data(), bytes.size()) ||
+        bytes != get_id_from_string_signature) {
+      error = ERROR_REVISION_MISMATCH;
+    }
+  }
   DWORD newly_enabled = 0;
   for (std::size_t i = 0; !error && i < targets.size(); ++i) {
     const DWORD bit = DWORD{1} << i;
@@ -870,6 +883,15 @@ DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept {
       newly_enabled |= bit;
     }
   }
+  if (!error && get_id_from_string_target &&
+      !(hook_mask.load(std::memory_order_acquire) & kGetIdFromStringHook)) {
+    if (MH_EnableHook(get_id_from_string_target) != MH_OK) {
+      error = ERROR_INVALID_FUNCTION;
+    } else {
+      hook_mask.fetch_or(kGetIdFromStringHook, std::memory_order_release);
+      newly_enabled |= kGetIdFromStringHook;
+    }
+  }
   if (error) {
     for (std::size_t i = 0; i < targets.size(); ++i) {
       const DWORD bit = DWORD{1} << i;
@@ -882,6 +904,10 @@ DWORD AttachOnFootEventConsumer(OnFootInputConsumer consumer) noexcept {
       if ((newly_enabled & bit) && (MH_DisableHook(extended_targets[i]) == MH_OK)) {
         hook_mask.fetch_and(~bit, std::memory_order_release);
       }
+    }
+    if ((newly_enabled & kGetIdFromStringHook) && get_id_from_string_target &&
+        (MH_DisableHook(get_id_from_string_target) == MH_OK)) {
+      hook_mask.fetch_and(~kGetIdFromStringHook, std::memory_order_release);
     }
   } else {
     if (newly_enabled != 0) spatial_cache.Reset();
@@ -991,6 +1017,13 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
     if (!ReadBytes(reinterpret_cast<Address>(extended_targets[i]),bytes.data(),bytes.size()) || bytes != extended_profile_signatures[i])
       error = ERROR_REVISION_MISMATCH;
   }
+  if (!error && get_id_from_string_target &&
+      !(hook_mask.load(std::memory_order_acquire) & kGetIdFromStringHook)) {
+    std::array<unsigned char, 16> bytes{};
+    if (!ReadBytes(reinterpret_cast<Address>(get_id_from_string_target), bytes.data(), bytes.size()) ||
+        bytes != get_id_from_string_signature)
+      error = ERROR_REVISION_MISMATCH;
+  }
   if (error) { ReleaseSRWLockExclusive(&lifecycle); return error; }
   if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
   observation_window.Reset();
@@ -1001,6 +1034,7 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
   FILETIME time{}; QueryPerformanceCounter(&anchor_before); GetSystemTimePreciseAsFileTime(&time); QueryPerformanceCounter(&anchor_after);
   anchor_filetime = (static_cast<U64>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
   std::wstring path;
+  DWORD newly_enabled = 0;
   try {
     path = std::wstring(directory) + L"\\onfoot-events-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(anchor_filetime) + L".jsonl";
     file = CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -1008,14 +1042,19 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
     if (!error) { stop_event = CreateEventW(nullptr,TRUE,FALSE,nullptr); if (!stop_event) error = GetLastError(); }
     for (std::size_t i = 0; i < targets.size() && !error; ++i) if (!(hook_mask.load() & (DWORD{1} << i))) {
       if (MH_EnableHook(targets[i]) != MH_OK) error = ERROR_INVALID_FUNCTION;
-      else hook_mask.fetch_or(DWORD{1} << i);
+      else { hook_mask.fetch_or(DWORD{1} << i, std::memory_order_release); newly_enabled |= (DWORD{1} << i); }
     }
     for (std::size_t i = 0; extended_active && i < extended_targets.size() && !error; ++i) {
       const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
       if (!(hook_mask.load() & bit)) {
         if (MH_EnableHook(extended_targets[i]) != MH_OK) error = ERROR_INVALID_FUNCTION;
-        else hook_mask.fetch_or(bit);
+        else { hook_mask.fetch_or(bit, std::memory_order_release); newly_enabled |= bit; }
       }
+    }
+    if (!error && get_id_from_string_target &&
+        !(hook_mask.load(std::memory_order_acquire) & kGetIdFromStringHook)) {
+      if (MH_EnableHook(get_id_from_string_target) != MH_OK) error = ERROR_INVALID_FUNCTION;
+      else { hook_mask.fetch_or(kGetIdFromStringHook, std::memory_order_release); newly_enabled |= kGetIdFromStringHook; }
     }
     if (!error) {
       capture_end_qpc.store(0);
@@ -1026,7 +1065,25 @@ DWORD StartOnFootEventRecording(const wchar_t* directory) noexcept {
   } catch (...) { error = ERROR_NOT_ENOUGH_MEMORY; }
   if (error) {
     CloseAdmission();
-    if (!retained) DisableHook();
+    if (!retained) {
+      DisableHook();
+    } else if (newly_enabled) {
+      AcquireSRWLockExclusive(&hook_shutdown);
+      for (std::size_t i = 0; i < targets.size(); ++i) {
+        const DWORD bit = DWORD{1} << i;
+        if ((newly_enabled & bit) && MH_DisableHook(targets[i]) == MH_OK)
+          hook_mask.fetch_and(~bit, std::memory_order_release);
+      }
+      for (std::size_t i = 0; extended_active && i < extended_targets.size(); ++i) {
+        const DWORD bit = DWORD{1} << (kExtendedHookShift + i);
+        if ((newly_enabled & bit) && MH_DisableHook(extended_targets[i]) == MH_OK)
+          hook_mask.fetch_and(~bit, std::memory_order_release);
+      }
+      if ((newly_enabled & kGetIdFromStringHook) && get_id_from_string_target &&
+          MH_DisableHook(get_id_from_string_target) == MH_OK)
+        hook_mask.fetch_and(~kGetIdFromStringHook, std::memory_order_release);
+      ReleaseSRWLockExclusive(&hook_shutdown);
+    }
     DiscardUnstartedRecording(path);
     if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
     stopped.store(true); logging_error.store(error);

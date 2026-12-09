@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0
+
+- Add Elite Dangerous **Law & Disorder (`4.5.0.0`, build `2026.12.08.337337`)** coverage for the **Faulcon DeLacy Copperhead** and new ship modules:
+  - **Faulcon DeLacy Copperhead:** Full native Motion195 ship-haptics compatibility alongside coverage for its exclusive **Manifest Scan Neutraliser** and **Emissions Sink Stabiliser** modules.
+  - **Incoming Cargo Manifest Scan & Jam-Success HUD (`[Space] ManifestScanner=100`, live hot-reloaded `0..200`):** Added progress-scaled incoming scan tension sweep (`Manifest_ScanLoop`, `scan_progress`), out-of-range standby pulse with zero-progress watchdog renewal (`Manifest_ScanOutOfRange_Start/Stop`), EM spoof double-tap (`Manifest_JamSuccess`), evaded relief pulse (`Manifest_ScanEvaded`), exposure double-tap (`Manifest_ScanComplete`), local-player/undocked gating, and Event Bridge semantic IDs `0x030D–0x0310`.
+  - **Dynamic `AK::SoundEngine::GetIDFromString` discovery (`src/runtime_targets.cpp`, `src/onfoot_event_trace.cpp`, `src/ship_weapon_haptics.cpp`):** Resolved the standard Wwise PE export to register data-driven cues without touching encrypted packages, supporting:
+    - **Manifest Scan Neutraliser** (`ChargedModuleActivation`): three-phase press-and-hold **Charging → Active → Cooldown** EM counter-field profile inspired by the Shutdown Field Neutraliser under `[ShipCombat] EcmAndNeutraliser` with hull-size scaling, phase-isolated stops, phase-scoped charge telemetry, and 450 ms cooldown fallback decay.
+    - **FSD Destabiliser Mine Launcher (S/M/L) & Large Mine Launcher:** Replicates the Mine Launcher recoil feel scaled by hardpoint class and hull size (`spaceship_size_self`) under `[ShipCombat] MissilesTorpedoesMines` with strict local-player attachment gating.
+  - **Passive module & removal audit:** Verified **Scanner Scrambler** (`ScanModifier`) and Copperhead-exclusive **Emissions Sink Stabiliser** (`SilentRunningModule`) are passive modifiers with no separate firing Wwise cues (covered naturally by existing scan-progress, shield, and silent-running haptics) and confirmed zero orphaned **Kill Warrant Scanner** routes.
+- Harden dynamic cue discovery and hook lifecycle management:
+  - Partition the lock-free dynamic cue registry into dedicated Mine and Manifest Neutraliser Start/Stop tables (`64/64`, `32/32`, `16` RTPCs) so firing variants cannot crowd out neutraliser cues and start saturation never drops matching stop cues; surface counts and overflow counters (`ship_dynamic_cues`, `ship_dynamic_rtpcs`, `ship_dynamic_cue_overflows`, `ship_dynamic_rtpc_overflows`) in `restoration-status.json`.
+  - Include the `GetIDFromString` hook in signature verification, re-enable, and rollback across `AttachOnFootEventConsumer` and `StartOnFootEventRecording`, with Windows fixture verification coverage.
+
 ## 0.16.2
 
 - Refresh the reference verified Elite Dangerous Live baseline to build `2026.12.08.337337` (`4.5.0.0`, SHA-256 `acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd`) across runtime fallback profiles, desktop installer build identification (`Verified Live build`), package metadata, documentation, and real-executable target-resolution checks after full decompilation and live-launch verification confirmed zero ABI, struct-layout, Wwise SoundBank v135, or Motion-bus regressions.

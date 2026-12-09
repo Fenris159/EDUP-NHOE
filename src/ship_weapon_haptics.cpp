@@ -85,8 +85,25 @@ struct ResolvedCue {
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free &&
               std::atomic<std::uint32_t>::is_always_lock_free,
               "Dynamic ship cue registry requires lock-free atomics");
-std::array<std::atomic<std::uint64_t>, 32> g_dynamic_cues{};
-std::array<std::atomic<std::uint32_t>, 4> g_dynamic_rtpcs{};
+constexpr std::size_t kDynamicMineStartCapacity = 64;
+constexpr std::size_t kDynamicMineStopCapacity = 64;
+constexpr std::size_t kDynamicNeutraliserStartCapacity = 32;
+constexpr std::size_t kDynamicNeutraliserStopCapacity = 32;
+constexpr std::size_t kDynamicRtpcCapacity = 16;
+
+// Partition Mine/FSD-Destabiliser and Manifest-Neutraliser tables, and isolate
+// Start vs Stop slots 1:1 so firing variants cannot crowd out neutraliser cues
+// and start saturation can never drop a matching stop cue.
+std::array<std::atomic<std::uint64_t>, kDynamicMineStartCapacity> g_dynamic_mine_starts{};
+std::array<std::atomic<std::uint64_t>, kDynamicMineStopCapacity> g_dynamic_mine_stops{};
+std::array<std::atomic<std::uint64_t>, kDynamicNeutraliserStartCapacity> g_dynamic_neutraliser_starts{};
+std::array<std::atomic<std::uint64_t>, kDynamicNeutraliserStopCapacity> g_dynamic_neutraliser_stops{};
+std::array<std::atomic<std::uint32_t>, kDynamicRtpcCapacity> g_dynamic_rtpcs{};
+
+std::atomic<std::uint32_t> g_dynamic_cues_registered{0};
+std::atomic<std::uint32_t> g_dynamic_rtpcs_registered{0};
+std::atomic<std::uint32_t> g_dynamic_cue_overflows{0};
+std::atomic<std::uint32_t> g_dynamic_rtpc_overflows{0};
 
 constexpr std::uint64_t PackDynamicCue(std::uint32_t id, ShipWeaponFamily family, ShipWeaponSize size,
                                        CueRole role, std::uint8_t phase) noexcept {
@@ -97,23 +114,60 @@ constexpr std::uint64_t PackDynamicCue(std::uint32_t id, ShipWeaponFamily family
          (static_cast<std::uint64_t>(phase) << 56);
 }
 
-bool InsertDynamicCue(std::uint32_t id, ShipWeaponFamily family, ShipWeaponSize size,
-                      CueRole role, std::uint8_t phase) noexcept {
-  if (!id) return false;
-  const std::uint64_t packed = PackDynamicCue(id, family, size, role, phase);
-  for (auto& slot : g_dynamic_cues) {
+template <std::size_t N>
+bool FindPackedInTable(const std::array<std::atomic<std::uint64_t>, N>& table,
+                       std::uint32_t id, std::uint64_t& packed_out) noexcept {
+  for (const auto& slot : table) {
     const auto cur = slot.load(std::memory_order_acquire);
-    if (static_cast<std::uint32_t>(cur) == id) return true;
+    if (cur != 0 && static_cast<std::uint32_t>(cur) == id) {
+      packed_out = cur;
+      return true;
+    }
   }
-  for (auto& slot : g_dynamic_cues) {
+  return false;
+}
+
+bool FindPackedDynamicCue(std::uint32_t id, std::uint64_t& packed_out) noexcept {
+  return FindPackedInTable(g_dynamic_mine_starts, id, packed_out) ||
+         FindPackedInTable(g_dynamic_mine_stops, id, packed_out) ||
+         FindPackedInTable(g_dynamic_neutraliser_starts, id, packed_out) ||
+         FindPackedInTable(g_dynamic_neutraliser_stops, id, packed_out);
+}
+
+template <std::size_t N>
+bool InsertIntoCueTable(std::array<std::atomic<std::uint64_t>, N>& table,
+                        std::uint32_t id, std::uint64_t packed) noexcept {
+  for (auto& slot : table) {
+    const auto cur = slot.load(std::memory_order_acquire);
+    if (cur != 0 && static_cast<std::uint32_t>(cur) == id) return true;
+  }
+  for (auto& slot : table) {
     std::uint64_t expected = 0;
     if (slot.compare_exchange_strong(expected, packed, std::memory_order_acq_rel,
                                      std::memory_order_acquire)) {
+      g_dynamic_cues_registered.fetch_add(1, std::memory_order_release);
       return true;
     }
     if (static_cast<std::uint32_t>(expected) == id) return true;
   }
+  g_dynamic_cue_overflows.fetch_add(1, std::memory_order_release);
   return false;
+}
+
+bool InsertDynamicCue(std::uint32_t id, ShipWeaponFamily family, ShipWeaponSize size,
+                      CueRole role, std::uint8_t phase) noexcept {
+  if (!id) return false;
+  std::uint64_t existing = 0;
+  if (FindPackedDynamicCue(id, existing)) return true;
+  const std::uint64_t packed = PackDynamicCue(id, family, size, role, phase);
+  if (family == ShipWeaponFamily::ManifestNeutraliser) {
+    return role == CueRole::Stop
+        ? InsertIntoCueTable(g_dynamic_neutraliser_stops, id, packed)
+        : InsertIntoCueTable(g_dynamic_neutraliser_starts, id, packed);
+  }
+  return role == CueRole::Stop
+      ? InsertIntoCueTable(g_dynamic_mine_stops, id, packed)
+      : InsertIntoCueTable(g_dynamic_mine_starts, id, packed);
 }
 
 bool InsertDynamicRtpc(std::uint32_t id) noexcept {
@@ -125,29 +179,27 @@ bool InsertDynamicRtpc(std::uint32_t id) noexcept {
     std::uint32_t expected = 0;
     if (slot.compare_exchange_strong(expected, id, std::memory_order_acq_rel,
                                      std::memory_order_acquire)) {
+      g_dynamic_rtpcs_registered.fetch_add(1, std::memory_order_release);
       return true;
     }
     if (expected == id) return true;
   }
+  g_dynamic_rtpc_overflows.fetch_add(1, std::memory_order_release);
   return false;
 }
 
 bool LookupDynamicCue(std::uint32_t id, ResolvedCue& out) noexcept {
-  if (!id) return false;
-  for (const auto& slot : g_dynamic_cues) {
-    const auto packed = slot.load(std::memory_order_acquire);
-    if (packed == 0) continue;
-    if (static_cast<std::uint32_t>(packed) != id) continue;
-    const auto family = static_cast<ShipWeaponFamily>((packed >> 32) & 0xffu);
-    const auto size = static_cast<ShipWeaponSize>((packed >> 40) & 0xffu);
-    const auto role = static_cast<CueRole>((packed >> 48) & 0xffu);
-    const auto phase = static_cast<std::uint8_t>((packed >> 56) & 0xffu);
-    out = {0x80000000u | (static_cast<std::uint32_t>(family) << 8) |
-               (static_cast<std::uint32_t>(size) << 4) | static_cast<std::uint32_t>(phase),
-           family, size, role, phase};
-    return true;
-  }
-  return false;
+  if (!id || g_dynamic_cues_registered.load(std::memory_order_acquire) == 0) return false;
+  std::uint64_t packed = 0;
+  if (!FindPackedDynamicCue(id, packed)) return false;
+  const auto family = static_cast<ShipWeaponFamily>((packed >> 32) & 0xffu);
+  const auto size = static_cast<ShipWeaponSize>((packed >> 40) & 0xffu);
+  const auto role = static_cast<CueRole>((packed >> 48) & 0xffu);
+  const auto phase = static_cast<std::uint8_t>((packed >> 56) & 0xffu);
+  out = {0x80000000u | (static_cast<std::uint32_t>(family) << 8) |
+             (static_cast<std::uint32_t>(size) << 4) | static_cast<std::uint32_t>(phase),
+         family, size, role, phase};
+  return true;
 }
 
 bool FindResolvedCue(std::uint32_t id, ResolvedCue& out) noexcept {
@@ -201,6 +253,36 @@ ShipWeaponSize ParseSizeFromCueName(std::string_view text) noexcept {
   if (ContainsICase(text, "_large")) return ShipWeaponSize::Large;
   if (ContainsICase(text, "_huge")) return ShipWeaponSize::Huge;
   return ShipWeaponSize::Medium;
+}
+
+// Strip the ChargedModule[Activation] module-class stem before inspecting phase
+// or RTPC keywords so "ChargedModule_Active_b" does not match "Charge" and
+// unrelated "ChargedModule_State" strings do not register as a charge RTPC.
+std::string_view ScrubChargedModuleStem(std::string_view text, char (&buf)[160]) noexcept {
+  constexpr std::string_view kStems[] = {
+      "ChargedModuleActivation",
+      "Charged_Module_Activation",
+      "ChargedModule",
+      "Charged_Module",
+  };
+  std::size_t out = 0;
+  std::size_t i = 0;
+  while (i < text.size() && out < sizeof(buf)) {
+    std::size_t matched = 0;
+    for (const auto stem : kStems) {
+      if (i + stem.size() <= text.size() && StartsWithICase(text.substr(i), stem)) {
+        matched = stem.size();
+        break;
+      }
+    }
+    if (matched) {
+      buf[out++] = '_';
+      i += matched;
+    } else {
+      buf[out++] = text[i++];
+    }
+  }
+  return std::string_view(buf, out);
 }
 
 struct Shape {
@@ -499,16 +581,32 @@ void ResetNativeWeaponMotionHullState() noexcept {
 }
 
 bool IsDynamicShipRtpc(std::uint32_t id) noexcept {
-  if (!id) return false;
+  if (!id || g_dynamic_rtpcs_registered.load(std::memory_order_acquire) == 0) return false;
   for (const auto& slot : g_dynamic_rtpcs) {
     if (slot.load(std::memory_order_acquire) == id) return true;
   }
   return false;
 }
 
+DynamicShipCueStats GetDynamicShipCueStats() noexcept {
+  return {
+      g_dynamic_cues_registered.load(std::memory_order_acquire),
+      g_dynamic_rtpcs_registered.load(std::memory_order_acquire),
+      g_dynamic_cue_overflows.load(std::memory_order_acquire),
+      g_dynamic_rtpc_overflows.load(std::memory_order_acquire),
+  };
+}
+
 void ResetDynamicShipCueRegistry() noexcept {
-  for (auto& slot : g_dynamic_cues) slot.store(0, std::memory_order_release);
+  for (auto& slot : g_dynamic_mine_starts) slot.store(0, std::memory_order_release);
+  for (auto& slot : g_dynamic_mine_stops) slot.store(0, std::memory_order_release);
+  for (auto& slot : g_dynamic_neutraliser_starts) slot.store(0, std::memory_order_release);
+  for (auto& slot : g_dynamic_neutraliser_stops) slot.store(0, std::memory_order_release);
   for (auto& slot : g_dynamic_rtpcs) slot.store(0, std::memory_order_release);
+  g_dynamic_cues_registered.store(0, std::memory_order_release);
+  g_dynamic_rtpcs_registered.store(0, std::memory_order_release);
+  g_dynamic_cue_overflows.store(0, std::memory_order_release);
+  g_dynamic_rtpc_overflows.store(0, std::memory_order_release);
 }
 
 bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
@@ -571,24 +669,32 @@ bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
         ContainsICase(sv, "Jam")));
   if (!is_manifest_neutraliser) return false;
 
+  char scrubbed_buf[160]{};
+  const std::string_view phase_sv = ScrubChargedModuleStem(sv, scrubbed_buf);
+
   const bool is_begin_suffix = EndsWithICase(sv, "_b") || EndsWithICase(sv, "_b_lod0") ||
                                EndsWithICase(sv, "_b_lod1") || StartsWithICase(sv, "Firing_b_");
   const bool is_end_suffix = EndsWithICase(sv, "_e") || EndsWithICase(sv, "_e_lod0") ||
                              EndsWithICase(sv, "_e_lod1") || StartsWithICase(sv, "Firing_e_");
   if (is_begin_suffix || is_end_suffix || StartsWithICase(sv, "Firing_")) {
-    // Classify Cooldown/Discharge BEFORE Charging because "Discharge" contains "Charge".
+    // Parse phase tokens separately from the ChargedModule[Activation] stem:
+    // Cooldown/Discharge first (since "Discharge" contains "Charge"), then
+    // explicit Active tokens, then Charging tokens, defaulting to Active.
     std::uint8_t phase = kManifestPhaseActive;
-    if (ContainsICase(sv, "Cooldown") || ContainsICase(sv, "Cool_Down") ||
-        ContainsICase(sv, "Discharge") || ContainsICase(sv, "Decharge") ||
-        ContainsICase(sv, "WindDown") || ContainsICase(sv, "Wind_Down") ||
-        ContainsICase(sv, "PowerDown") || ContainsICase(sv, "Power_Down") ||
-        ContainsICase(sv, "Release")) {
+    if (ContainsICase(phase_sv, "Cooldown") || ContainsICase(phase_sv, "Cool_Down") ||
+        ContainsICase(phase_sv, "Discharge") || ContainsICase(phase_sv, "Decharge") ||
+        ContainsICase(phase_sv, "WindDown") || ContainsICase(phase_sv, "Wind_Down") ||
+        ContainsICase(phase_sv, "PowerDown") || ContainsICase(phase_sv, "Power_Down") ||
+        ContainsICase(phase_sv, "Release") || ContainsICase(phase_sv, "Decay")) {
       phase = kManifestPhaseCooldown;
-    } else if (ContainsICase(sv, "Charge") || ContainsICase(sv, "Charging") ||
-               ContainsICase(sv, "Warmup") || ContainsICase(sv, "Warm_Up") ||
-               ContainsICase(sv, "Windup") || ContainsICase(sv, "Wind_Up") ||
-               ContainsICase(sv, "Build") || ContainsICase(sv, "Ramp") ||
-               ContainsICase(sv, "Spool")) {
+    } else if (ContainsICase(phase_sv, "Active") || ContainsICase(phase_sv, "Sustain") ||
+               ContainsICase(phase_sv, "Hold") || ContainsICase(phase_sv, "Engaged")) {
+      phase = kManifestPhaseActive;
+    } else if (ContainsICase(phase_sv, "Charge") || ContainsICase(phase_sv, "Charging") ||
+               ContainsICase(phase_sv, "Warmup") || ContainsICase(phase_sv, "Warm_Up") ||
+               ContainsICase(phase_sv, "Windup") || ContainsICase(phase_sv, "Wind_Up") ||
+               ContainsICase(phase_sv, "Build") || ContainsICase(phase_sv, "Ramp") ||
+               ContainsICase(phase_sv, "Spool")) {
       phase = kManifestPhaseCharge;
     }
     return InsertDynamicCue(id, ShipWeaponFamily::ManifestNeutraliser, ShipWeaponSize::Medium,
@@ -596,8 +702,9 @@ bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
   }
 
   // Non-begin/end parameter string for the 0..1 charge RTPC (+0x50 in 0x2fadbb0).
-  if (ContainsICase(sv, "Charge") || ContainsICase(sv, "Progress") ||
-      ContainsICase(sv, "Level") || ContainsICase(sv, "Power")) {
+  if (ContainsICase(phase_sv, "Charge") || ContainsICase(phase_sv, "Progress") ||
+      ContainsICase(phase_sv, "Level") || ContainsICase(phase_sv, "Power") ||
+      ContainsICase(phase_sv, "Prop")) {
     return InsertDynamicRtpc(id);
   }
   return false;
@@ -633,8 +740,6 @@ void ShipWeaponHaptics::SetActive(bool active) noexcept {
       actor.voice = {};
       actor.motions = {};
       actor.owned_motion = false;
-      actor.has_neutraliser_charge = false;
-      actor.neutraliser_charge = 0.0f;
       actor.motion_quiet_until = 0;
     }
   }
@@ -726,23 +831,22 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
           CancelMotion(*actor);
           actor->voice = {};
           actor->motions = {};
-          actor->has_neutraliser_charge = false;
-          actor->neutraliser_charge = 0.0f;
         }
       } else if (actor && IsDynamicShipRtpc(input.id)) {
-        if (overlapping) {
-          actor->has_neutraliser_charge = false;
-          actor->neutraliser_charge = 0.0f;
-        } else if (input.result == 1 && std::isfinite(input.value)) {
-          const float raw = input.value > 1.05f ? input.value * 0.01f : input.value;
-          actor->neutraliser_charge = ClampScale(raw, 0.0f, 1.0f);
-          actor->has_neutraliser_charge = true;
-          if (actor->attached && actor->voice.active &&
-              actor->voice.family == ShipWeaponFamily::ManifestNeutraliser) {
-            if (actor->voice.phase == kManifestPhaseCharge && actor->neutraliser_charge > 0.0f) {
-              actor->voice.deadline = Deadline(input.milliseconds, kManifestChargeTimeoutMs);
-            } else if (actor->voice.phase == kManifestPhaseActive && actor->neutraliser_charge > 0.5f) {
-              actor->voice.deadline = Deadline(input.milliseconds, kManifestActiveTimeoutMs);
+        if (actor->voice.active && actor->voice.family == ShipWeaponFamily::ManifestNeutraliser) {
+          if (overlapping) {
+            actor->voice.has_charge = false;
+            actor->voice.charge = 0.0f;
+          } else if (input.result == 1 && std::isfinite(input.value)) {
+            const float raw = input.value > 1.05f ? input.value * 0.01f : input.value;
+            actor->voice.charge = ClampScale(raw, 0.0f, 1.0f);
+            actor->voice.has_charge = true;
+            if (actor->attached) {
+              if (actor->voice.phase == kManifestPhaseCharge && actor->voice.charge > 0.0f) {
+                actor->voice.deadline = Deadline(input.milliseconds, kManifestChargeTimeoutMs);
+              } else if (actor->voice.phase == kManifestPhaseActive && actor->voice.charge > 0.5f) {
+                actor->voice.deadline = Deadline(input.milliseconds, kManifestActiveTimeoutMs);
+              }
             }
           }
         }
@@ -770,8 +874,6 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
     CancelMotion(*actor);
     voice = {};
     actor->motions = {};
-    actor->has_neutraliser_charge = false;
-    actor->neutraliser_charge = 0.0f;
     return;
   }
   if (!input.playing) return;
@@ -872,16 +974,16 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Actor& actor, std::uint64_t now, floa
       // Press-and-hold EM charge spool-up: ramps smoothly into Shutdown-Neutraliser tension.
       constexpr HapticFrame kChargeFloor{0.08f, 0.13f, 0.05f, 0.05f};
       constexpr HapticFrame kChargePeak{0.20f, 0.31f, 0.15f, 0.15f};
-      const float progress = actor.has_neutraliser_charge
-          ? ClampScale(actor.neutraliser_charge, 0.0f, 1.0f)
+      const float progress = voice.has_charge
+          ? ClampScale(voice.charge, 0.0f, 1.0f)
           : std::min(1.0f, static_cast<float>(elapsed) / static_cast<float>(kManifestChargeFallbackMs));
       return ToMotors(kChargeFloor, kChargePeak, progress, low_gain, high_gain, trigger_gain);
     }
     if (voice.phase == kManifestPhaseCooldown) {
       // Post-release EM field wind-down tracking falling 1->0 charge RTPC or 450 ms fallback.
       constexpr HapticFrame kCooldownPeak{0.14f, 0.20f, 0.09f, 0.09f};
-      if (actor.has_neutraliser_charge) {
-        const float level = ClampScale(actor.neutraliser_charge, 0.0f, 1.0f);
+      if (voice.has_charge) {
+        const float level = ClampScale(voice.charge, 0.0f, 1.0f);
         if (level <= 0.005f) return {};
         return ToMotors({}, kCooldownPeak, level, low_gain, high_gain, trigger_gain);
       }

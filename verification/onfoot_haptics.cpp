@@ -647,10 +647,23 @@ int main() {
     Post(engine,710,odyssey::kEvManifestScanEvaded,4200);
     Frame(engine.Sample(4210),{.10f,.14f,.04f,.04f},"Manifest_ScanEvaded plays relief pulse");
     Frame(engine.Sample(4400),{},"Manifest_ScanEvaded cleanly ends ManifestScan loop");
-    // 6. Watchdog renewal by scan_progress + hyperspace jump cleanup
+    // 6. Watchdog renewal by scan_progress (including 0.0 during out-of-range stall) + terminal stop guard
     Post(engine,710,odyssey::kEvManifestScanLoop,5000);
-    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,0.5f,25000);
-    Check(HapticNonzero(engine.Sample(40000)),"scan_progress renews 30 s ManifestScan watchdog");
+    Post(engine,710,odyssey::kEvManifestScanOutOfRangeStart,5200);
+    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,0.0f,20000);
+    Parameter(engine,std::numeric_limits<std::uint64_t>::max(),odyssey::kRtpcManifestScanProgress,0.0f,36000);
+    // Past initial 30 s deadline (5000 + 30000 = 35000): loop must still be alive and resume cleanly!
+    Post(engine,710,odyssey::kEvManifestScanOutOfRangeStop,37000);
+    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,0.5f,37100);
+    Check(HapticNonzero(engine.Sample(37160)),
+          "zero scan_progress updates renew 30 s ManifestScan watchdog during out-of-range stall and resume cleanly");
+    Post(engine,710,odyssey::kEvManifestScanEvaded,38000);
+    Frame(engine.Sample(38200),{},"Manifest_ScanEvaded stops resumed ManifestScan loop");
+    // Terminal stop stays stopped: subsequent scan_progress=0 and OutOfRangeStop never revive a stopped loop.
+    Parameter(engine,710,odyssey::kRtpcManifestScanProgress,0.0f,38300);
+    Parameter(engine,std::numeric_limits<std::uint64_t>::max(),odyssey::kRtpcManifestScanProgress,0.0f,38350);
+    Frame(engine.Sample(38400),{},"zero scan_progress never revives a terminated ManifestScan loop");
+    Post(engine,710,odyssey::kEvManifestScanLoop,39000);
     Post(engine,710,odyssey::kEvHyperdriveJump,40100);
     Frame(engine.Sample(40250),{},"Hyperdrive jump clears active ManifestScan loop");
     // 7. Explicitly non-player and docked-in-ship guards

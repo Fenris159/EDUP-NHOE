@@ -85,6 +85,9 @@ struct OnFootEventTraceFixtureTarget {
   // When all three addresses are zero in a fixture, only the base hooks install.
   std::array<std::uintptr_t, 3> extended_addresses{};
   std::array<std::array<unsigned char, 32>, 3> extended_signatures{};
+  // Optional GetIDFromString discovery hook (enabled when non-zero and ship_begin is set).
+  std::uintptr_t get_id_from_string = 0;
+  std::array<unsigned char, 16> get_id_from_string_signature{};
   std::uint64_t max_file_bytes = 32ULL * 1024 * 1024;
   std::uint64_t max_capture_ms = kMaxLiveObservationMs;
   ObservationClock observation_clock = nullptr;

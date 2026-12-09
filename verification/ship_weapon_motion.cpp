@@ -3,6 +3,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <string>
 
 namespace {
 using edtrace::OnFootInputKind;
@@ -609,7 +611,10 @@ int main() {
 
     // Replicated Mine Launcher feel: Medium FSD Destabiliser matches static Medium Mine exactly;
     // Small matches static Small Mine; Large scales up cleanly to 120%.
-    ShipWeaponHaptics ref_mine, dyn_mine;
+    auto ref_mine_ptr = std::make_unique<ShipWeaponHaptics>();
+    auto dyn_mine_ptr = std::make_unique<ShipWeaponHaptics>();
+    auto& ref_mine = *ref_mine_ptr;
+    auto& dyn_mine = *dyn_mine_ptr;
     ref_mine.SetActive(true);
     dyn_mine.SetActive(true);
     for (std::uint64_t obj : {500u, 501u, 502u, 503u}) {
@@ -699,7 +704,10 @@ int main() {
           ShipWeaponHaptics::Observes(OnFootInputKind::StopPlayedEvent, kMnCoolB),
           "Manifest Scan Neutraliser RTPC and StopPlayedEvent hooks are observed");
 
-    ShipWeaponHaptics mn, sfn;
+    auto mn_ptr = std::make_unique<ShipWeaponHaptics>();
+    auto sfn_ptr = std::make_unique<ShipWeaponHaptics>();
+    auto& mn = *mn_ptr;
+    auto& sfn = *sfn_ptr;
     mn.SetActive(true);
     sfn.SetActive(true);
     mn.Accept({OnFootInputKind::Register, 600, 1, 0, 0, 0, 1}, true, false);
@@ -761,6 +769,149 @@ int main() {
     mn.Accept({OnFootInputKind::Post, 600, 4000, kMnActiveB, 0, 30}, true, false);
     Check(!HapticNonzero(mn.Sample(4050)),
           "EcmAndNeutraliser=0 mutes Manifest Scan Neutraliser");
+
+    // --- Review regression 1: Charge telemetry never leaks across activations or defeats Cooldown fallback ---
+    {
+      auto fresh_mn_ptr = std::make_unique<ShipWeaponHaptics>();
+      auto reused_mn_ptr = std::make_unique<ShipWeaponHaptics>();
+      auto& fresh_mn = *fresh_mn_ptr;
+      auto& reused_mn = *reused_mn_ptr;
+      fresh_mn.SetActive(true);
+      reused_mn.SetActive(true);
+      for (auto* eng : {&fresh_mn, &reused_mn}) {
+        eng->Accept({OnFootInputKind::Register, 610, 1, 0, 0, 0, 1}, true, false);
+        eng->Accept({OnFootInputKind::Parameter, 610, 2, player_attachment, 0, 0, 1, 1}, true, false);
+      }
+      // Charge reused_mn to 0.90, then stop via Charge_e.
+      reused_mn.Accept({OnFootInputKind::Post, 610, 100, kMnChargeB, 0, 40}, true, false);
+      reused_mn.Accept({OnFootInputKind::Parameter, 610, 120, kMnChargeRtpc, 0, 0, 1, 0.90f}, true, false);
+      Check(reused_mn.Sample(130).high > 0.25f, "first charge reaches high RTPC level");
+      reused_mn.Accept({OnFootInputKind::Post, 610, 200, kMnChargeE, 0, 41}, true, false);
+
+      // Start a brand-new charge without fresh RTPC: output must match a fresh actor, not stale 0.90.
+      fresh_mn.Accept({OnFootInputKind::Post, 610, 500, kMnChargeB, 0, 42}, true, false);
+      reused_mn.Accept({OnFootInputKind::Post, 610, 500, kMnChargeB, 0, 43}, true, false);
+      const auto f_fresh = fresh_mn.Sample(510);
+      const auto f_reused = reused_mn.Sample(510);
+      Check(f_reused.high == f_fresh.high && f_reused.low == f_fresh.low && f_reused.high < 0.16f,
+            "new charge activation starts fresh instead of leaking prior 0.90 charge telemetry");
+
+      // Charge to 0.90, then enter Cooldown WITHOUT fresh RTPC: must use 450 ms fallback decay and reach silence.
+      reused_mn.Accept({OnFootInputKind::Parameter, 610, 550, kMnChargeRtpc, 0, 0, 1, 0.90f}, true, false);
+      reused_mn.Accept({OnFootInputKind::Post, 610, 600, kMnChargeE, 0, 44}, true, false);
+      reused_mn.Accept({OnFootInputKind::Post, 610, 600, kMnCoolB, 0, 45}, true, false);
+      Check(reused_mn.Sample(650).high > 0.10f, "cooldown starts audible via fallback decay");
+      Check(!HapticNonzero(reused_mn.Sample(1500)),
+            "cooldown without fresh RTPC completes its 450 ms fallback instead of holding stale charge");
+
+      // StopPlayedEvent cancellation also prevents stale charge leakage into the next activation.
+      reused_mn.Accept({OnFootInputKind::Post, 610, 2000, kMnChargeB, 0, 46}, true, false);
+      reused_mn.Accept({OnFootInputKind::Parameter, 610, 2010, kMnChargeRtpc, 0, 0, 1, 0.95f}, true, false);
+      reused_mn.Accept({OnFootInputKind::StopPlayedEvent, 610, 2020, kMnChargeB, 0, 46, 1}, true, false);
+      reused_mn.Accept({OnFootInputKind::Post, 610, 2100, kMnChargeB, 0, 47}, true, false);
+      Check(reused_mn.Sample(2110).high == f_fresh.high,
+            "StopPlayedEvent invalidates charge telemetry for the next activation");
+    }
+
+    // --- Review regression 2: ChargedModule_* names parse Active separately from the module stem ---
+    {
+      constexpr std::uint32_t kCmActiveB = 0x53000001u;
+      constexpr std::uint32_t kCmChargeE = 0x53000002u;
+      constexpr std::uint32_t kCmChargeB = 0x53000003u;
+      constexpr std::uint32_t kCmActActiveB = 0x53000004u;
+      constexpr std::uint32_t kCmState = 0x53000005u;
+      constexpr std::uint32_t kCmChargeRtpc = 0x53000006u;
+      Check(edtrace::RegisterDynamicShipCueName("ChargedModule_Active_b", kCmActiveB) &&
+            edtrace::RegisterDynamicShipCueName("ChargedModule_Charge_e", kCmChargeE) &&
+            edtrace::RegisterDynamicShipCueName("ChargedModule_Charge_b", kCmChargeB) &&
+            edtrace::RegisterDynamicShipCueName("ChargedModuleActivation_Active_b", kCmActActiveB) &&
+            !edtrace::RegisterDynamicShipCueName("ChargedModule_State", kCmState) &&
+            edtrace::RegisterDynamicShipCueName("ChargedModule_Charge", kCmChargeRtpc) &&
+            edtrace::IsDynamicShipRtpc(kCmChargeRtpc) && !edtrace::IsDynamicShipRtpc(kCmState),
+            "ChargedModule stem is stripped cleanly for phase and RTPC classification");
+
+      auto cm_ptr = std::make_unique<ShipWeaponHaptics>();
+      auto cm_ref_ptr = std::make_unique<ShipWeaponHaptics>();
+      auto& cm = *cm_ptr;
+      auto& cm_ref = *cm_ref_ptr;
+      cm.SetActive(true);
+      cm_ref.SetActive(true);
+      for (auto* eng : {&cm, &cm_ref}) {
+        eng->Accept({OnFootInputKind::Register, 620, 1, 0, 0, 0, 1}, true, false);
+        eng->Accept({OnFootInputKind::Parameter, 620, 2, player_attachment, 0, 0, 1, 1}, true, false);
+      }
+      cm.Accept({OnFootInputKind::Post, 620, 100, kCmActiveB, 0, 50}, true, false);
+      cm_ref.Accept({OnFootInputKind::Post, 620, 100, 2864606372u, 0, 51}, true, false);
+      // A late ChargedModule_Charge_e must NOT cancel ChargedModule_Active_b!
+      cm.Accept({OnFootInputKind::Post, 620, 105, kCmChargeE, 0, 52}, true, false);
+      const auto f_cm_onset = cm.Sample(110);
+      const auto f_ref_onset = cm_ref.Sample(110);
+      const auto f_cm_hold = cm.Sample(300);
+      const auto f_ref_hold = cm_ref.Sample(300);
+      Check(f_cm_onset.high == f_ref_onset.high && f_cm_hold.high == f_ref_hold.high,
+            "ChargedModule_Active_b classifies as Active and ignores late ChargedModule_Charge_e");
+    }
+
+    // --- Review regression 3: Full supported variant set fits with partitioned Start/Stop & overflow stats ---
+    {
+      edtrace::ResetDynamicShipCueRegistry();
+      std::uint32_t next_id = 0x54000001u;
+      const char* prefixes[] = {"Firing_", "Firing_b_", "Firing_e_"};
+      const char* modules[] = {"Hpt_FSDDestabiliser_Fixed_", "Hpt_MineLauncher_Fixed_"};
+      const char* sizes[] = {"Small", "Medium", "Large"};
+      const char* lods[] = {"_lod0", "_lod1"};
+      for (const char* prefix : prefixes) {
+        for (const char* mod : modules) {
+          for (const char* sz : sizes) {
+            for (const char* lod : lods) {
+              const std::string name = std::string(prefix) + mod + sz + lod;
+              Check(edtrace::RegisterDynamicShipCueName(name.c_str(), next_id++),
+                    "all 36 FSD Destabiliser and Mine firing variants register without exhausting capacity");
+            }
+          }
+        }
+      }
+      Check(edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Charge_b", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Charge_e", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Active_b", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Active_e", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Cooldown_b", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Cooldown_e", next_id++) &&
+            edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_ChargeProgress", next_id++),
+            "Manifest Scan Neutraliser cues and RTPC still register after all 36 mine variants");
+      const auto stats_full = edtrace::GetDynamicShipCueStats();
+      Check(stats_full.registered_cues == 42u && stats_full.registered_rtpcs == 1u &&
+            stats_full.cue_overflows == 0u && stats_full.rtpc_overflows == 0u,
+            "dynamic registry reports exact registered counts with zero overflows");
+
+      // Saturating Neutraliser Starts increments cue_overflows while leaving Stop slots 100% intact.
+      edtrace::ResetDynamicShipCueRegistry();
+      for (std::uint32_t i = 0; i < 32u; ++i) {
+        const std::string nm = "ManifestScanNeutraliser_Active_" + std::to_string(i) + "_b";
+        Check(edtrace::RegisterDynamicShipCueName(nm.c_str(), 0x55000001u + i),
+              "all 32 neutraliser start slots fill cleanly");
+      }
+      Check(!edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_Active_Overflow_b", 0x55000100u),
+            "33rd unique neutraliser start fails cleanly on saturation");
+      for (std::uint32_t i = 0; i < 32u; ++i) {
+        const std::string nm = "ManifestScanNeutraliser_Active_" + std::to_string(i) + "_e";
+        Check(edtrace::RegisterDynamicShipCueName(nm.c_str(), 0x55000201u + i),
+              "all 32 matching neutraliser stop cues still register even when start partition is saturated");
+      }
+      Check(edtrace::RegisterDynamicShipCueName("Firing_Hpt_FSDDestabiliser_Fixed_Large_lod0", 0x55000300u),
+            "saturated neutraliser partition does not block mine discovery");
+      // Saturating RTPC table surfaces rtpc_overflows.
+      for (std::uint32_t i = 0; i < 16u; ++i) {
+        const std::string nm = "ManifestScanNeutraliser_ChargeLevel_" + std::to_string(i);
+        Check(edtrace::RegisterDynamicShipCueName(nm.c_str(), 0x55000401u + i),
+              "all 16 dynamic RTPC slots fill cleanly");
+      }
+      Check(!edtrace::RegisterDynamicShipCueName("ManifestScanNeutraliser_ChargeLevel_Overflow", 0x55000500u),
+            "17th dynamic RTPC fails cleanly on saturation");
+      const auto stats_sat = edtrace::GetDynamicShipCueStats();
+      Check(stats_sat.cue_overflows == 1u && stats_sat.rtpc_overflows == 1u,
+            "saturation counters surface cue and RTPC overflows instead of dropping silently");
+    }
 
     edtrace::ResetDynamicShipCueRegistry();
   }
