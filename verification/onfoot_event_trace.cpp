@@ -537,6 +537,35 @@ int wmain(int argc,wchar_t** argv) {
             "with SetState still hooked, shadow mute mask preserves live latched ShipYard state");
       Check(call_set_state(4275619030u, 3626256742u) == 1 && edtrace::OnFootEventTraceCameraMuteMask() == 0u,
             "leaving ShipYard while retention flag is false still clears shadow mute mask");
+
+      // Verify lock-free settings/pause-exit epoch transitions for immediate .binds refresh
+      const auto base_epoch = edtrace::OnFootEventTraceSettingsExitEpoch();
+      Check(call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch,
+            "MainGameflow=Game without prior Pause/Menu does not bump settings exit epoch");
+      Check(call_set_state(3677675732u, 3092587493u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch,
+            "MainGameflow=Pause arms settings exit epoch without firing early");
+      Check(call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch + 1u,
+            "MainGameflow Pause -> Game bumps settings exit epoch");
+      Check(call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch + 1u,
+            "duplicate MainGameflow=Game does not double-bump settings exit epoch");
+      Check(call_set_state(3677675732u, 1193991715u) == 1 &&
+                call_set_state(3677675732u, 3092587493u) == 1 &&
+                call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch + 2u,
+            "MainGameflow Pause_PrePause -> Pause -> Game bumps settings exit epoch once");
+      Check(call_set_state(3677675732u, 2607556080u) == 1 &&
+                call_set_state(3677675732u, 1802050790u) == 1 &&
+                call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch + 3u,
+            "MainGameflow Menu -> GameTransition -> Game bumps settings exit epoch once");
+      Check(call_set_state(0u, 3092587493u) == 2 &&
+                call_set_state(3677675732u, 702482391u) == 1 &&
+                edtrace::OnFootEventTraceSettingsExitEpoch() == base_epoch + 3u,
+            "failed SetState (result != 1) does not arm settings exit epoch");
     }
 
     for (int i = 0; i < 2200; ++i) PostEvent(123456789u);

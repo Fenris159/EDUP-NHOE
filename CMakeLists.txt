@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.16.0 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.16.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,9 @@ if(BUILD_TESTING)
   add_executable(runtime_targets_verification verification/runtime_targets.cpp src/runtime_targets.cpp)
   trace_settings(runtime_targets_verification)
   add_test(NAME runtime_targets COMMAND runtime_targets_verification)
+  add_executable(bindings_triggers_verification verification/bindings_triggers.cpp src/bindings_triggers.cpp)
+  trace_settings(bindings_triggers_verification)
+  add_test(NAME bindings_triggers COMMAND bindings_triggers_verification)
   add_executable(openxr_output_verification verification/openxr_haptics.cpp vr/openxr_layer.cpp)
   trace_settings(openxr_output_verification)
   target_include_directories(openxr_output_verification SYSTEM PRIVATE "${OPENXR_ROOT}/include")
@@ -98,7 +101,8 @@ trace_settings(gameinput_native_compat)
 
 set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp src/session_retention.cpp src/xinput_output.cpp
   src/gameinput_output.cpp src/dinput_ffb.cpp src/natural_probe.cpp src/motor_headroom.cpp src/motor_ownership.cpp
-  src/authored_trigger_trace.cpp src/haptics_config.cpp src/event_bridge_win.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
+  src/authored_trigger_trace.cpp src/haptics_config.cpp src/bindings_triggers.cpp src/bindings_triggers_win.cpp
+  src/event_bridge_win.cpp src/onfoot_event_trace.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 set(EDUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/edup_build_identity.hpp")
 add_custom_target(generate_edup_build_identity
@@ -222,4 +226,8 @@ if(BUILD_TESTING)
     src/onfoot_runtime.cpp src/haptics_config.cpp src/onfoot_haptics.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(event_bridge_win_verification)
   target_link_options(event_bridge_win_verification PRIVATE -municode)
+  add_executable(bindings_triggers_win_verification verification/bindings_triggers_win.cpp
+    src/bindings_triggers.cpp src/bindings_triggers_win.cpp)
+  trace_settings(bindings_triggers_win_verification)
+  target_link_options(bindings_triggers_win_verification PRIVATE -municode)
 endif()

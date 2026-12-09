@@ -787,26 +787,29 @@ void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_
 }
 
 void OnFootHaptics::PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration,
-                            HapticFrame peak, std::uint64_t attack, std::uint64_t plateau, Aspect aspect) noexcept {
+                            HapticFrame peak, std::uint64_t attack, std::uint64_t plateau, Aspect aspect,
+                            TriggerSlot trigger_slot) noexcept {
   if (!duration || !HapticNonzero(peak)) return;
   auto* slot = &pulses_[0];
   for (auto& value : pulses_) {
     if (value.end <= now) { slot = &value; break; }
     if (value.end < slot->end) slot = &value;
   }
-  *slot = {object, start, start + duration, peak, attack, plateau, aspect};
+  *slot = {object, start, start + duration, peak, attack, plateau, aspect, trigger_slot};
 }
 
 void OnFootHaptics::PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
-                             std::uint64_t attack, std::uint64_t plateau, Aspect aspect) noexcept {
-  PulseAt(object, now, now, duration, peak, attack, plateau, aspect);
+                             std::uint64_t attack, std::uint64_t plateau, Aspect aspect,
+                             TriggerSlot trigger_slot) noexcept {
+  PulseAt(object, now, now, duration, peak, attack, plateau, aspect, trigger_slot);
 }
 
 void OnFootHaptics::DoubleTapFor(std::uint64_t object, std::uint64_t now, HapticFrame first, std::uint64_t first_ms,
                                  std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms,
-                                 std::uint64_t plateau, Aspect aspect) noexcept {
-  PulseAt(object, now, now, first_ms, first, 0, plateau, aspect);
-  PulseAt(object, now, now + first_ms + gap_ms, second_ms, second, 0, plateau, aspect);
+                                 std::uint64_t plateau, Aspect aspect,
+                                 TriggerSlot trigger_slot) noexcept {
+  PulseAt(object, now, now, first_ms, first, 0, plateau, aspect, trigger_slot);
+  PulseAt(object, now, now + first_ms + gap_ms, second_ms, second, 0, plateau, aspect, trigger_slot);
 }
 
 OnFootHaptics::Aspect OnFootHaptics::LoopAspect(LoopKind kind) noexcept {
@@ -842,6 +845,24 @@ OnFootHaptics::Aspect OnFootHaptics::LoopAspect(LoopKind kind) noexcept {
     case LoopKind::MiningRigDeployCharge:
     case LoopKind::MiningRigMechanism: return Aspect::RhinoMiningRig;
     default: return Aspect::None;
+  }
+}
+
+TriggerSlot OnFootHaptics::LoopTriggerSlot(LoopKind kind) noexcept {
+  switch (kind) {
+    case LoopKind::ArcCutter:
+    case LoopKind::EnergyLink:
+    case LoopKind::AnalyserScan:
+    case LoopKind::GeneticSample:
+      return TriggerSlot::OnFootPrimary;
+    case LoopKind::DataTransfer:
+      return TriggerSlot::OnFootReload;
+    case LoopKind::LauncherLockon:
+      return TriggerSlot::OnFootAds;
+    case LoopKind::CodexScan:
+      return TriggerSlot::DssProbe;
+    default:
+      return TriggerSlot::None;
   }
 }
 
@@ -1351,7 +1372,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
   switch (input.id) {
     case odyssey::kEvSaaFireProbe:
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
-      if (Cue(now, 34, 40)) { PulseFor(input.object, now, 110, {.14f, .24f, 0, .30f}, 0, 20, Aspect::SurfaceScannerDSS); ++stats_.accepted; }
+      if (Cue(now, 34, 40)) { PulseFor(input.object, now, 110, {.14f, .24f, 0, .30f}, 0, 20, Aspect::SurfaceScannerDSS, TriggerSlot::DssProbe); ++stats_.accepted; }
       return true;
     case odyssey::kEvSaaRingScanImpact:
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
@@ -1359,7 +1380,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       return true;
     case odyssey::kEvSaaReload:
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
-      if (Cue(now, 34, 40)) { PulseFor(input.object, now, 55, {.05f, .12f, .14f, 0}, 0, 20, Aspect::SurfaceScannerDSS); ++stats_.accepted; }
+      if (Cue(now, 34, 40)) { PulseFor(input.object, now, 55, {.05f, .12f, .14f, 0}, 0, 20, Aspect::SurfaceScannerDSS, TriggerSlot::DssProbe); ++stats_.accepted; }
       return true;
     case odyssey::kEvDssComplete:
       if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
@@ -1822,7 +1843,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
     case odyssey::kEvArcCutterFailed:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
       if (Cue(now, 19, 80)) {
-        DoubleTapFor(input.object, now, {.10f, .22f, 0, .18f}, 50, 45, {.10f, .22f, 0, .18f}, 50, 20, Aspect::ArcCutter);
+        DoubleTapFor(input.object, now, {.10f, .22f, 0, .18f}, 50, 45, {.10f, .22f, 0, .18f}, 50, 20, Aspect::ArcCutter, TriggerSlot::OnFootPrimary);
         ++stats_.accepted;
       }
       return true;
@@ -1838,34 +1859,34 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
     case odyssey::kEvFieldSamplerRingFail:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
       if (Cue(now, 20, 80)) {
-        DoubleTapFor(input.object, now, {.16f, .20f, 0, .24f}, 45, 40, {.12f, .16f, 0, .18f}, 65, 15, Aspect::GeneticSampler);
+        DoubleTapFor(input.object, now, {.16f, .20f, 0, .24f}, 45, 40, {.12f, .16f, 0, .18f}, 65, 15, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary);
         ++stats_.accepted;
       }
       return true;
     case odyssey::kEvPowerLinkOverload:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 19)) { PulseFor(input.object, now, 220, {.26f, .38f, 0, .52f}, 8, 35, Aspect::EnergyLink); ++stats_.accepted; }
+      if (Cue(now, 19)) { PulseFor(input.object, now, 220, {.26f, .38f, 0, .52f}, 8, 35, Aspect::EnergyLink, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldScannerPulse:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 20)) { PulseFor(input.object, now, 240, {.22f, .14f, 0, .24f}, 20, 30, Aspect::GeneticSampler); ++stats_.accepted; }
+      if (Cue(now, 20)) { PulseFor(input.object, now, 240, {.22f, .14f, 0, .24f}, 20, 30, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldScannerCooldown:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 20)) { PulseFor(input.object, now, 60, {.06f, .10f, 0, .10f}, 0, 20, Aspect::GeneticSampler); ++stats_.accepted; }
+      if (Cue(now, 20)) { PulseFor(input.object, now, 60, {.06f, .10f, 0, .10f}, 0, 20, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldSamplerLineUp:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 20)) { PulseFor(input.object, now, 45, {0, .12f, 0, .16f}, 0, 20, Aspect::GeneticSampler); ++stats_.accepted; }
+      if (Cue(now, 20)) { PulseFor(input.object, now, 45, {0, .12f, 0, .16f}, 0, 20, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldSamplerRingSuccess: case odyssey::kEvFieldSamplerNewOrganic: case odyssey::kEvFieldSamplerNextOrganic:
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 20)) { PulseFor(input.object, now, 85, {.08f, .16f, 0, .22f}, 0, 20, Aspect::GeneticSampler); ++stats_.accepted; }
+      if (Cue(now, 20)) { PulseFor(input.object, now, 85, {.08f, .16f, 0, .22f}, 0, 20, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldSamplerScanSuccess:
       StopLoopByKind(LoopKind::GeneticSample, now);
       if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
-      if (Cue(now, 6)) { PulseFor(input.object, now, 200, {.14f, .22f, .10f, .14f}, 15, 35, Aspect::GeneticSampler); ++stats_.accepted; }
+      if (Cue(now, 6)) { PulseFor(input.object, now, 200, {.14f, .22f, .10f, .14f}, 15, 35, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     default:
       break;
@@ -1879,7 +1900,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
     case odyssey::kEvLockonAcquire:
       StopLoopByKind(LoopKind::LauncherLockon, now);
       if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
-      if (Cue(now, 5)) { PulseFor(input.object, now, 80, {.08f, .16f, .24f, 0}, 0, 20, Aspect::Weapons); ++stats_.accepted; }
+      if (Cue(now, 5)) { PulseFor(input.object, now, 80, {.08f, .16f, .24f, 0}, 0, 20, Aspect::Weapons, TriggerSlot::OnFootAds); ++stats_.accepted; }
       return true;
     case odyssey::kEvDataTransferStart:
       if (!input.playing || !active_ || !onfoot_ui || (input.distance >= 0.0f && input.distance > 12.0f)) {
@@ -1897,7 +1918,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       if (actor) actor->data_out_of_range = false;
       StopLoopByKind(LoopKind::DataTransfer, now);
       if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
-      if (Cue(now, 6)) { PulseFor(input.object, now, 120, {.08f, .16f, .10f, 0}, 0, 20, Aspect::ProfileAnalyser); ++stats_.accepted; }
+      if (Cue(now, 6)) { PulseFor(input.object, now, 120, {.08f, .16f, .10f, 0}, 0, 20, Aspect::ProfileAnalyser, TriggerSlot::OnFootReload); ++stats_.accepted; }
       return true;
     case odyssey::kEvDataTransferFailed:
       if (actor) actor->data_out_of_range = false;
@@ -1954,7 +1975,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
 
   if (odyssey::IsGearOrTerminalClickEvent(input.id)) {
     if (!input.playing || !active_ || (!fp_or_hud && !onfoot_ui)) { ++stats_.rejected; return true; }
-    if (Cue(now, 28)) { PulseFor(input.object, now, 45, {0, .10f, 0, .08f}, 0, 20, Aspect::PickupsAndUI); ++stats_.accepted; }
+    if (Cue(now, 28)) { PulseFor(input.object, now, 45, {0, .10f, 0, .08f}, 0, 20, Aspect::PickupsAndUI, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
     return true;
   }
 
@@ -1963,22 +1984,23 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
   unsigned group = 0;
   std::uint64_t duration = 0, attack = 0, plateau = 0;
   Aspect aspect = Aspect::None;
+  TriggerSlot trigger_slot = TriggerSlot::None;
   bool matched = true;
 
   if (odyssey::IsLightFpReload(input.id)) {
-    value = {.06f, .16f, .18f, 0}; duration = 95; plateau = 20; group = 5; aspect = Aspect::WeaponHandling;
+    value = {.06f, .16f, .18f, 0}; duration = 95; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootReload;
   } else if (odyssey::IsHeavyFpReload(input.id)) {
-    value = {.10f, .20f, .24f, .06f}; duration = 135; plateau = 25; group = 5; aspect = Aspect::WeaponHandling;
+    value = {.10f, .20f, .24f, .06f}; duration = 135; plateau = 25; group = 5; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootReload;
   } else if (odyssey::IsWeaponDrawOrHolster(input.id)) {
-    value = {.06f, .12f, 0, .08f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::WeaponHandling;
+    value = {.06f, .12f, 0, .08f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootPrimary;
   } else if (odyssey::IsAdsInEvent(input.id)) {
-    value = {0, .09f, .10f, 0}; duration = 45; plateau = 20; group = 23; aspect = Aspect::WeaponHandling;
+    value = {0, .09f, .10f, 0}; duration = 45; plateau = 20; group = 23; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootAds;
   } else if (odyssey::IsMeleeSwingEvent(input.id)) {
-    value = {.10f, .18f, 0, .14f}; duration = 100; plateau = 20; group = 3; aspect = Aspect::Melee;
+    value = {.10f, .18f, 0, .14f}; duration = 100; plateau = 20; group = 3; aspect = Aspect::Melee; trigger_slot = TriggerSlot::OnFootMelee;
   } else if (odyssey::IsGrenadePrimeOrStow(input.id)) {
-    value = {.08f, .18f, 0, .22f}; duration = 75; plateau = 20; group = 10; aspect = Aspect::Grenades;
+    value = {.08f, .18f, 0, .22f}; duration = 75; plateau = 20; group = 10; aspect = Aspect::Grenades; trigger_slot = TriggerSlot::OnFootGrenade;
   } else if (odyssey::IsGrenadeThrow(input.id)) {
-    value = {.16f, .14f, 0, .18f}; duration = 110; plateau = 20; group = 10; aspect = Aspect::Grenades;
+    value = {.16f, .14f, 0, .18f}; duration = 110; plateau = 20; group = 10; aspect = Aspect::Grenades; trigger_slot = TriggerSlot::OnFootGrenade;
   } else if (odyssey::IsStandardPickupEvent(input.id)) {
     value = {.06f, .12f, 0, 0}; duration = 55; plateau = 20; group = 27; aspect = Aspect::PickupsAndUI;
   } else if (odyssey::IsReactorCorePickupEvent(input.id)) {
@@ -2019,9 +2041,9 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
         }
         return true;
       case 2315600837u:  // FOL_HUM_FP_Melee_Pistol (preserved exact 0.7 feel)
-        value = {.12f, .22f, 0, .18f}; duration = 110; group = 3; aspect = Aspect::Melee; break;
+        value = {.12f, .22f, 0, .18f}; duration = 110; group = 3; aspect = Aspect::Melee; trigger_slot = TriggerSlot::OnFootMelee; break;
       case odyssey::kEvMeleeImpactInflicted:
-        value = {.36f, .44f, 0, .48f}; duration = 150; attack = 8; plateau = 25; group = 3; aspect = Aspect::Melee; break;
+        value = {.36f, .44f, 0, .48f}; duration = 150; attack = 8; plateau = 25; group = 3; aspect = Aspect::Melee; trigger_slot = TriggerSlot::OnFootMelee; break;
       case odyssey::kEvMeleeImpactSelf:
         value = {.58f, .42f, .16f, .16f}; duration = 210; attack = 8; plateau = 30; group = 29; aspect = Aspect::Melee; break;
       case odyssey::kEvShieldOffline:
@@ -2054,33 +2076,33 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
         } else {
           value = {.08f, .10f, 0, .16f}; duration = 50; plateau = 20;
         }
-        group = 30; aspect = Aspect::HitConfirmations; break;
+        group = 30; aspect = Aspect::HitConfirmations; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvEnemyShieldBreak:
-        value = {.08f, .16f, 0, .20f}; duration = 85; plateau = 20; group = 30; aspect = Aspect::HitConfirmations; break;
+        value = {.08f, .16f, 0, .20f}; duration = 85; plateau = 20; group = 30; aspect = Aspect::HitConfirmations; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvKillConfirm:
-        value = {.10f, .18f, 0, .22f}; duration = 110; plateau = 20; group = 30; aspect = Aspect::HitConfirmations; break;
+        value = {.10f, .18f, 0, .22f}; duration = 110; plateau = 20; group = 30; aspect = Aspect::HitConfirmations; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case 3211071105u:  // Kinetic rifle reload
-        value = {.06f, .16f, .18f, 0}; duration = 100; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; break;
+        value = {.06f, .16f, .18f, 0}; duration = 100; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootReload; break;
       case 3327649352u:  // Dry-fire / chamber click
-        value = {.04f, .12f, .12f, 0}; duration = 70; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; break;
+        value = {.04f, .12f, .12f, 0}; duration = 70; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootReload; break;
       case odyssey::kEvReloadMagGrab:
-        value = {.05f, .12f, .14f, 0}; duration = 55; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; break;
+        value = {.05f, .12f, .14f, 0}; duration = 55; plateau = 20; group = 5; aspect = Aspect::WeaponHandling; trigger_slot = TriggerSlot::OnFootReload; break;
       case odyssey::kEvGrenadeSwitch:
-        value = {0, .10f, 0, .08f}; duration = 45; plateau = 20; group = 10; aspect = Aspect::Grenades; break;
+        value = {0, .10f, 0, .08f}; duration = 45; plateau = 20; group = 10; aspect = Aspect::Grenades; trigger_slot = TriggerSlot::OnFootGrenade; break;
       case odyssey::kEvJetpackRecharged:
         value = {.05f, .12f, 0, 0}; duration = 55; plateau = 20; group = 8; aspect = Aspect::Jetpack; break;
       case odyssey::kEvArcCutterDraw:
-        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::ArcCutter; break;
+        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::ArcCutter; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvPowerLinkDraw:
-        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::EnergyLink; break;
+        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::EnergyLink; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvFieldScannerDraw:
-        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::GeneticSampler; break;
+        value = {.06f, .12f, 0, .10f}; duration = 60; plateau = 20; group = 23; aspect = Aspect::GeneticSampler; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvPowerLinkButton:
-        value = {0, .10f, 0, .12f}; duration = 45; plateau = 20; group = 19; aspect = Aspect::EnergyLink; break;
+        value = {0, .10f, 0, .12f}; duration = 45; plateau = 20; group = 19; aspect = Aspect::EnergyLink; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvAnalyserButton:
-        value = {0, .10f, 0, .12f}; duration = 45; plateau = 20; group = 19; aspect = Aspect::ProfileAnalyser; break;
+        value = {0, .10f, 0, .12f}; duration = 45; plateau = 20; group = 19; aspect = Aspect::ProfileAnalyser; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvIllegalToggleOn: case odyssey::kEvIllegalToggleOff:
-        value = {.08f, .16f, 0, .16f}; duration = 60; plateau = 20; group = 19; aspect = Aspect::ProfileAnalyser; break;
+        value = {.08f, .16f, 0, .16f}; duration = 60; plateau = 20; group = 19; aspect = Aspect::ProfileAnalyser; trigger_slot = TriggerSlot::OnFootPrimary; break;
       case odyssey::kEvOxygenTankFull:
         if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
         vital_low_oxygen_ = false;
@@ -2118,7 +2140,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
   }
   if (!matched) return false;
   if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
-  if (Cue(now, group)) { PulseFor(input.object, now, duration, value, attack, plateau, aspect); ++stats_.accepted; }
+  if (Cue(now, group)) { PulseFor(input.object, now, duration, value, attack, plateau, aspect, trigger_slot); ++stats_.accepted; }
   return true;
 }
 
@@ -2293,7 +2315,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       }
     } else if (input.id == kAmmo && input.value >= 0) {
       if (active_ && effects_permitted && actor->attached && actor->inside && actor->first && actor->ammo_known && actor->fired && input.value > actor->ammo + .5f)
-        PulseFor(input.object, input.milliseconds, 90, {.06f, .16f, .18f, 0}, 0, 20, Aspect::WeaponHandling);
+        PulseFor(input.object, input.milliseconds, 90, {.06f, .16f, .18f, 0}, 0, 20, Aspect::WeaponHandling, TriggerSlot::OnFootReload);
       actor->ammo = input.value; actor->ammo_known = true;
     }
     if (input.id == kTriggerOn && input.value == 0) StopHold(input.object);
@@ -2326,7 +2348,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
     } else if (input.id == odyssey::kSwPowerLink) {
       if (input.state == odyssey::kSwComplete && active_ && effects_permitted && actor->attached && (actor->inside || actor->first)) {
         StopLoopByKind(LoopKind::EnergyLink, input.milliseconds);
-        PulseFor(input.object, input.milliseconds, 95, {.10f, .20f, 0, .24f}, 0, 20, Aspect::EnergyLink);
+        PulseFor(input.object, input.milliseconds, 95, {.10f, .20f, 0, .24f}, 0, 20, Aspect::EnergyLink, TriggerSlot::OnFootPrimary);
         ++stats_.accepted;
       }
     } else if (input.id == odyssey::kRtpcEbreachProgress) {
@@ -2385,8 +2407,8 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   // the on-foot gate, or accept the separate projectile/flyby event stream.
   if (input.kind == OnFootInputKind::Post && (input.id == 476288594 || input.id == 313889439)) {
     if (!input.playing || !active_ || !actor->attached || !actor->vehicle_view) { ++stats_.rejected; return; }
-    if (input.id == 476288594) PulseFor(input.object, input.milliseconds, 60, {.04f, .07f, 0, .26f}, 0, 0, Aspect::ScorpionTurret);
-    else if (Cue(input.milliseconds, 7)) PulseFor(input.object, input.milliseconds, 220, {.40f, .12f, .60f, 0}, 25, 35, Aspect::ScorpionMissile);
+    if (input.id == 476288594) PulseFor(input.object, input.milliseconds, 60, {.04f, .07f, 0, .26f}, 0, 0, Aspect::ScorpionTurret, TriggerSlot::SrvPrimary);
+    else if (Cue(input.milliseconds, 7)) PulseFor(input.object, input.milliseconds, 220, {.40f, .12f, .60f, 0}, 25, 35, Aspect::ScorpionMissile, TriggerSlot::SrvSecondary);
     ++stats_.accepted; return;
   }
 
@@ -2399,7 +2421,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       ++stats_.rejected; return;
     }
     if (Cue(input.milliseconds, 45, 45)) {
-      PulseFor(input.object, input.milliseconds, 70, {.08f, .13f, .04f, .30f}, 0, 15, Aspect::ScarabTurret);
+      PulseFor(input.object, input.milliseconds, 70, {.08f, .13f, .04f, .30f}, 0, 15, Aspect::ScarabTurret, TriggerSlot::SrvPrimary);
       ++stats_.accepted;
     }
     return;
@@ -2451,9 +2473,9 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       onset.high = HapticUnit(onset.high * 1.10f);
       onset.right = HapticUnit(onset.right * 1.05f);
     }
-    PulseFor(input.object, now, pattern.duration, onset, 0, 0, Aspect::Weapons);
+    PulseFor(input.object, now, pattern.duration, onset, 0, 0, Aspect::Weapons, TriggerSlot::OnFootPrimary);
     if (pattern.held) for (auto& hold : held_) if (!hold.object || hold.object == input.object) {
-      hold = {input.object, now + 1500, sustain, Aspect::Weapons}; break;
+      hold = {input.object, now + 1500, sustain, Aspect::Weapons, TriggerSlot::OnFootPrimary}; break;
     }
     ++stats_.accepted; return;
   }
@@ -2545,14 +2567,22 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
           gain = static_cast<float>(pulse.end - now) / static_cast<float>(duration - pulse.attack - pulse.plateau);
       }
       const float eff = EffectiveScale(pulse.aspect);
-      if (eff > 0.0f) result = HapticMaximum(result, ScaleGain(pulse.peak, gain * eff));
+      if (eff > 0.0f) {
+        const auto frame = SwapTriggersIf(ScaleGain(pulse.peak, gain * eff),
+                                          trigger_routing_.Swaps(pulse.trigger_slot));
+        result = HapticMaximum(result, frame);
+      }
     }
   }
   for (auto& hold : held_) {
     if (hold.object && now >= hold.deadline) { hold = {}; ++stats_.expired_holds; }
     if (hold.object) {
       const float eff = EffectiveScale(hold.aspect);
-      if (eff > 0.0f) result = HapticMaximum(result, ScaleGain(hold.value, eff));
+      if (eff > 0.0f) {
+        const auto frame = SwapTriggersIf(ScaleGain(hold.value, eff),
+                                          trigger_routing_.Swaps(hold.trigger_slot));
+        result = HapticMaximum(result, frame);
+      }
     }
   }
   const float jetpack_eff = EffectiveScale(Aspect::Jetpack);
@@ -2575,7 +2605,11 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
     const std::uint64_t fade = LoopFadeMs(loop.kind);
     if (loop.stopping && now >= loop.cutoff && now - loop.cutoff >= fade) { loop = {}; continue; }
     const float eff = EffectiveScale(LoopAspect(loop.kind));
-    if (eff > 0.0f) result = HapticMaximum(result, ScaleGain(LoopValue(loop, now), eff));
+    if (eff > 0.0f) {
+      const auto frame = SwapTriggersIf(ScaleGain(LoopValue(loop, now), eff),
+                                        trigger_routing_.Swaps(LoopTriggerSlot(loop.kind)));
+      result = HapticMaximum(result, frame);
+    }
   }
   return result;
 }

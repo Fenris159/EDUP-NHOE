@@ -75,7 +75,7 @@ class PackageContract(unittest.TestCase):
         (app / "MacOS").mkdir(parents=True)
         (app / "_CodeSignature").mkdir()
         (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier":"org.fenris159.edup-nhoe.haptics",
-            "CFBundleExecutable":"ed-macos-haptics","CFBundleVersion":"0.16.0"}))
+            "CFBundleExecutable":"ed-macos-haptics","CFBundleVersion":"0.16.1"}))
         (app / "_CodeSignature/CodeResources").write_bytes(plistlib.dumps({"files2":{}}))
         macho=bytearray(112)
         struct.pack_into(">II",macho,0,0xcafebabe,2)
@@ -146,7 +146,7 @@ class PackageContract(unittest.TestCase):
         info = plistlib.loads(path.read_bytes())
         info["CFBundleVersion"] = "0.12.0"
         path.write_bytes(plistlib.dumps(info))
-        with self.assertRaisesRegex(ValueError, "Expected native Mac companion 0.16.0"):
+        with self.assertRaisesRegex(ValueError, "Expected native Mac companion 0.16.1"):
             self.assemble()
         self.assertFalse(self.output.exists())
 

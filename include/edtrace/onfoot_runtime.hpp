@@ -22,6 +22,9 @@ void SetOnFootFeedbackStrength(float strength) noexcept;
 void SetShipWeaponFeedbackStrength(float strength) noexcept;
 void SetScoFeedbackStrength(float strength) noexcept;
 void SetOnFootTelemetrySink(OnFootTelemetrySink sink) noexcept;
+// Updates per-action left/right trigger routing for OnFootHaptics live
+// (lock-free; applied on the policy worker tick). Never affects ShipWeaponHaptics.
+void SetOnFootTriggerRouting(const TriggerRouting& routing) noexcept;
 // Applies all per-domain and per-aspect multipliers from nhoe.ini live on the
 // policy worker (safe to call on startup and hot-reload).
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept;

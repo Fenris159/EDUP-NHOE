@@ -27,6 +27,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/authored_triggers.hpp"
 #include "edtrace/authored_trigger_trace.hpp"
 #include "edtrace/haptics_config.hpp"
+#include "edtrace/bindings_triggers_win.hpp"
 #include "edtrace/event_bridge_win.hpp"
 #include "edtrace/onfoot_event_trace.hpp"
 #include "edtrace/onfoot_runtime.hpp"
@@ -62,6 +63,9 @@ const char* startup_stage = "profile";
 bool gameinput_attempted = false;
 std::atomic<DWORD> trigger_hook_error{ERROR_NOT_READY}, trigger_trace_error{ERROR_NOT_READY};
 std::atomic<DWORD> onfoot_trace_error{0};
+std::atomic<std::uint8_t> trigger_handedness_mode{static_cast<std::uint8_t>(TriggerHandedness::Auto)};
+std::atomic<std::uint8_t> trigger_swap_mask{0};
+std::atomic<bool> trigger_bindings_loaded{false};
 #ifdef ED_CROSSOVER_COMPAT
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
 #endif
@@ -355,7 +359,10 @@ void SaveStatus() noexcept {
       ",\"comfort_apply_to_native\":" + std::to_string(comfort_cfg.apply_to_native) +
       ",\"comfort_mute_menu_cameras\":" + std::to_string(comfort_cfg.mute_menu_cameras) +
       ",\"camera_mute_mask\":" + std::to_string(trace_stats.camera_mute_mask) +
-      ",\"camera_muted\":" + std::to_string(XInputOutputCameraMuted())
+      ",\"camera_muted\":" + std::to_string(XInputOutputCameraMuted()) +
+      ",\"trigger_handedness\":\"" + TriggerHandednessName(static_cast<TriggerHandedness>(trigger_handedness_mode.load(std::memory_order_acquire))) + "\"" +
+      ",\"trigger_swap_mask\":" + std::to_string(trigger_swap_mask.load(std::memory_order_acquire)) +
+      ",\"bindings_loaded\":" + std::to_string(trigger_bindings_loaded.load(std::memory_order_acquire))
 #ifdef ED_VR_HAPTICS_MIRROR
       + ",\"vr_listening\":" + std::to_string(VrOutputGetStats().listening)
       + ",\"vr_error\":" + std::to_string(VrOutputGetStats().error)
@@ -572,6 +579,18 @@ DWORD WINAPI Run(void*) noexcept {
       Sleep(20);
     }
     ApplyNativeConfig(config);
+    BindingsTriggerWatcher bindings_watcher;
+    bindings_watcher.Configure(directory);
+    const auto sync_trigger_routing = [&](TriggerHandedness mode, bool force_resolve) noexcept -> bool {
+      const bool changed = bindings_watcher.Refresh(mode, force_resolve);
+      const auto next_routing = bindings_watcher.Routing();
+      SetOnFootTriggerRouting(next_routing);
+      trigger_handedness_mode.store(static_cast<std::uint8_t>(mode), std::memory_order_release);
+      trigger_swap_mask.store(next_routing.ToMask(), std::memory_order_release);
+      trigger_bindings_loaded.store(bindings_watcher.BindingsLoaded(), std::memory_order_release);
+      return changed;
+    };
+    sync_trigger_routing(config.trigger_handedness, true);
     const std::string_view controller_id(config.controller_device.data());
     const std::string_view ffb_mirror_id(config.ffb_mirror_device.data());
     const bool explicit_controller = controller_id != "auto";
@@ -687,6 +706,7 @@ DWORD WINAPI Run(void*) noexcept {
                           feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
                           sco_requested, config.sco_strength);
       ApplyHapticsConfig(config);
+      SetOnFootTriggerRouting(bindings_watcher.Routing());
     } else if (telemetry_requested && !targets.wwise_events_ready) {
       EventBridgeSetError(ERROR_REVISION_MISMATCH);
       telemetry_requested = false;
@@ -763,6 +783,7 @@ DWORD WINAPI Run(void*) noexcept {
     start_error.store(ERROR_SUCCESS, std::memory_order_release);
     startup_stage = "running";
     bool previous_ready = false, previous_camera_muted = false; unsigned ticks = 0, control_ticks = 0;
+    std::uint32_t last_settings_exit_epoch = OnFootEventTraceSettingsExitEpoch();
     while (WaitForSingleObject(stop_event, 20) != WAIT_OBJECT_0) {
       XINPUT_CAPABILITIES capability{};
       const auto gain = NaturalRestorationGetStatus();
@@ -811,6 +832,13 @@ DWORD WINAPI Run(void*) noexcept {
       if (!control_ticks)
         SaveControllerRouting(controller_log, slot_mask, desktop_focused, vr_focused, gain.enabled && output_bound);
       const bool feedback_ready = route_ready;
+      const auto settings_epoch = OnFootEventTraceSettingsExitEpoch();
+      if (settings_epoch != last_settings_exit_epoch) {
+        last_settings_exit_epoch = settings_epoch;
+        if (sync_trigger_routing(config.trigger_handedness, true)) {
+          SaveStatus();
+        }
+      }
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
                          sco_allowed && feedback_ready);
@@ -823,6 +851,7 @@ DWORD WINAPI Run(void*) noexcept {
         const auto reload_status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, false);
         if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
+          sync_trigger_routing(config.trigger_handedness, false);
           if (targets.wwise_events_ready && config.comfort.mute_menu_cameras) {
             const auto mute_trace = GetOnFootEventTraceStats();
             if (!mute_trace.started) {
@@ -885,6 +914,8 @@ DWORD WINAPI Run(void*) noexcept {
           } else {
             SaveStatus();
           }
+        } else if (sync_trigger_routing(config.trigger_handedness, false)) {
+          SaveStatus();
         }
         if (telemetry_requested && wwise_sources_active) {
           if (GetOnFootRuntimeStats().faulted) {

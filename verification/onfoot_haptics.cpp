@@ -1219,6 +1219,111 @@ int main() {
           "outside_station clears station-bound menus while preserving active External_Vanity camera mute");
     mask = odyssey::UpdateCameraMuteMask(mask, odyssey::kStPlayerVesselShutdown, odyssey::kStShutDown);
     Check(mask == 0u, "PlayerVesselShutdown=ShutDown clears all camera/menu mute bits");
+
+    // Per-slot binding-aware trigger routing (TriggerHandedness):
+    // swaps asymmetric trigger motors without disturbing low/high grips or symmetric cues.
+    OnFootHaptics handed;
+    handed.SetActive(true);
+    const std::uint64_t fp = 4000, buggy = 4001, dss = 4002;
+    Registered(handed, fp);
+    Parameter(handed, fp, 1497268741u, 1.0f, 100);
+    Parameter(handed, fp, 103566125u, 1.0f, 100);
+    Switch(handed, fp, 1979902012u, 998496889u, 100);  // First person
+    Registered(handed, buggy);
+    Parameter(handed, buggy, 1497268741u, 1.0f, 100);
+    Switch(handed, buggy, 1979902012u, 931160808u, 100);  // Third person (SRV)
+    Registered(handed, dss);
+
+    // On-Foot weapon onset & live mid-hold trigger flip (assaultrifle_kinetic: onset right=0.46, hold right=0.20)
+    TriggerRouting swap_primary{};
+    swap_primary.swap_onfoot_primary = true;
+    handed.SetTriggerRouting(swap_primary);
+    Post(handed, fp, 1697380578u, 200);
+    Frame(handed.Sample(200), {.12f, .18f, .46f, 0.0f},
+          "swapped OnFootPrimary moves kinetic rifle onset trigger kick to left trigger while keeping grips unchanged");
+    Frame(handed.Sample(300), {.03f, .08f, .20f, 0.0f},
+          "swapped OnFootPrimary moves kinetic rifle sustained hold to left trigger");
+    handed.SetTriggerRouting({});
+    Frame(handed.Sample(310), {.03f, .08f, 0.0f, .20f},
+          "live routing change immediately flips active held weapon sustain back to right trigger");
+    Post(handed, fp, 1119934880u, 320);  // stop rifle hold
+
+    // Heavy rocket launcher with brace on left (0.08) + main kick on right (0.68) swaps cleanly to (0.68, 0.08)
+    handed.SetTriggerRouting(swap_primary);
+    Post(handed, fp, 238052904u, 500);
+    Frame(handed.Sample(500), {.52f, .24f, .68f, .08f},
+          "heavy rocket launcher swaps both left brace and right primary trigger channels cleanly");
+
+    // On-Foot Arc Cutter tool loop swaps with OnFootPrimary (including during 100 ms stop fade)
+    Post(handed, fp, odyssey::kEvArcCutterStart1, 1000);
+    Frame(handed.Sample(1010), {.05f, .13f, .15f, 0.0f}, "Arc Cutter loop swaps trigger to left under OnFootPrimary");
+    Post(handed, fp, odyssey::kEvArcCutterStop1, 1020);
+    const auto arc_fade = handed.Sample(1070);
+    Check(arc_fade.left > 0.05f && arc_fade.right == 0.0f, "Arc Cutter stop fade remains swapped on left trigger");
+    Frame(handed.Sample(1125), {}, "Arc Cutter stopped cleanly after 100 ms fade");
+
+    // Independent ADS, Grenade, Melee, Reload slots
+    TriggerRouting swap_ads{};
+    swap_ads.swap_onfoot_ads = true;
+    handed.SetTriggerRouting(swap_ads);
+    Post(handed, fp, odyssey::kEvLockonAcquire, 1300);
+    Frame(handed.Sample(1300), {.08f, .16f, 0.0f, .24f}, "OnFootAds swaps lock-on acquire to right trigger");
+
+    TriggerRouting swap_grenade{};
+    swap_grenade.swap_onfoot_grenade = true;
+    handed.SetTriggerRouting(swap_grenade);
+    Post(handed, fp, 1448734228u, 1600);  // grenade throw
+    Frame(handed.Sample(1600), {.16f, .14f, .18f, 0.0f}, "OnFootGrenade swaps grenade throw to left trigger");
+
+    TriggerRouting swap_melee{};
+    swap_melee.swap_onfoot_melee = true;
+    handed.SetTriggerRouting(swap_melee);
+    Post(handed, fp, odyssey::kEvMeleeImpactInflicted, 1900);
+    Frame(handed.Sample(1915), {.36f, .44f, .48f, 0.0f}, "OnFootMelee swaps melee hit to left trigger");
+
+    TriggerRouting swap_reload{};
+    swap_reload.swap_onfoot_reload = true;
+    handed.SetTriggerRouting(swap_reload);
+    Post(handed, fp, 3211071105u, 2200);  // kinetic rifle reload
+    Frame(handed.Sample(2200), {.06f, .16f, 0.0f, .18f}, "OnFootReload swaps reload pulse to right trigger");
+
+    // SRV independent primary vs secondary trigger routing (Scarab turret, Scorpion repeater, Scorpion missile)
+    TriggerRouting swap_srv_pri{};
+    swap_srv_pri.swap_srv_primary = true;
+    handed.SetTriggerRouting(swap_srv_pri);
+    Post(handed, buggy, odyssey::kEvScarabTurretFireLod0, 2600);
+    Frame(handed.Sample(2600), {.08f, .13f, .30f, .04f}, "SrvPrimary swaps Scarab turret trigger channels");
+    Post(handed, buggy, 476288594u, 2800);  // Scorpion repeater
+    Frame(handed.Sample(2800), {.04f, .07f, .26f, 0.0f}, "SrvPrimary swaps Scorpion repeater to left trigger");
+    Post(handed, buggy, 313889439u, 3000);  // Scorpion missile (not swapped yet!)
+    Frame(handed.Sample(3030), {.40f, .12f, .60f, 0.0f},
+          "SrvPrimary swap does not alter Scorpion missile when SrvSecondary is unswapped");
+
+    TriggerRouting swap_srv_sec{};
+    swap_srv_sec.swap_srv_secondary = true;
+    handed.SetTriggerRouting(swap_srv_sec);
+    Post(handed, buggy, 313889439u, 3400);  // Scorpion missile swapped
+    Frame(handed.Sample(3430), {.40f, .12f, 0.0f, .60f}, "SrvSecondary swaps Scorpion missile to right trigger");
+
+    // DSS probe fire & reload + Composition Scanner loop follow DssProbe slot
+    TriggerRouting swap_dss{};
+    swap_dss.swap_dss_probe = true;
+    handed.SetTriggerRouting(swap_dss);
+    Post(handed, dss, odyssey::kEvSaaFireProbe, 3800);
+    Frame(handed.Sample(3800), {.14f, .24f, .30f, 0.0f}, "DssProbe swaps DSS probe fire to left trigger");
+    Post(handed, dss, odyssey::kEvSaaReload, 4000);
+    Frame(handed.Sample(4000), {.05f, .12f, 0.0f, .14f}, "DssProbe swaps DSS reload cue to right trigger");
+    Post(handed, dss, odyssey::kEvCodexScanStart, 4200);
+    const auto codex_swapped = handed.Sample(4210);
+    Check(codex_swapped.left > 0.05f && codex_swapped.right == 0.0f,
+          "DssProbe swaps Composition Scanner loop to left trigger");
+    Post(handed, dss, odyssey::kEvCodexScanStop, 4220);
+
+    // Symmetric cues remain completely unaffected even when all swap bits (0xFF) are set
+    handed.SetTriggerRouting(TriggerRouting::FromMask(0xFFu));
+    Post(handed, fp, odyssey::kEvShieldBreakSelf, 4600);
+    Frame(handed.Sample(4615), {.74f, .66f, .32f, .32f},
+          "symmetric suit shield break stays unchanged under full trigger swap");
   }
-  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction & channel mixing");
+  std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction, trigger handedness & channel mixing");
 }

@@ -101,6 +101,8 @@ std::atomic<ShipWeaponBegin> ship_weapon_begin{nullptr};
 std::atomic<OnFootSetStateObserver> state_observer{nullptr};
 std::atomic<bool> camera_mute_enabled{false};
 std::atomic<U32> camera_mute_mask{0};
+std::atomic<bool> settings_menu_seen{false};
+std::atomic<U32> settings_exit_epoch{0};
 SpatialCache spatial_cache{};
 Address image_base = 0;
 std::size_t image_size = 0;
@@ -388,6 +390,17 @@ std::int32_t WINAPI ObserveSetState(U32 group, U32 state) noexcept {
     QueryPerformanceCounter(&end_qpc);
     observer(group, state, result, start_qpc.QuadPart, end_qpc.QuadPart, incoming, outgoing);
   }
+  if (result == 1 && group == odyssey::kStMainGameflow) {
+    if (state == odyssey::kStMainGameflowPause ||
+        state == odyssey::kStMainGameflowPausePrePause ||
+        state == odyssey::kStMainGameflowMenu) {
+      settings_menu_seen.store(true, std::memory_order_release);
+    } else if (state == odyssey::kStMainGameflowGame) {
+      if (settings_menu_seen.exchange(false, std::memory_order_acq_rel)) {
+        settings_exit_epoch.fetch_add(1, std::memory_order_release);
+      }
+    }
+  }
   if (result == 1 && odyssey::IsCameraMuteTrackedState(group, state)) {
     U32 prev = camera_mute_mask.load(std::memory_order_acquire);
     for (;;) {
@@ -638,6 +651,8 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
   numeric_consumer.store(consumer,std::memory_order_release);
   spatial_cache.Reset();
   camera_mute_mask.store(0u, std::memory_order_release);
+  settings_menu_seen.store(false, std::memory_order_release);
+  settings_exit_epoch.store(0u, std::memory_order_release);
   position_calls.store(0, std::memory_order_relaxed);
   state_calls.store(0, std::memory_order_relaxed);
   image_base = image; image_size = size;
@@ -727,6 +742,8 @@ static DWORD StartTrace(Address image, std::size_t size, bool verified, bool req
     numeric_consumer.store(nullptr,std::memory_order_release);
     camera_mute_enabled.store(false, std::memory_order_release);
     camera_mute_mask.store(0u, std::memory_order_release);
+    settings_menu_seen.store(false, std::memory_order_release);
+    settings_exit_epoch.store(0u, std::memory_order_release);
     const DWORD exposed_hooks = hook_mask.load(std::memory_order_acquire);
     CloseAdmission(); DisableHook();
     // In-flight detours may still need trampolines from hooks already enabled.
@@ -900,6 +917,9 @@ DWORD OnFootEventTraceSetCameraMuteEnabled(bool enable) noexcept {
 }
 std::uint32_t OnFootEventTraceCameraMuteMask() noexcept {
   return camera_mute_mask.load(std::memory_order_acquire);
+}
+std::uint32_t OnFootEventTraceSettingsExitEpoch() noexcept {
+  return settings_exit_epoch.load(std::memory_order_acquire);
 }
 bool ShipMotionStopReady() noexcept {
   return original_event_action.load(std::memory_order_acquire) != nullptr &&

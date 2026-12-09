@@ -22,6 +22,7 @@ std::atomic<bool> onfoot_configured{false};
 std::atomic<bool> ship_configured{false}, ship_active{false};
 std::atomic<bool> sco_configured{false}, sco_active{false};
 std::atomic<OnFootTelemetrySink> telemetry_sink{nullptr};
+std::atomic<std::uint8_t> trigger_routing_mask{0};
 // One worker advances this epoch; callbacks tag admission before reserving a
 // slot. A producer delayed across a focus/enable transition cannot revive cues.
 std::atomic<std::uint64_t> activity{0}, ship_activity{0}, sco_activity{0};
@@ -218,6 +219,9 @@ void SetScoFeedbackStrength(float value) noexcept {
 void SetOnFootTelemetrySink(OnFootTelemetrySink sink) noexcept {
   telemetry_sink.store(sink, std::memory_order_release);
 }
+void SetOnFootTriggerRouting(const TriggerRouting& routing) noexcept {
+  trigger_routing_mask.store(routing.ToMask(), std::memory_order_release);
+}
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   use_config_masters = true;
   engine.SetScales(config.EffectiveOnFootScales());
@@ -245,6 +249,7 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   const auto current_ship_activity = SetActivity(ship_activity,ship_ready);
   const auto current_sco_activity = SetActivity(sco_activity,sco_ready);
   engine.SetActive(ready);
+  engine.SetTriggerRouting(TriggerRouting::FromMask(trigger_routing_mask.load(std::memory_order_acquire)));
   ship_engine.SetActive(ship_ready);
   sco_engine.SetActive(sco_ready);
   OnFootInput input{}; std::uint64_t admitted = 0, sco_admitted = 0;
@@ -353,6 +358,7 @@ void ResetOnFootFeedback() noexcept {
   ship_motion_posts.store(0, std::memory_order_relaxed);
   ship_motion_rejected.store(0, std::memory_order_relaxed);
   engine = OnFootHaptics{};
+  trigger_routing_mask.store(0, std::memory_order_release);
   ship_engine = ShipWeaponHaptics{};
   sco_engine.Reset();
   strength = 0.0f;

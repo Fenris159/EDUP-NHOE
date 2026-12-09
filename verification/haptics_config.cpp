@@ -152,6 +152,8 @@ void TestComfortConfig() {
         Near(empty.comfort.sustain_grip_ceiling, 0.32f) &&
         Near(empty.comfort.sustain_trigger_ceiling, 0.18f),
         "missing INI [Comfort] ceilings default to 85% / 32% / 18%");
+  Check(empty.trigger_handedness == edtrace::TriggerHandedness::Auto,
+        "missing INI defaults [Comfort] TriggerHandedness to auto");
 
   const char* custom_ini =
       "[Comfort]\r\n"
@@ -161,15 +163,32 @@ void TestComfortConfig() {
       "SustainTaper=false\r\n"
       "SustainGripCeiling=28\r\n"
       "SustainTriggerCeiling=14\r\n"
-      "MuteMenuCameras=0\r\n";
+      "MuteMenuCameras=0\r\n"
+      "TriggerHandedness=left\r\n";
   const auto custom = edtrace::ParseHapticsConfigIni(custom_ini, std::strlen(custom_ini));
   Check(!custom.comfort.enabled && !custom.comfort.apply_to_native &&
         !custom.comfort.sustain_taper && !custom.comfort.mute_menu_cameras,
         "[Comfort] boolean toggles parse cleanly");
+  Check(custom.trigger_handedness == edtrace::TriggerHandedness::Left,
+        "[Comfort] TriggerHandedness=left parses cleanly");
   Check(Near(custom.comfort.peak_ceiling, 0.75f) &&
         Near(custom.comfort.sustain_grip_ceiling, 0.28f) &&
         Near(custom.comfort.sustain_trigger_ceiling, 0.14f),
         "[Comfort] custom ceilings parse cleanly");
+
+  for (const auto& entry : {
+           std::pair{"auto", edtrace::TriggerHandedness::Auto},
+           std::pair{"AUTO", edtrace::TriggerHandedness::Auto},
+           std::pair{"right", edtrace::TriggerHandedness::Right},
+           std::pair{"Default", edtrace::TriggerHandedness::Right},
+           std::pair{"left", edtrace::TriggerHandedness::Left},
+           std::pair{"SWAPPED", edtrace::TriggerHandedness::Left},
+           std::pair{"bogus", edtrace::TriggerHandedness::Auto}}) {
+    const std::string ini = std::string("[Comfort]\nTriggerHandedness=") + entry.first + "\n";
+    const auto parsed = edtrace::ParseHapticsConfigIni(ini.data(), ini.size());
+    Check(parsed.trigger_handedness == entry.second,
+          "[Comfort] TriggerHandedness parses auto/right/default/left/swapped and preserves default on invalid");
+  }
 
   const char* clamp_ini =
       "[Comfort]\n"
@@ -403,11 +422,13 @@ void TestShippedTemplateFile(const char* path) {
   Check(Near(cfg.native.strength, 1.0f) && Near(cfg.native.main_motors, 1.0f) && Near(cfg.native.trigger_motors, 1.0f),
         "shipped INI uses 100% native defaults");
   Check(data.find("[Comfort]\r\n") != std::string::npos &&
+        data.find("TriggerHandedness=auto\r\n") != std::string::npos &&
         cfg.comfort.enabled && cfg.comfort.apply_to_native && cfg.comfort.sustain_taper &&
+        cfg.trigger_handedness == edtrace::TriggerHandedness::Auto &&
         Near(cfg.comfort.peak_ceiling, 0.85f) &&
         Near(cfg.comfort.sustain_grip_ceiling, 0.32f) &&
         Near(cfg.comfort.sustain_trigger_ceiling, 0.18f),
-        "shipped INI configures [Comfort] defaults with CRLF");
+        "shipped INI configures [Comfort] defaults including TriggerHandedness=auto with CRLF");
   Check(cfg.ship_scales.hull_size_scaling, "shipped INI enables HullSizeScaling");
   Check(Near(cfg.ship_scales.trigger_strength, 1.0f), "fresh installs enable weapon trigger kick at 100 percent");
   Check(std::strcmp(cfg.controller_output.data(), "auto") == 0, "shipped INI sets Output=auto");

@@ -8,8 +8,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ["src/onfoot_haptics.cpp", "include/edtrace/onfoot_haptics.hpp", "include/edtrace/onfoot_profiles.hpp",
-         "include/edtrace/odyssey_haptics_catalog.hpp", "include/edtrace/spatial_cache.hpp",
-         "include/edtrace/haptic_frame.hpp", "verification/onfoot_haptics.cpp", "verification/onfoot_haptics_verify.py"]
+         "include/edtrace/bindings_triggers.hpp", "include/edtrace/odyssey_haptics_catalog.hpp",
+         "include/edtrace/spatial_cache.hpp", "include/edtrace/haptic_frame.hpp",
+         "verification/onfoot_haptics.cpp", "verification/onfoot_haptics_verify.py"]
 
 
 def main():
@@ -81,6 +82,9 @@ def main():
             "scorpion_wheels_stow_ignores_orbital_bay": ("case odyssey::kEvScorpionWheelsLeftStowStart:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_orbital_bay)", "case odyssey::kEvScorpionWheelsLeftStowStart:\n      if (!input.playing || !active_ || explicitly_non_player)"),
             "scorpion_wheels_stow_blocks_planetary_pad": ("const bool docked_in_orbital_bay = PlayerDockedInOrbitalBay();", "const bool docked_in_orbital_bay = PlayerDockedInShip();"),
             "scorpion_empty_stop_kills_lock": ("case odyssey::kEvScorpionWheelsLeftStowStop:\n    case odyssey::kEvScorpionWheelsLeftDeployStop:\n    case odyssey::kEvScorpionOriginStowStop:\n    case odyssey::kEvScorpionOriginDeployStop:\n      // 0-action Wwise markers in Scorpion_Int_CockpitEngines: accept cleanly without cutting off\n      // the finite fold/unfold lock clunks or delayed bay deploy touchdown settle.\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }\n      ++stats_.accepted;\n      return true;", "case odyssey::kEvScorpionWheelsLeftStowStop:\n    case odyssey::kEvScorpionWheelsLeftDeployStop:\n    case odyssey::kEvScorpionOriginStowStop:\n    case odyssey::kEvScorpionOriginDeployStop:\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }\n      StopLoopByKind(LoopKind::ScorpionWheelsStow, now, 90);\n      StopLoopByKind(LoopKind::ScorpionBayLift, now, 90);\n      ++stats_.accepted;\n      return true;"),
+            "trigger_handedness_pulse_swap_bypassed": ("trigger_routing_.Swaps(pulse.trigger_slot)", "false"),
+            "trigger_handedness_hold_swap_bypassed": ("trigger_routing_.Swaps(hold.trigger_slot)", "false"),
+            "trigger_handedness_loop_swap_bypassed": ("trigger_routing_.Swaps(LoopTriggerSlot(loop.kind))", "false"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

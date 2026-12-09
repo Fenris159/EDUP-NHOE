@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/bindings_triggers.hpp"
 #include "edtrace/comfort_limiter.hpp"
 #include "edtrace/controller_choice.hpp"
 #include "edtrace/proxy_chain.hpp"
@@ -151,6 +152,7 @@ struct ScoCategoryScales {
 struct HapticsConfig {
   NativeHapticsConfig native{};
   ComfortConfig comfort{};
+  TriggerHandedness trigger_handedness = TriggerHandedness::Auto;
 
   // Default values when nhoe.ini or a section is absent:
   // OnFoot=0, ShipCombat=0, SCO=1, Strength=60, Output=auto.

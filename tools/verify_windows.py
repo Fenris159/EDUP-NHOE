@@ -88,11 +88,15 @@ def main():
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
-        for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "vr_haptics", "mac_haptics", "mac_controller_check",
+        for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "bindings_triggers", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "event_bridge", "ship_weapon_motion",
                      "ship_motion_playback", "gameinput_compat_policy", "ffb_mapping", "sco_haptics",
                      "runtime_targets", "openxr_output"):
             run(name, build / (name + "_verification.exe"))
+        bindings_scratch = owned / "bindings-triggers-win"
+        bindings_scratch.mkdir()
+        run("bindings_triggers_win", build / "bindings_triggers_win_verification.exe",
+            [windows(bindings_scratch)], result=True)
         bridge_file = owned / "edup-nhoe-events.bin"
         run("event_bridge_win", build / "event_bridge_win_verification.exe", [windows(bridge_file)], result=True)
         # Verify the exact host file written by the Windows/Wine binary via native OS mmap!

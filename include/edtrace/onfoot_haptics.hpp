@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/bindings_triggers.hpp"
 #include "edtrace/event_bridge.hpp"
 #include "edtrace/haptic_frame.hpp"
 #include "edtrace/haptics_config.hpp"
@@ -39,6 +40,8 @@ class OnFootHaptics {
  public:
   void SetActive(bool active) noexcept;
   void SetScales(const OnFootCategoryScales& scales) noexcept { scales_ = scales; }
+  void SetTriggerRouting(const TriggerRouting& routing) noexcept { trigger_routing_ = routing; }
+  TriggerRouting GetTriggerRouting() const noexcept { return trigger_routing_; }
   void Accept(const OnFootInput& input, bool effects_permitted = true) noexcept;
   // Metadata-only tracker for telemetry-only sessions (!onfoot_configured):
   // tracks actor registration/attachment/docking and global states without
@@ -152,8 +155,14 @@ class OnFootHaptics {
     HapticFrame peak{};
     std::uint64_t attack = 0, plateau = 0;
     Aspect aspect = Aspect::None;
+    TriggerSlot trigger_slot = TriggerSlot::None;
   };
-  struct Held { std::uint64_t object = 0, deadline = 0; HapticFrame value{}; Aspect aspect = Aspect::None; };
+  struct Held {
+    std::uint64_t object = 0, deadline = 0;
+    HapticFrame value{};
+    Aspect aspect = Aspect::None;
+    TriggerSlot trigger_slot = TriggerSlot::None;
+  };
   struct Jetpack {
     std::uint64_t object = 0, start = 0, deadline = 0, cutoff = 0;
     bool stopping = false;
@@ -176,14 +185,18 @@ class OnFootHaptics {
   bool PlayerDockedInOrbitalBay() const noexcept;
   static std::uint64_t LoopFadeMs(LoopKind kind) noexcept;
   void PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
-                std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
+                std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None,
+                TriggerSlot trigger_slot = TriggerSlot::None) noexcept;
   void PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration, HapticFrame peak,
-               std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
+               std::uint64_t attack = 0, std::uint64_t plateau = 0, Aspect aspect = Aspect::None,
+               TriggerSlot trigger_slot = TriggerSlot::None) noexcept;
   void DoubleTapFor(std::uint64_t object, std::uint64_t now, HapticFrame first, std::uint64_t first_ms,
                     std::uint64_t gap_ms, HapticFrame second, std::uint64_t second_ms,
-                    std::uint64_t plateau = 0, Aspect aspect = Aspect::None) noexcept;
+                    std::uint64_t plateau = 0, Aspect aspect = Aspect::None,
+                    TriggerSlot trigger_slot = TriggerSlot::None) noexcept;
   float EffectiveScale(Aspect aspect) const noexcept;
   static Aspect LoopAspect(LoopKind kind) noexcept;
+  static TriggerSlot LoopTriggerSlot(LoopKind kind) noexcept;
   void StopHold(std::uint64_t object) noexcept;
   bool Cue(std::uint64_t now, unsigned group, std::uint64_t min_interval_ms = 30) noexcept;
   HapticFrame JetpackValue(const Jetpack& jetpack, std::uint64_t now) noexcept;
@@ -258,6 +271,7 @@ class OnFootHaptics {
   std::size_t docked_actor_count_ = 0;
   bool active_ = false;
   OnFootCategoryScales scales_{};
+  TriggerRouting trigger_routing_{};
   OnFootHapticsStats stats_{};
 };
 }  // namespace edtrace

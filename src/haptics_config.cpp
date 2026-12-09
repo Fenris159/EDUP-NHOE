@@ -159,6 +159,24 @@ bool ParseBool(std::string_view text, bool& out) noexcept {
   return false;
 }
 
+bool ParseTriggerHandedness(std::string_view text, TriggerHandedness& out) noexcept {
+  text = Trim(text);
+  if (text.empty()) return false;
+  if (EqualsIgnoreCase(text, "auto")) {
+    out = TriggerHandedness::Auto;
+    return true;
+  }
+  if (EqualsIgnoreCase(text, "right") || EqualsIgnoreCase(text, "default")) {
+    out = TriggerHandedness::Right;
+    return true;
+  }
+  if (EqualsIgnoreCase(text, "left") || EqualsIgnoreCase(text, "swapped")) {
+    out = TriggerHandedness::Left;
+    return true;
+  }
+  return false;
+}
+
 void ApplyKeyValue(std::string_view section, std::string_view key, std::string_view value,
                    HapticsConfig& config, bool& space_enabled_set, bool& space_strength_set,
                    bool& srv_enabled_set, bool& srv_strength_set) noexcept {
@@ -189,6 +207,7 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "SustainGripCeiling")) ParsePercent(value, 100, config.comfort.sustain_grip_ceiling);
     else if (EqualsIgnoreCase(key, "SustainTriggerCeiling")) ParsePercent(value, 100, config.comfort.sustain_trigger_ceiling);
     else if (EqualsIgnoreCase(key, "MuteMenuCameras")) ParseBool(value, config.comfort.mute_menu_cameras);
+    else if (EqualsIgnoreCase(key, "TriggerHandedness")) ParseTriggerHandedness(value, config.trigger_handedness);
     return;
   }
   if (EqualsIgnoreCase(section, "OnFoot")) {

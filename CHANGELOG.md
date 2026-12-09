@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+- Add binding-aware left/right impulse-trigger routing (`[Comfort] TriggerHandedness=auto|right|left`, live hot-reloaded) for asymmetric On-Foot (weapons, tools, ADS/lock-on, grenades, melee, reloads, data transfer), SRV turret/missile (Scarab & Scorpion), and DSS/Composition Scanner cues while keeping ship hardpoint weapons and grip motors intentionally symmetric and untouched:
+  - Strictly read-only `.binds` XML config inspection on disk (`StartPreset.4.start`, versioned user presets in `%LOCALAPPDATA%\Frontier Developments\Elite Dangerous\Options\Bindings\`, `<GameDir>\ControlSchemes\` fallback, split 4-line Ship/SRV/On-Foot presets, and `<Root PresetName>` renamed-file fallback); never reads controller inputs or modifies Elite's bindings.
+  - Refreshes automatically at startup, immediately on exiting the Options/Pause menu (`MainGameflow` → `Game`), on `.binds` directory/file updates (with sharing-violation and atomic-replace retry hardening), and on live `nhoe.ini` hot-reloads; exposes `trigger_handedness`, `trigger_swap_mask`, and `bindings_loaded` in `restoration-status.json`.
+
 ## 0.16.0
 
 - Restrict on-foot footsteps strictly to active sprinting (`humanoid_locomotion == 6.0`, removing the `Humanoid_speed` fallback so concourse walking and normal jogging stay completely silent), invalidate stale sprint gait on on-foot death and `NotOnFoot` transitions, count suppressed non-sprint steps in telemetry, and stop forwarding unused `Humanoid_speed` RTPC traffic into the gameplay queue.

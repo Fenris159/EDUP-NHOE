@@ -62,6 +62,10 @@ void OnFootEventTraceSetStateObserver(OnFootSetStateObserver observer) noexcept;
 DWORD OnFootEventTraceSetCameraMuteEnabled(bool enabled) noexcept;
 // Lock-free atomic snapshot of the active camera/menu mute bitmask (0 = unmuted).
 std::uint32_t OnFootEventTraceCameraMuteMask() noexcept;
+// Lock-free monotonic counter incremented whenever Wwise MainGameflow returns
+// to Game after visiting Pause, Pause_PrePause, or Menu (so runtime can refresh
+// Elite Dangerous .binds files immediately on leaving Settings).
+std::uint32_t OnFootEventTraceSettingsExitEpoch() noexcept;
 bool ShipMotionStopReady() noexcept;
 bool StopShipMotion(std::uint32_t event, std::uint64_t object, std::uint32_t playing) noexcept;
 // Re-arm recording on existing validated hooks after a clean recorder stop.
