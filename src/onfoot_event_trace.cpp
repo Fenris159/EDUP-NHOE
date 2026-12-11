@@ -78,8 +78,9 @@ struct Record {
   DWORD thread = 0, incoming_error = 0, outgoing_error = 0;
   U32 parameter = 0, state = 0, value_bits = 0;
   float value = 0;
+  float distance = -1.0f, azimuth = 0.0f;
   std::int32_t duration = 0, curve = 0, result = 0;
-  bool bypass = false;
+  bool bypass = false, spatial_valid = false;
 };
 struct Slot { std::atomic<std::size_t> sequence{0}; Record record{}; };
 std::array<Slot, kCapacity> queue{};
@@ -219,7 +220,7 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     // Jetpack fuel & thrust
     case 3087897185u: case 3954797654u:
     // On-foot tools & E-Breach progress
-    case 256174814u: case 240324253u: case 1521585405u: case 2334011267u: case 4079390106u:
+    case 256174814u: case 982828133u: case 240324253u: case 3246487476u: case 1521585405u: case 2334011267u: case 4079390106u:
     // On-foot combat, shields & vitals
     case 1388484707u: case 3699802247u: case 3053514637u: case 4207120708u:
     case 1170945824u: case 234632433u: case 3223710771u: case 2878445293u: case 3540969256u:
@@ -301,11 +302,13 @@ U32 WINAPI ObservePost(U32 event, U64 object, U32 flags, Callback callback, void
   SetLastError(incoming);
   const U32 result = original_post.load(std::memory_order_acquire)(event, object, flags, callback, cookie, external_sources, requested_playing);
   const DWORD outgoing = GetLastError();
+  const auto spatial = spatial_cache.Query(object);
   if (captured) {
     record.event = event; record.game_object = object; record.flags = flags;
-    record.requested_playing = requested_playing; record.returned_playing = result; Finish(record,outgoing);
+    record.requested_playing = requested_playing; record.returned_playing = result;
+    record.spatial_valid = spatial.valid; record.distance = spatial.distance; record.azimuth = spatial.azimuth;
+    Finish(record,outgoing);
   }
-  const auto spatial = spatial_cache.Query(object);
   delivery.Publish(OnFootInputKind::Post,object,event,0,result,0,0,
                    spatial.valid ? spatial.distance : -1.0f,spatial.azimuth);
   SetLastError(outgoing); return result;
@@ -446,6 +449,12 @@ std::string Json(const Record& record) {
         << ",\"requested_playing_id\":" << record.requested_playing << ",\"returned_playing_id\":" << record.returned_playing;
     out << ",\"native_motion_route\":";
     WriteNativeMotionRoute(out,record.event);
+    out << ",\"distance_m\":";
+    if (record.spatial_valid && std::isfinite(record.distance)) out << std::setprecision(6) << record.distance;
+    else out << "null";
+    out << ",\"azimuth\":";
+    if (record.spatial_valid && std::isfinite(record.azimuth)) out << std::setprecision(6) << record.azimuth;
+    else out << "null";
   } else {
     out << ",\"result\":" << record.result;
     if (record.kind == Kind::Rtpc) {

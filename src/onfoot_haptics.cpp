@@ -128,6 +128,35 @@ HapticFrame SpatialAttenuate(HapticFrame base, float distance, float max_radius_
   };
 }
 
+// Steeper inverse-square blast overpressure attenuation (1 / (1 + (d / d_half)^2), smoothly zeroed
+// at max_radius_m) with quadratic trigger rolloff so close-range blasts stay visceral while
+// mid/far throws taper cleanly into grip thump and silence.
+HapticFrame BlastAttenuate(HapticFrame base, float distance, float half_dist_m, float max_radius_m,
+                           float azimuth, bool stereo_pan, float pan_depth = 0.30f) noexcept {
+  if (!std::isfinite(distance) || distance < 0.0f || half_dist_m <= 0.0f ||
+      max_radius_m <= 0.0f || distance >= max_radius_m)
+    return {};
+  const float ratio = distance / half_dist_m;
+  const float edge_ratio = max_radius_m / half_dist_m;
+  const float raw = 1.0f / (1.0f + ratio * ratio);
+  const float edge = 1.0f / (1.0f + edge_ratio * edge_ratio);
+  const float gain = ClampUnit((raw - edge) / (1.0f - edge));
+  if (gain <= 0.005f) return {};
+  const float trig_gain = gain * gain;
+  float wl = 1.0f, wr = 1.0f;
+  if (stereo_pan && std::isfinite(azimuth)) {
+    const float az = ClampRange(azimuth, -1.0f, 1.0f);
+    if (az > 0.0f) wl = 1.0f - pan_depth * az;
+    else if (az < 0.0f) wr = 1.0f - pan_depth * (-az);
+  }
+  return {
+    HapticUnit(base.low * gain * wl),
+    HapticUnit(base.high * gain * wr),
+    HapticUnit(base.left * trig_gain * wl),
+    HapticUnit(base.right * trig_gain * wr)
+  };
+}
+
 bool IsDeathStateValue(std::uint32_t state) noexcept {
   return state == odyssey::kStDeath || state == odyssey::kStAsphyxiationDeath ||
          state == odyssey::kStCzDeath || state == odyssey::kStCzAsphyxiationDeath;
@@ -176,6 +205,12 @@ void OnFootHaptics::SetActive(bool active) noexcept {
     rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
     manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
     for (auto& actor : actors_) actor.locomotion_known = false;
+    for (auto& actor : actors_) {
+      actor.analyser_trigger_held = false;
+      actor.analyser_analysis_in_progress = false;
+      actor.analyser_steal_in_progress = false;
+      actor.analyser_progress = 0.0f;
+    }
   }
   active_ = active;
 }
@@ -233,6 +268,10 @@ void OnFootHaptics::StopHold(std::uint64_t object) noexcept {
 void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexcept {
   if (auto* actor = Find(object)) {
     actor->locomotion_known = false;
+    actor->analyser_trigger_held = false;
+    actor->analyser_analysis_in_progress = false;
+    actor->analyser_steal_in_progress = false;
+    actor->analyser_progress = 0.0f;
   }
   StopHold(object);
   for (auto& value : pulses_) if (value.object == object) value = {};
@@ -428,10 +467,6 @@ HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexce
     case LoopKind::ShieldRecharge: {
       const float p = ClampUnit(global_shield_prop_);
       return HapticScale({.06f, .10f, 0, 0}, 0.65f + 0.35f * p);
-    }
-    case LoopKind::OxygenRecharge: {
-      const float swell = 0.75f + 0.25f * TriangleWave(elapsed, 400);
-      return HapticScale({.05f, .09f, 0, 0}, swell);
     }
     case LoopKind::LowVitalsHeartbeat: {
       // NiceVibrations NVHeartbeats + bHaptics Heartbeat_T1: lub-dub double beat.
@@ -842,7 +877,6 @@ OnFootHaptics::Aspect OnFootHaptics::LoopAspect(LoopKind kind) noexcept {
     case LoopKind::EBreach: return Aspect::EBreach;
     case LoopKind::LauncherLockon: return Aspect::Weapons;
     case LoopKind::ShieldRecharge: return Aspect::SuitShields;
-    case LoopKind::OxygenRecharge:
     case LoopKind::LowVitalsHeartbeat: return Aspect::VitalsAndHeartbeat;
     case LoopKind::CzCapturing:
     case LoopKind::CzContested: return Aspect::ConflictZones;
@@ -1030,12 +1064,16 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       for (auto& actor : actors_) {
         actor.locomotion_known = false;
         actor.locomotion = 0.0f;
+        actor.analyser_trigger_held = false;
+        actor.analyser_analysis_in_progress = false;
+        actor.analyser_steal_in_progress = false;
+        actor.analyser_progress = 0.0f;
       }
       for (auto& loop : loops_) {
         if (loop.kind == LoopKind::Turbolift || loop.kind == LoopKind::LowVitalsHeartbeat ||
             loop.kind == LoopKind::CzCapturing || loop.kind == LoopKind::CzContested ||
-            loop.kind == LoopKind::OxygenRecharge || loop.kind == LoopKind::ShieldRecharge ||
-            loop.kind == LoopKind::DataTransfer)
+            loop.kind == LoopKind::ShieldRecharge ||
+            loop.kind == LoopKind::DataTransfer || loop.kind == LoopKind::AnalyserScan)
           loop = {};
       }
     } else if (input.state == odyssey::kStSocialSpace || input.state == odyssey::kStHangar) {
@@ -1064,6 +1102,10 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       for (auto& actor : actors_) {
         actor.locomotion_known = false;
         actor.locomotion = 0.0f;
+        actor.analyser_trigger_held = false;
+        actor.analyser_analysis_in_progress = false;
+        actor.analyser_steal_in_progress = false;
+        actor.analyser_progress = 0.0f;
       }
       vital_low_health_ = false; vital_low_oxygen_ = false;
       vital_bleeding_out_ = false; vital_health_alarm_ = false;
@@ -1147,34 +1189,32 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
     ++stats_.accepted; return true;
   }
 
-  // Grenade detonation (388898315) switched by GrenadeType (1042566077)
-  if (input.id == odyssey::kEvGrenadeDetonate) {
+  // Frag grenade detonation (4286220660, live-verified) — inverse-square blast (d_half=6 m, R_max=25 m)
+  if (input.id == odyssey::kEvGrenadeFragDetonate) {
     if (!input.playing || !active_ || explicitly_non_player || docked_in_ship || effective_dist < 0.0f) {
       ++stats_.rejected; return true;
     }
-    const std::uint32_t gtype = actor ? actor->grenade_type : 0u;
-    if (gtype == odyssey::kSwGrenadeEmp) {
-      const auto p1 = SpatialAttenuate({.38f, .72f, .34f, .34f}, effective_dist, 25.0f, input.azimuth, true);
-      if (!HapticNonzero(p1)) { ++stats_.rejected; return true; }
-      if (Cue(now, 11, 40)) {
-        const auto p2 = SpatialAttenuate({.22f, .52f, .22f, .22f}, effective_dist, 25.0f, input.azimuth, true);
-        PulseAt(input.object, now, now, 240, p1, 8, 35, Aspect::Grenades);
-        PulseAt(input.object, now, now + 180, 300, p2, 10, 25, Aspect::Grenades);
-        ++stats_.accepted;
-      }
-    } else if (gtype == odyssey::kSwGrenadeShield) {
-      const auto peak = SpatialAttenuate({.40f, .25f, .12f, .12f}, effective_dist, 15.0f, input.azimuth, true);
-      if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
-      if (Cue(now, 11, 40)) { PulseFor(input.object, now, 320, peak, 40, 60, Aspect::Grenades); ++stats_.accepted; }
-    } else if (gtype == odyssey::kSwGrenadeDistraction) {
-      const auto peak = SpatialAttenuate({.12f, .28f, 0, 0}, effective_dist, 12.0f, input.azimuth, true);
-      if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
-      if (Cue(now, 11, 40)) { PulseFor(input.object, now, 110, peak, 0, 20, Aspect::Grenades); ++stats_.accepted; }
-    } else {
-      // Frag grenade (bHaptics FragGrenadeExplosion + NiceVibrations HeavyImpact)
-      const auto peak = SpatialAttenuate({.85f, .72f, .32f, .32f}, effective_dist, 30.0f, input.azimuth, true);
-      if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
-      if (Cue(now, 11, 40)) { PulseFor(input.object, now, 520, peak, 12, 50, Aspect::Grenades); ++stats_.accepted; }
+    const auto peak = BlastAttenuate({.85f, .72f, .34f, .34f}, effective_dist, 6.0f, 25.0f, input.azimuth, true);
+    if (!HapticNonzero(peak)) { ++stats_.rejected; return true; }
+    if (Cue(now, 11, 40)) {
+      PulseFor(input.object, now, 520, peak, 12, 50, Aspect::Grenades);
+      ++stats_.accepted;
+    }
+    return true;
+  }
+
+  // Shield Disruptor (EMP) grenade detonation (3509321062, live-verified) — inverse-square dual-wave (d_half=4.5 m, R_max=18 m)
+  if (input.id == odyssey::kEvGrenadeEmpDetonate) {
+    if (!input.playing || !active_ || explicitly_non_player || docked_in_ship || effective_dist < 0.0f) {
+      ++stats_.rejected; return true;
+    }
+    const auto p1 = BlastAttenuate({.38f, .72f, .34f, .34f}, effective_dist, 4.5f, 18.0f, input.azimuth, true);
+    if (!HapticNonzero(p1)) { ++stats_.rejected; return true; }
+    if (Cue(now, 11, 40)) {
+      const auto p2 = BlastAttenuate({.22f, .52f, .22f, .22f}, effective_dist, 4.5f, 18.0f, input.azimuth, true);
+      PulseAt(input.object, now, now, 240, p1, 8, 35, Aspect::Grenades);
+      PulseAt(input.object, now, now + 180, 300, p2, 10, 25, Aspect::Grenades);
+      ++stats_.accepted;
     }
     return true;
   }
@@ -1310,7 +1350,9 @@ bool OnFootHaptics::HandleSpatialPost(const OnFootInput& input, Actor* actor) no
       ++stats_.rejected; return true;
     }
     const float pan_depth = (input.id == 1774258569u) ? 0.65f : 0.30f;  // sharper L/R pan on bullet whizzbys
-    auto peak = SpatialAttenuate(spec.peak, effective_dist, spec.max_radius_m, input.azimuth, spec.stereo_pan, pan_depth);
+    auto peak = (spec.half_dist_m > 0.0f)
+        ? BlastAttenuate(spec.peak, effective_dist, spec.half_dist_m, spec.max_radius_m, input.azimuth, spec.stereo_pan, pan_depth)
+        : SpatialAttenuate(spec.peak, effective_dist, spec.max_radius_m, input.azimuth, spec.stereo_pan, pan_depth);
     if (input.id == 2595013081u) {
       // Scale LaunchLimpet gently by hull mass so small ships feel a tighter bay kick than huge ships.
       peak = ScaleGain(peak, ShipCargoHullScale(scales_.hull_size_scaling ? ship_size_ : 0.0f, 0.25f, 0.72f, 1.12f));
@@ -1563,14 +1605,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       if (Cue(now, 38, 150)) { PulseFor(input.object, now, 220, {.32f, .28f, .14f, .14f}, 12, 35, Aspect::Interdiction); ++stats_.accepted; }
       return true;
 
-    // Crime / Bounty notification (works in ship or on foot; HUD_Notification emitter)
-    case odyssey::kEvBountyIncurred:
-      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
-      if (Cue(now, 32, 150)) {
-        DoubleTapFor(input.object, now, {.14f, .20f, .06f, .06f}, 55, 50, {.12f, .18f, .06f, .06f}, 75, 20, Aspect::PickupsAndUI);
-        ++stats_.accepted;
-      }
-      return true;
+    // Crime / Bounty HUD popup notification (`bounty_incured`) stays intentionally silent.
 
     // Collector Limpet cargo delivery into player's own cargo bay (ShipAudio, hull-size scaled)
     case odyssey::kEvLimpetDeliverCanister: {
@@ -1879,6 +1914,12 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       StopLoopByKind(LoopKind::EnergyLink, now, 80); ++stats_.accepted; return true;
     case odyssey::kEvAnalyserStop1:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      if (actor) {
+        actor->analyser_trigger_held = false;
+        actor->analyser_analysis_in_progress = false;
+        actor->analyser_steal_in_progress = false;
+        actor->analyser_progress = 0.0f;
+      }
       StopLoopByKind(LoopKind::AnalyserScan, now); ++stats_.accepted; return true;
     case odyssey::kEvDataTransferStop:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
@@ -1897,9 +1938,16 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
     case odyssey::kEvShieldRechargeStop: case odyssey::kEvShieldRechargeStopAlt:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::ShieldRecharge, now); ++stats_.accepted; return true;
+    case odyssey::kEvOxygenRechargingStart:
+      // Passive suit oxygen refill after restoring energy/pressurizing stays silent;
+      // also clear any active low-oxygen heartbeat once oxygen is actively refilling.
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
+      vital_low_oxygen_ = false;
+      SyncVitalsHeartbeat(input.object, now, true);
+      ++stats_.accepted; return true;
     case odyssey::kEvOxygenRechargingStop:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
-      StopLoopByKind(LoopKind::OxygenRecharge, now); ++stats_.accepted; return true;
+      ++stats_.accepted; return true;
     case odyssey::kEvOxygenLowStop: case odyssey::kEvOxygenLowStopAlt:
       if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       vital_low_oxygen_ = false;
@@ -1945,7 +1993,18 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       StartLoop(input.object, LoopKind::EnergyLink, now, 8000); ++stats_.accepted; return true;
     case odyssey::kEvAnalyserStart1: case odyssey::kEvAnalyserScan2:
       if (!input.playing || !active_ || !tool_local) { ++stats_.rejected; return true; }
-      StartLoop(input.object, LoopKind::AnalyserScan, now, 12000); ++stats_.accepted; return true;
+      actor->analyser_trigger_held = true;
+      // Elite posts Fire_b_Humanoid_CompAnalyser_lod0 on trigger pull even without a valid target
+      // (verified live + in HumanoidCompactAnalyserTool::Update); gate AnalyserScan haptics on
+      // CompactAnalyserAnalysisInProgress / CompactAnalyserStealInProgress or positive progress.
+      if (actor->analyser_analysis_in_progress || actor->analyser_steal_in_progress ||
+          actor->analyser_progress > 0.001f) {
+        StartLoop(input.object, LoopKind::AnalyserScan, now, 12000);
+        ++stats_.accepted;
+      } else {
+        ++stats_.rejected;
+      }
+      return true;
     case odyssey::kEvFieldSamplerLoopStart: case odyssey::kEvFieldSamplerRingStart:
       if (!input.playing || !active_ || !tool_local) { ++stats_.rejected; return true; }
       StartLoop(input.object, LoopKind::GeneticSample, now, 8000); ++stats_.accepted; return true;
@@ -2055,13 +2114,15 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       return true;
     case odyssey::kEvAuthLevel1: case odyssey::kEvAuthLevel2: case odyssey::kEvAuthLevel3:
       StopLoopByKind(LoopKind::AnalyserScan, now);
+      for (auto& candidate : actors_) {
+        candidate.analyser_analysis_in_progress = false;
+        candidate.analyser_steal_in_progress = false;
+        candidate.analyser_progress = 0.0f;
+      }
       if (!input.playing || !active_ || (!fp_or_hud && !onfoot_ui)) { ++stats_.rejected; return true; }
       if (Cue(now, 6)) { PulseFor(input.object, now, 110, {.08f, .18f, .10f, .10f}, 0, 20, Aspect::ProfileAnalyser); ++stats_.accepted; }
       return true;
-    case odyssey::kEvFirstFootfall: case odyssey::kEvObjectiveComplete:
-      if (!input.playing || !active_ || (!fp_or_hud && !onfoot_ui)) { ++stats_.rejected; return true; }
-      if (Cue(now, 27)) { PulseFor(input.object, now, 280, {.16f, .18f, .08f, .08f}, 25, 60, Aspect::PickupsAndUI); ++stats_.accepted; }
-      return true;
+    // HUD popup banners (ui_firstFootFallIdent, Alert_ObjectiveComplete) stay intentionally silent.
     default:
       break;
   }
@@ -2091,7 +2152,14 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
   } else if (odyssey::IsMeleeSwingEvent(input.id)) {
     value = {.10f, .18f, 0, .14f}; duration = 100; plateau = 20; group = 3; aspect = Aspect::Melee; trigger_slot = TriggerSlot::OnFootMelee;
   } else if (odyssey::IsGrenadePrimeOrStow(input.id)) {
-    value = {.08f, .18f, 0, .22f}; duration = 75; plateau = 20; group = 10; aspect = Aspect::Grenades; trigger_slot = TriggerSlot::OnFootGrenade;
+    if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
+    // Dedupe 388898315u (in-hand prime arm, ~100 ms after FOL_HUM_FP_Grenade_Primed_L/R)
+    // so priming fires a single crisp click instead of double-triggering.
+    if (Cue(now, 10, 180)) {
+      PulseFor(input.object, now, 75, {.08f, .18f, 0, .22f}, 0, 20, Aspect::Grenades, TriggerSlot::OnFootGrenade);
+      ++stats_.accepted;
+    }
+    return true;
   } else if (odyssey::IsGrenadeThrow(input.id)) {
     value = {.16f, .14f, 0, .18f}; duration = 110; plateau = 20; group = 10; aspect = Aspect::Grenades; trigger_slot = TriggerSlot::OnFootGrenade;
   } else if (odyssey::IsStandardPickupEvent(input.id)) {
@@ -2103,11 +2171,7 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       case odyssey::kEvShieldRechargeStart: case odyssey::kEvShieldRechargeStartAlt:
         if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
         StartLoop(input.object, LoopKind::ShieldRecharge, now, 15000); ++stats_.accepted; return true;
-      case odyssey::kEvOxygenRechargingStart:
-        if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
-        StartLoop(input.object, LoopKind::OxygenRecharge, now, 15000); ++stats_.accepted; return true;
       case odyssey::kEvOxygenRechargingFailed:
-        StopLoopByKind(LoopKind::OxygenRecharge, now);
         if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
         if (Cue(now, 21, 150)) {
           DoubleTapFor(input.object, now, {.12f, .16f, 0, 0}, 55, 55, {.12f, .16f, 0, 0}, 55, 20, Aspect::VitalsAndHeartbeat);
@@ -2199,7 +2263,6 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       case odyssey::kEvOxygenTankFull:
         if (!input.playing || !active_ || !fp_or_hud) { ++stats_.rejected; return true; }
         vital_low_oxygen_ = false;
-        StopLoopByKind(LoopKind::OxygenRecharge, now);
         SyncVitalsHeartbeat(input.object, now, true);
         value = {.07f, .12f, 0, 0}; duration = 80; plateau = 20; group = 21; aspect = Aspect::VitalsAndHeartbeat; break;
       case odyssey::kEvOxygenBreath:
@@ -2308,9 +2371,38 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
     } else if (input.id == odyssey::kRtpcPowerLinkProgress) {
       actor->powerlink_progress = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScalePowerLink]);
       if (actor->attached && (actor->inside || actor->first)) RenewLoop(input.object, LoopKind::EnergyLink, input.milliseconds, 8000);
+    } else if (input.id == odyssey::kRtpcCompAnalyserAnalysisInProgress ||
+               input.id == odyssey::kRtpcCompAnalyserStealInProgress) {
+      const bool in_progress = input.value > 0.5f;
+      if (input.id == odyssey::kRtpcCompAnalyserAnalysisInProgress) {
+        actor->analyser_analysis_in_progress = in_progress;
+      } else {
+        actor->analyser_steal_in_progress = in_progress;
+      }
+      const bool any_in_progress = actor->analyser_analysis_in_progress || actor->analyser_steal_in_progress;
+      if (any_in_progress) {
+        if (active_ && effects_permitted && actor->attached && (actor->inside || actor->first)) {
+          StartLoop(input.object, LoopKind::AnalyserScan, input.milliseconds, 12000);
+          ++stats_.accepted;
+        }
+      } else {
+        actor->analyser_progress = 0.0f;
+        StopLoop(input.object, LoopKind::AnalyserScan, input.milliseconds);
+      }
     } else if (input.id == odyssey::kRtpcCompAnalyserScan || input.id == odyssey::kRtpcCompAnalyserSteal) {
       actor->analyser_progress = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleAnalyser]);
-      if (actor->attached && (actor->inside || actor->first)) RenewLoop(input.object, LoopKind::AnalyserScan, input.milliseconds, 12000);
+      const bool tool_local = actor->attached && (actor->inside || actor->first);
+      if (actor->analyser_progress > 0.001f) {
+        if (active_ && effects_permitted && tool_local) {
+          if (actor->analyser_analysis_in_progress || actor->analyser_steal_in_progress || actor->analyser_trigger_held) {
+            StartLoop(input.object, LoopKind::AnalyserScan, input.milliseconds, 12000);
+          } else {
+            RenewLoop(input.object, LoopKind::AnalyserScan, input.milliseconds, 12000);
+          }
+        }
+      } else if (!actor->analyser_analysis_in_progress && !actor->analyser_steal_in_progress) {
+        StopLoop(input.object, LoopKind::AnalyserScan, input.milliseconds);
+      }
     } else if (input.id == odyssey::kRtpcFieldSamplerSpeed && input.value > 0) {
       actor->fieldsampler_speed = NormalizeFieldSamplerSpeed(input.value);
     } else if (input.id == odyssey::kRtpcEbreachProgress) {

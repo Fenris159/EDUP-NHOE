@@ -29,7 +29,9 @@ constexpr std::uint32_t kRtpcHumanoidMomentum = 1403217257u;
 constexpr std::uint32_t kRtpcJetpackFuel = 3087897185u;
 constexpr std::uint32_t kRtpcJetpackProp = 3954797654u;
 constexpr std::uint32_t kRtpcPowerLinkProgress = 256174814u;
+constexpr std::uint32_t kRtpcCompAnalyserAnalysisInProgress = 982828133u;
 constexpr std::uint32_t kRtpcCompAnalyserScan = 240324253u;
+constexpr std::uint32_t kRtpcCompAnalyserStealInProgress = 3246487476u;
 constexpr std::uint32_t kRtpcCompAnalyserSteal = 1521585405u;
 constexpr std::uint32_t kRtpcFieldSamplerSpeed = 2334011267u;
 constexpr std::uint32_t kRtpcEbreachProgress = 4079390106u;
@@ -435,57 +437,58 @@ struct SpatialCueSpec {
   std::uint32_t plateau_ms = 0;
   std::uint8_t cue_group = 0;
   bool stereo_pan = true;
+  float half_dist_m = 0.0f;  // > 0 selects inverse-square BlastAttenuate with quadratic trigger rolloff
 };
 
 inline bool MatchSpatialExplosionOrWorldEvent(std::uint32_t id, SpatialCueSpec& out) noexcept {
   if (IsExcludedNativeMotionEvent(id)) return false;
   switch (id) {
-    // Grenade frag debris (RockDebris, IceDebris)
+    // Grenade frag debris (RockDebris, IceDebris) — tight inverse-square scatter
     case 2719557109u: case 4032026561u:
-      out = {15.0f, {.08f, .22f, 0, 0}, 140, 0, 0, 12, true};
+      out = {14.0f, {.08f, .22f, 0, 0}, 140, 0, 0, 12, true, 4.0f};
       return true;
     // Nearby grenade bounce (humanoid_grenade_bounce + 10 PHY_GrenadeBounce_<Surface>)
     case 1382330598u: case 2355291337u: case 3683720349u: case 4162459320u:
     case 2262535073u: case 1750210369u: case 2410450932u: case 2348048439u:
     case 59168675u: case 2617528051u: case 1791323622u:
-      out = {4.0f, {.04f, .09f, 0, 0}, 35, 0, 0, 13, true};
+      out = {4.0f, {.04f, .09f, 0, 0}, 35, 0, 0, 13, true, 0.0f};
       return true;
     // Small audio-only explosions (Missile, CargoContainer, Flechette, ThargoidSubmunition)
     case 776914815u: case 324152492u: case 652837067u: case 2304923010u:
-      out = {45.0f, {.60f, .48f, .20f, .20f}, 440, 12, 40, 14, true};
+      out = {40.0f, {.60f, .48f, .20f, .20f}, 440, 12, 40, 14, true, 9.0f};
       return true;
     // Medium audio-only explosions (Mortar, Skimmer, Scavenger, Mine)
     case 2441375074u: case 3728998915u: case 3817970107u: case 1310435880u:
-      out = {65.0f, {.72f, .58f, .26f, .26f}, 580, 15, 55, 14, true};
+      out = {60.0f, {.72f, .58f, .26f, .26f}, 580, 15, 55, 14, true, 14.0f};
       return true;
     // Large audio-only explosions (VehicleExplosionPrimary_Small_o, StationDamageInnerDock*)
     case 1124285800u: case 2853041622u: case 3297836363u: case 2399678887u:
-      out = {140.0f, {.85f, .72f, .32f, .32f}, 850, 20, 80, 14, true};
+      out = {120.0f, {.85f, .72f, .32f, .32f}, 850, 20, 80, 14, true, 28.0f};
       return true;
     // Energy Link overloaded charging port sparks (proximity < 6 m)
     case 1094120761u:
-      out = {6.0f, {.05f, .14f, 0, 0}, 80, 0, 0, 15, true};
+      out = {6.0f, {.05f, .14f, 0, 0}, 80, 0, 0, 15, true, 0.0f};
       return true;
     // Arc Cutter cuttable panel break-off (Default / Rock)
     case 1188691071u: case 1590172243u:
-      out = {8.0f, {.32f, .26f, 0, 0}, 140, 8, 25, 16, true};
+      out = {8.0f, {.32f, .26f, 0, 0}, 140, 8, 25, 16, true, 0.0f};
       return true;
     // Bullet near-miss whizzby (directional proximity < 3.5 m)
     case 1774258569u:
-      out = {3.5f, {.06f, .24f, 0, 0}, 55, 0, 0, 17, true};
+      out = {3.5f, {.06f, .24f, 0, 0}, 55, 0, 0, 17, true, 0.0f};
       return true;
-    // Thargoid Titan Torus Mega-Shockwave (huge radius in space!)
+    // Thargoid Titan Torus Mega-Shockwave (space scale: d_half=8 km, R_max=25 km)
     case 2943508331u:
-      out = {25000.0f, {.85f, .74f, .34f, .34f}, 1200, 80, 120, 18, true};
+      out = {25000.0f, {.85f, .74f, .34f, .34f}, 1200, 80, 120, 18, true, 8000.0f};
       return true;
     // Thargoid Titan Core Damage, Death Explosions, Membrane Splash, Interceptor Shockwave Travel, Panic Shield Break
     case 3300867383u: case 2140158571u: case 2732904529u: case 2877942961u:
     case 3678338947u: case 4070957137u: case 237579963u:
-      out = {15000.0f, {.80f, .64f, .24f, .24f}, 800, 35, 90, 18, true};
+      out = {15000.0f, {.80f, .64f, .24f, .24f}, 800, 35, 90, 18, true, 4500.0f};
       return true;
     // Ship Limpet Launch (ventral cargo hatch ~20-75 m from cockpit on Small..Large hulls)
     case 2595013081u:
-      out = {160.0f, {.30f, .20f, .14f, .14f}, 140, 12, 25, 33, true};
+      out = {160.0f, {.30f, .20f, .14f, .14f}, 140, 12, 25, 33, true, 0.0f};
       return true;
     default:
       return false;
@@ -515,17 +518,23 @@ constexpr bool IsCrouchOrBrushEvent(std::uint32_t id) noexcept {
   }
 }
 
-// Grenade handling (local FP), detonation & fuse loops
+// Grenade handling (local FP), live-verified detonation & offensive fuse loops
+// (Live-verified on build 2026.12.08.337337: 388898315u fires in hand on prime/arm,
+// 4286220660u is Frag detonation, 3509321062u is Shield Disruptor EMP detonation;
+// Shield Projector dome 4209724718u/4209724713u & fuse 2683323764u stay silent.)
 constexpr std::uint32_t kEvGrenadeSwitch = 2667586572u;
+constexpr std::uint32_t kEvGrenadePrimeArm = 388898315u;
 constexpr bool IsGrenadePrimeOrStow(std::uint32_t id) noexcept {
-  return id == 2007040612u || id == 2007040634u || id == 4178546416u || id == 4178546414u;
+  return id == 2007040612u || id == 2007040634u || id == 4178546416u || id == 4178546414u ||
+         id == kEvGrenadePrimeArm;
 }
 constexpr bool IsGrenadeThrow(std::uint32_t id) noexcept {
   return id == 1448734228u || id == 1448734218u || id == 4255830317u || id == 1173266570u || id == 3315737811u;
 }
-constexpr std::uint32_t kEvGrenadeDetonate = 388898315u;
+constexpr std::uint32_t kEvGrenadeFragDetonate = 4286220660u;
+constexpr std::uint32_t kEvGrenadeEmpDetonate = 3509321062u;
 constexpr bool IsGrenadeFuseLoop(std::uint32_t id) noexcept {
-  return id == 816365033u || id == 2683323764u || id == 3553762705u;
+  return id == 816365033u || id == 3553762705u;
 }
 constexpr std::uint32_t kEvReloadMagGrab = 3326774631u;
 constexpr std::uint32_t kEvFirstFootfall = 1146059115u;

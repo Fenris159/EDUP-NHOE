@@ -110,7 +110,6 @@ class OnFootHaptics {
     EBreach,
     LauncherLockon,
     ShieldRecharge,
-    OxygenRecharge,
     LowVitalsHeartbeat,
     CzCapturing,
     CzContested,
@@ -143,6 +142,7 @@ class OnFootHaptics {
     bool wpn_suppressed = false, wpn_boosted = false;
     bool repair_cutting = false, shield_active_known = false, shield_active = true;
     bool bleeding_out = false, data_out_of_range = false;
+    bool analyser_trigger_held = false, analyser_analysis_in_progress = false, analyser_steal_in_progress = false;
     float ammo = 0, locomotion = 0, gravity = 1.0f, footplant_velocity = 0;
     float jetpack_fuel = 1.0f, powerlink_progress = 0, analyser_progress = 0;
     float fieldsampler_speed = 1.0f, ebreach_progress = 0, lockon_prop = 0, shield_prop = 1.0f;

@@ -443,15 +443,15 @@ int wmain(int argc,wchar_t** argv) {
       Check(call_set_pos(1,&listener) == 1 && GetLastError() == 0x5656,"SetPositionInternal preserves result/LastError");
       const edtrace::AkTransform emitter{{0,0,1},{0,1,0},{14,0,3}};  // dx=4, dz=3 => d=5, azimuth=+0.8
       Check(call_set_pos(777,&emitter) == 1,"emitter position cached");
-      PostEvent(388898315u,777);
+      PostEvent(4286220660u,777);
       Check(std::fabs(last_post_distance - 5.0f) < 1e-4f && std::fabs(last_post_azimuth - 0.8f) < 1e-4f,
             "PostEvent carries lock-free 3D SpatialCache distance and azimuth");
       const edtrace::AkTransform multi[2] = {{{0,0,1},{0,1,0},{50,0,0}}, {{0,0,1},{0,1,0},{12,0,0}}};
       Check(call_set_multi_pos(778,multi,2,1) == 1 && GetLastError() == 0x6767,"SetMultiplePositions preserves result/LastError");
-      PostEvent(388898315u,778);
+      PostEvent(4286220660u,778);
       Check(std::fabs(last_post_distance - 2.0f) < 1e-4f,"SetMultiplePositions selects nearest emitter to listener 1");
       Check(call_unregister(777) == 1,"Unregister clears spatial cache entry");
-      PostEvent(388898315u,777);
+      PostEvent(4286220660u,777);
       Check(last_post_distance < 0.0f,"unregistered emitter has no stale spatial distance");
       for (int i = 0; i < 500; ++i) Check(call_set_pos(779,&emitter) == 1,"high-rate position update succeeds");
       Check(edtrace::GetOnFootRuntimeStats().dropped == 0,"high-rate SetPosition calls never overflow the discrete queue");

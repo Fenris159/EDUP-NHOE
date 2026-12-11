@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 
 using namespace edtrace;
 namespace {
@@ -326,35 +327,103 @@ int main() {
   // --- Spatial proximity grenades, explosions, explicit attachedToPlayer=0 & docked-pad guards ---
   {
     OnFootHaptics engine; Registered(engine,800); engine.SetActive(true);
-    Post(engine,800,388898315,1000,1,-1.0f,0.0f);
-    Frame(engine.Sample(1020),{},"detached grenade without SetPosition distance stays silent");
-    Post(engine,800,388898315,1100,1,35.0f,0.0f);
-    Frame(engine.Sample(1120),{},"frag grenade beyond 30 m radius stays silent");
-    Switch(engine,800,1042566077,2593565465,1200);  // Frag
-    Post(engine,800,388898315,1200,1,0.0f,0.0f);
-    Frame(engine.Sample(1220),{.85f,.72f,.32f,.32f},"frag grenade at 0 m delivers full blast plateau");
-    Switch(engine,800,1042566077,580059305,2000);   // EMP
-    Post(engine,800,388898315,2000,1,0.0f,1.0f);    // hard right azimuth
-    const auto emp = engine.Sample(2015);
-    Check(emp.high > emp.low && emp.right > emp.left && emp.high > 0.70f, "EMP grenade right-biased crackle and stereo pan");
-    Post(engine,800,776914815,3000,1,15.0f,0.0f);   // Explosion_Missile at 15 m / 45 m
-    Check(HapticNonzero(engine.Sample(3020)), "audio-only Explosion_Missile scales by proximity");
+    // Live-verified Frag detonation (4286220660): inverse-square blast (d_half=6 m, R_max=25 m), steeper trigger rolloff!
+    Post(engine,800,odyssey::kEvGrenadeFragDetonate,1000,1,-1.0f,0.0f);
+    Frame(engine.Sample(1020),{},"detached frag grenade without SetPosition distance stays silent");
+    Post(engine,800,odyssey::kEvGrenadeFragDetonate,1100,1,25.0f,0.0f);
+    Frame(engine.Sample(1120),{},"frag grenade at/beyond 25 m radius stays silent");
+    Post(engine,800,odyssey::kEvGrenadeFragDetonate,1200,1,0.0f,0.0f);
+    const auto frag_close = engine.Sample(1220);
+    Frame(frag_close,{.85f,.72f,.34f,.34f},"frag grenade at 0 m delivers full blast plateau");
+    {
+      auto curve = std::make_unique<OnFootHaptics>(); Registered(*curve,800); curve->SetActive(true);
+      Post(*curve,800,odyssey::kEvGrenadeFragDetonate,1000,1,4.0f,0.0f);
+      const auto frag_near = curve->Sample(1020);
+      Post(*curve,800,odyssey::kEvGrenadeFragDetonate,2000,1,10.0f,0.0f);
+      const auto frag_mid = curve->Sample(2020);
+      Post(*curve,800,odyssey::kEvGrenadeFragDetonate,3000,1,15.0f,0.0f);
+      const auto frag_far = curve->Sample(3020);
+      Check(frag_near.low > 0.50f && frag_mid.low > 0.14f && frag_mid.low < 0.25f &&
+            frag_far.low > 0.05f && frag_far.low < frag_mid.low * 0.55f &&
+            frag_mid.left < 0.03f && frag_near.left > frag_mid.left * 5.0f,
+            "frag grenade follows inverse-square dropoff with steeper trigger rolloff");
+      Post(*curve,800,odyssey::kEvGrenadeEmpDetonate,4000,1,10.0f,0.0f);
+      const auto emp_mid = curve->Sample(4015);
+      Check(emp_mid.high > 0.05f && emp_mid.high < 0.12f && emp_mid.right < 0.01f,
+            "EMP grenade drops sharply by 10 m with calm triggers");
+    }
+
+    // Live-verified Shield Disruptor (EMP) detonation (3509321062): inverse-square dual-wave (d_half=4.5 m, R_max=18 m)
+    Post(engine,800,odyssey::kEvGrenadeEmpDetonate,2400,1,18.0f,0.0f);
+    Frame(engine.Sample(2420),{},"EMP grenade at/beyond 18 m radius stays silent");
+    Post(engine,800,odyssey::kEvGrenadeEmpDetonate,2500,1,0.0f,1.0f);    // hard right azimuth
+    const auto emp = engine.Sample(2515);
+    Check(emp.high > emp.low && emp.right > emp.left && emp.high > 0.70f,
+          "EMP grenade delivers right-biased crackle and stereo pan");
+    Check(HapticNonzero(engine.Sample(2720)), "EMP grenade delivers secondary shockwave pulse");
+
+    // Shield Projector dome (4209724718/4209724713) & fuse (2683323764) stay silent.
+    for (std::uint32_t shield_proj : {4209724718u, 4209724713u, 2683323764u}) {
+      Post(engine,800,shield_proj,3050,1,1.0f,0.0f);
+      Frame(engine.Sample(3070),{},"Shield Projector deploy/expire/fuse stays silent");
+    }
+
+    // 388898315 is in-hand grenade prime/arm (never a detached explosion blast), deduped right after FP prime.
+    Post(engine,800,odyssey::kEvGrenadePrimeArm,3100,1,0.0f,0.0f);
+    Frame(engine.Sample(3110),{},"in-hand grenade prime arm (388898315) never fires as a detached blast");
+    {
+      OnFootHaptics prime_eng; Registered(prime_eng,810); prime_eng.SetActive(true);
+      Parameter(prime_eng,810,1497268741,1,1); Parameter(prime_eng,810,103566125,1,1);
+      Post(prime_eng,810,2007040612u,100);  // FOL_HUM_FP_Grenade_Primed_L
+      Frame(prime_eng.Sample(110),{.08f,.18f,0,.22f},"FP grenade prime triggers crisp pin-pull pulse");
+      Post(prime_eng,810,odyssey::kEvGrenadePrimeArm,202);  // +102 ms later: deduped (never blasts!)
+      Frame(prime_eng.Sample(210),{},"388898315 dedupes cleanly right after FOL_HUM_FP_Grenade_Primed");
+      Post(prime_eng,810,odyssey::kEvGrenadePrimeArm,500);  // standalone quick prime
+      Frame(prime_eng.Sample(510),{.08f,.18f,0,.22f},"standalone 388898315 gives crisp prime click, not blast");
+    }
+
+    Post(engine,800,776914815,3200,1,15.0f,0.0f);   // Explosion_Missile at 15 m (d_half=9 m, R_max=40 m)
+    const auto missile_mid = engine.Sample(3220);
+    Check(missile_mid.low > 0.10f && missile_mid.low < 0.20f && missile_mid.left < 0.02f,
+          "audio-only Explosion_Missile follows inverse-square dropoff with calm triggers at 15 m");
+    {
+      auto blast = std::make_unique<OnFootHaptics>(); Registered(*blast,800); blast->SetActive(true);
+      Post(*blast,800,776914815,1000,1,40.0f,0.0f);
+      Frame(blast->Sample(1020),{},"Explosion_Missile silent at/beyond 40 m");
+      Post(*blast,800,2441375074,2000,1,60.0f,0.0f);
+      Frame(blast->Sample(2020),{},"Explosion_Mortar silent at/beyond 60 m");
+      Post(*blast,800,2441375074,2200,1,15.0f,0.0f);
+      const auto mortar_mid = blast->Sample(2220);
+      Post(*blast,800,2441375074,3000,1,35.0f,0.0f);
+      const auto mortar_far = blast->Sample(3020);
+      Check(mortar_mid.low > 0.25f && mortar_far.low > 0.04f && mortar_far.low < mortar_mid.low * 0.30f &&
+            mortar_far.left < 0.01f,
+            "medium explosions follow inverse-square blast curve");
+      Post(*blast,800,1124285800,4000,1,120.0f,0.0f);
+      Frame(blast->Sample(4020),{},"large vehicle explosion silent at/beyond 120 m");
+      Post(*blast,800,1124285800,4200,1,30.0f,0.0f);
+      const auto veh_mid = blast->Sample(4225);
+      Check(veh_mid.low > 0.32f && veh_mid.low < 0.45f,
+            "large vehicle explosion scales realistically at 30 m");
+    }
 
     // Explicit attachedToPlayer=0 (NPC ship/humanoid) MUST stay silent even within spatial radius!
     Registered(engine,801);
-    Parameter(engine,801,1497268741,0,3500);
-    Post(engine,801,776914815,3600,1,5.0f,0.0f);
-    Frame(engine.Sample(3620),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial explosion");
-    Post(engine,801,388898315,3700,1,2.0f,0.0f);
-    Frame(engine.Sample(3720),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial grenade");
+    Parameter(engine,801,1497268741,0,3800);
+    Post(engine,801,776914815,3850,1,5.0f,0.0f);
+    Frame(engine.Sample(3870),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial explosion");
+    Post(engine,801,odyssey::kEvGrenadeFragDetonate,3900,1,2.0f,0.0f);
+    Frame(engine.Sample(3920),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial frag grenade");
+    Post(engine,801,odyssey::kEvGrenadeEmpDetonate,3950,1,2.0f,0.0f);
+    Frame(engine.Sample(3970),{},"explicit attachedToPlayer=0 NPC emitter cannot trigger spatial EMP grenade");
 
     // Docked-in-ship quiet guard: Fleet Carrier / Outpost / Station bay suppresses exterior spatial cues!
-    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,4000);
-    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayOutpost,4000);
-    Post(engine,800,776914815,4100,1,10.0f,0.0f);
-    Frame(engine.Sample(4120),{},"docked inside carrier/outpost bay suppresses exterior spatial explosion");
-    Post(engine,800,2943508331,4200,1,500.0f,0.0f);
-    Frame(engine.Sample(4220),{},"docked inside bay suppresses distant Titan shockwave");
+    State(engine,odyssey::kStOnFootLocation,odyssey::kStNotOnFoot,4500);
+    State(engine,odyssey::kStPlayerLocation,odyssey::kStInsideDockingBayOutpost,4500);
+    Post(engine,800,776914815,4600,1,10.0f,0.0f);
+    Frame(engine.Sample(4620),{},"docked inside carrier/outpost bay suppresses exterior spatial explosion");
+    Post(engine,800,2943508331,4700,1,500.0f,0.0f);
+    Frame(engine.Sample(4720),{},"docked inside bay suppresses distant Titan shockwave");
     // Leaving bay restores space explosions; dock_status=docked on player ship also guards!
     State(engine,odyssey::kStPlayerLocation,odyssey::kStOutsideStation,5000);
     Registered(engine,802);
@@ -482,15 +551,24 @@ int main() {
     Check(HapticNonzero(engine.Sample(820)), "Humanoid_IsBleedingOut RTPC=1 starts heartbeat");
     Parameter(engine,601,odyssey::kSwBleedingOut,0.0f,900);
     Frame(engine.Sample(920),{},"Humanoid_IsBleedingOut RTPC=0 stops heartbeat");
-    // Oxygen_Recharging_b/e & Alert_HealthLowShieldsOffline_b/e
+    // Oxygen_Recharging_b/e stay silent (no continuous refill hum) and clear low-O2 heartbeat
+    Post(engine,601,odyssey::kEvOxygenLowStart,950);
+    Check(HapticNonzero(engine.Sample(960)), "Oxygen_Low_start triggers low-O2 warning/heartbeat");
     Post(engine,601,odyssey::kEvOxygenRechargingStart,1000);
-    Check(HapticNonzero(engine.Sample(1050)), "Oxygen_Recharging_b produces airy refill hum");
-    Post(engine,601,odyssey::kEvOxygenRechargingStop,1100);
-    Frame(engine.Sample(1110),{},"Oxygen_Recharging_e stops refill hum");
+    Frame(engine.Sample(1160),{},"Oxygen_Recharging_b produces no continuous refill rumble and stops low-O2 heartbeat");
+    Post(engine,601,odyssey::kEvOxygenRechargingStop,1180);
+    Frame(engine.Sample(1190),{},"Oxygen_Recharging_e stays silent");
     Post(engine,601,odyssey::kEvAlertHealthLowStart,1200);
     Check(HapticNonzero(engine.Sample(1220)), "Alert_HealthLowShieldsOffline_b starts heartbeat");
     Post(engine,601,odyssey::kEvAlertHealthLowStop,1300);
     Frame(engine.Sample(1320),{},"Alert_HealthLowShieldsOffline_e stops heartbeat");
+    // HUD popup banners (Objective Complete, First Footfall, Bounty Incurred) stay silent
+    Post(engine,601,odyssey::kEvObjectiveComplete,1350);
+    Frame(engine.Sample(1380),{},"Alert_ObjectiveComplete HUD popup stays silent");
+    Post(engine,601,odyssey::kEvFirstFootfall,1400);
+    Frame(engine.Sample(1430),{},"ui_firstFootFallIdent HUD popup stays silent");
+    Post(engine,601,odyssey::kEvBountyIncurred,1450);
+    Frame(engine.Sample(1480),{},"bounty_incured HUD popup stays silent");
     // Differentiated Visor Down vs Up & Pressurized vs Depressurized
     Post(engine,601,odyssey::kEvVisorDown,1500); const auto vdown = engine.Sample(1510);
     Post(engine,601,odyssey::kEvVisorUp,1700); const auto vup = engine.Sample(1710);
@@ -536,9 +614,32 @@ int main() {
     Frame(engine.Sample(6620),{.125f,.155f,0,.16f},"PowerLink normalizes 0..100 bank scale (50 -> 0.5)");
     Post(engine,620,odyssey::kEvPowerLinkStop1,6650);
     Post(engine,620,odyssey::kEvAnalyserStart1,6800);
-    Check(HapticNonzero(engine.Sample(6810)), "CompAnalyser starts cleanly on attached+First even before inside=1");
+    Frame(engine.Sample(6810),{},"CompAnalyser trigger pull with no valid target stays silent");
+    Parameter(engine,620,odyssey::kRtpcCompAnalyserScan,0.0f,6815);
+    Frame(engine.Sample(6820),{},"CompAnalyser zero scan progress while trigger held stays silent");
+    // Acquiring a valid target flips CompactAnalyserAnalysisInProgress=1 and starts AnalyserScan (even before inside=1)
+    Parameter(engine,620,odyssey::kRtpcCompAnalyserAnalysisInProgress,1.0f,6825);
+    Check(HapticNonzero(engine.Sample(6830)), "CompAnalyser starts cleanly on attached+First once AnalysisInProgress=1");
+    Parameter(engine,620,odyssey::kRtpcCompAnalyserScan,0.75f,6835);
+    const auto mid_scan = engine.Sample(6840);
+    Check(mid_scan.right > 0.20f, "CompAnalyser scan progress scales scan vibration amplitude");
+    // Losing target or completing scan while trigger is still held stops loop immediately
+    Parameter(engine,620,odyssey::kRtpcCompAnalyserAnalysisInProgress,0.0f,6845);
+    Frame(engine.Sample(6846),{},"CompAnalyser stops immediately when AnalysisInProgress returns to 0");
+    // Clone/Steal mode activates via CompactAnalyserStealInProgress=1 and stops on cross-emitter AuthLevel
+    Parameter(engine,620,odyssey::kRtpcCompAnalyserStealInProgress,1.0f,6848);
+    Check(HapticNonzero(engine.Sample(6849)), "CompAnalyser clone/steal mode starts on StealInProgress=1");
     Post(engine,601,odyssey::kEvAuthLevel1,6850);  // cross-emitter HUD_Notification stops AnalyserScan
     Frame(engine.Sample(7000),{},"AuthLevel on HUD_Notification stops AnalyserScan loop across emitters");
+    Post(engine,620,odyssey::kEvAnalyserStop1,7010);
+    // Subsequent empty-target trigger pull after AuthLevel stays silent
+    Post(engine,620,odyssey::kEvAnalyserStart1,7020);
+    Frame(engine.Sample(7030),{},"CompAnalyser stays silent on next empty-target trigger pull after completion");
+    Post(engine,620,odyssey::kEvAnalyserStop1,7040);
+    // NPC analyser InProgress=1 (attached=0) must stay silent
+    Registered(engine,621); Parameter(engine,621,1497268741,0,7050); Parameter(engine,621,103566125,0,7050);
+    Parameter(engine,621,odyssey::kRtpcCompAnalyserAnalysisInProgress,1.0f,7055);
+    Frame(engine.Sample(7060),{},"NPC CompAnalyser AnalysisInProgress=1 stays silent");
     Parameter(engine,620,103566125,1,7100);
     Parameter(engine,620,odyssey::kRtpcFootplantVelocity,1.0f,7100);
     Post(engine,620,3753075143,7100); const auto soft_land = engine.Sample(7100);

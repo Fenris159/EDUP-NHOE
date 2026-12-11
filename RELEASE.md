@@ -1,17 +1,14 @@
-## EDUP-NHOE 0.17.0
+## EDUP-NHOE 0.17.1
 
-- **Elite Dangerous "Law & Disorder" (`4.5.0.0`, build `2026.12.08.337337`) — Faulcon DeLacy Copperhead & New Ship Module Coverage:**
-  - **Faulcon DeLacy Copperhead:** Preserves restored native Motion195 ship haptics (engines, thrusters, boost, FSD, hull, and landing cues) while adding dedicated support for the Copperhead's exclusive modules (**Manifest Scan Neutraliser** and **Emissions Sink Stabiliser**).
-  - **Manifest Scan Neutraliser (Copperhead-exclusive utility):**
-    - Adds dynamic `AK::SoundEngine::GetIDFromString` cue and charge-RTPC discovery driving a three-phase press-and-hold **Charging → Active → Cooldown** EM counter-field profile inspired by the Shutdown Field Neutraliser under `[ShipCombat] EcmAndNeutraliser`, with hull-size scaling, phase-isolated stop cancellation, phase-scoped charge telemetry, and automatic cooldown decay fallback.
-    - Adds live incoming **Cargo Manifest Scan & Jam-Success HUD** haptics under `[Space] ManifestScanner` (`nhoe.ini`, live hot-reloaded, `0–200`, default `100`): accelerating `scan_progress`-scaled scan sweep, out-of-range standby pulse with zero-progress watchdog renewal, crisp EM spoof double-tap on `Manifest_JamSuccess`, evaded relief pulse, exposure warning double-tap, and Event Bridge semantic IDs `0x030D–0x0310` (`ManifestScanStart`, `ManifestScanComplete`, `ManifestScanEvaded`, `ManifestJamSuccess`).
-  - **FSD Destabiliser Mine Launcher (S/M/L) & Large Mine Launcher:**
-    - Dynamically routes Small, Medium, and Large FSD Destabiliser Mine Launcher (and Large Mine Launcher) firing cues onto the `Mine` weapon family under `[ShipCombat] MissilesTorpedoesMines`, replicating the Mine Launcher recoil envelope scaled by hardpoint class and hull size (`spaceship_size_self`) with strict local-player attachment gating.
-  - **Scanner Scrambler, Emissions Sink Stabiliser & Kill Warrant Scanner Audit:**
-    - Confirmed **Scanner Scrambler** (`ScanModifier`) and **Emissions Sink Stabiliser** (`SilentRunningModule`, Copperhead-exclusive) are passive ship modifiers with no separate firing Wwise cues; their gameplay effects are covered naturally through existing scan-progress, shield, and silent-running haptics.
-    - Confirmed the removed **Kill Warrant Scanner** leaves no orphaned or stale routes in EDUP-NHOE.
-- **Dynamic Discovery Hook & Registry Hardening:**
-  - Partitioned the lock-free dynamic cue registry into dedicated Mine and Manifest Neutraliser Start/Stop tables so firing variants cannot crowd out neutraliser cues and start saturation never drops matching stop cues, exposing discovery and overflow counters in `restoration-status.json`.
-  - Wired `GetIDFromString` signature verification, re-enable, and rollback across `AttachOnFootEventConsumer` and `StartOnFootEventRecording`, backed by Windows fixture boundary tests.
+- **Odyssey Grenade Detonations & Inverse-Square Explosion Falloff:**
+  - Wired live-verified **Frag Grenade** (`4286220660`) and **Shield Disruptor EMP** (`3509321062`) detonations, reclassified `388898315` as in-hand grenade prime/arm with a 180 ms dedupe window, and kept **Shield Projector** dome deployments (`4209724718`/`4209724713`) and their fuse (`2683323764`) silent.
+  - Upgraded all spatial explosions (Frag Grenade, Shield Disruptor EMP, Frag Debris, Small/Medium/Large audio-only blasts, and Thargoid Titan/Interceptor shockwaves) to a unified inverse-square overpressure curve (`1 / (1 + (d / d_half)^2)` smoothly zeroed at `R_max`) with quadratic trigger rolloff (`gain^2`) and 30% L/R stereo panning so close-range blasts hit hard while distant detonations taper naturally (`Frag`: `d_half=6 m`, `R_max=25 m`; `EMP`: `d_half=4.5 m`, `R_max=18 m`).
+- **Profile Analyser No-Target Silence (`CompactAnalyser`):**
+  - Forwarded `CompactAnalyserAnalysisInProgress` (`982828133`) and `CompactAnalyserStealInProgress` (`3246487476`) RTPCs and gated `Fire_b_Humanoid_CompAnalyser_lod0` (`2662475787`) so pulling or holding the trigger in Scan or Clone mode without a valid target produces zero phantom rumble, begins immediately once a valid target is acquired, and stops immediately when the target leaves range or scanning completes.
+- **Silent Passive Oxygen Recharge & HUD Popups:**
+  - Removed the continuous 15-second hum on passive suit oxygen restoration (`Oxygen_Recharging_b`/`_e`) and cleared the low-oxygen heartbeat immediately when recharge starts.
+  - Silenced pure HUD popup notifications (`Alert_ObjectiveComplete`, `ui_firstFootFallIdent`, and `bounty_incured`) while leaving physical pickups, tool completions, and terminal interactions untouched.
+- **Diagnostic Trace Enrichment:**
+  - Logged resolved `distance_m` and `azimuth` on every `onfoot_queue_post` JSONL entry in diagnostic traces.
 
 Use the Windows EXE, Linux AppImage, or Debian `.deb` package. Arch Linux users can build the included `edup-nhoe-bin` AUR recipe. Manual ZIPs are available for Windows, Linux/Proton, and Mac/CrossOver. Existing Windows and Linux installer users can click **Check GitHub for updates**. Physical VR headset, Force Feedback hardware, and macOS four-motor playback still need real-hardware confirmation.

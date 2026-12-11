@@ -6,7 +6,7 @@
 namespace nhoe {
 
 // Published Windows and Linux/Proton release support files from 0.10.1-preview.1
-// through 0.16.2, plus known Linux test builds. Manual-install upgrades
+// through 0.17.0, plus known Linux test builds. Manual-install upgrades
 // can adopt these exact files when the new payload supplies a different version.
 inline constexpr std::pair<std::string_view, std::string_view> prior_release_support[] = {
     {"ed-vr-haptics/ed-vr-haptics", "38c43c49cfc5f556253f02d489623ff39161e184c29418fc957f7f621c96fad0"},

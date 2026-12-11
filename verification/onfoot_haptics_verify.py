@@ -87,6 +87,8 @@ def main():
             "trigger_handedness_loop_swap_bypassed": ("trigger_routing_.Swaps(LoopTriggerSlot(loop.kind))", "false"),
             "manifest_scan_ignores_docked": ("case odyssey::kEvManifestScanLoop:\n      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship)", "case odyssey::kEvManifestScanLoop:\n      if (!input.playing || !active_ || explicitly_non_player)"),
             "manifest_scan_out_of_range_ignored": ("if (manifest_scan_out_of_range_) {", "if (false) {"),
+            "analyser_no_target_rumbles": ("if (actor->analyser_analysis_in_progress || actor->analyser_steal_in_progress ||\n          actor->analyser_progress > 0.001f) {", "if (true) {"),
+            "oxygen_recharge_keeps_low_o2_heartbeat": ("case odyssey::kEvOxygenRechargingStart:\n      // Passive suit oxygen refill after restoring energy/pressurizing stays silent;\n      // also clear any active low-oxygen heartbeat once oxygen is actively refilling.\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }\n      vital_low_oxygen_ = false;\n      SyncVitalsHeartbeat(input.object, now, true);", "case odyssey::kEvOxygenRechargingStart:\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.1
+
+- Fix Odyssey grenade detonations and retune all spatial explosions to an inverse-square distance curve:
+  - Route live-verified **Frag Grenade** (`4286220660`) and **Shield Disruptor EMP** (`3509321062`) detonation events, reclassify `388898315` as in-hand grenade prime/arm with a 180 ms dedupe window, and keep **Shield Projector** dome activations (`4209724718`/`4209724713`) and their fuse loop (`2683323764`) silent.
+  - Replace linear distance falloff across all spatial explosions (Frag Grenade, Shield Disruptor EMP, Frag Debris, Small/Medium/Large audio-only explosions, and Thargoid Titan/Interceptor shockwaves) with a unified inverse-square overpressure curve (`1 / (1 + (d / d_half)^2)`, smoothly zeroed at `R_max`) paired with quadratic impulse-trigger attenuation (`gain^2`) and 30% L/R stereo panning so close blasts feel heavy while distant detonations taper smoothly to a light thump (`Frag`: `d_half=6 m`, `R_max=25 m`; `EMP`: `d_half=4.5 m`, `R_max=18 m`).
+- Fix **Profile Analyser** (`CompactAnalyser`) phantom trigger vibration when no valid target is in range:
+  - Forward `CompactAnalyserAnalysisInProgress` (`982828133`) and `CompactAnalyserStealInProgress` (`3246487476`) RTPCs from Wwise and gate `Fire_b_Humanoid_CompAnalyser_lod0` (`2662475787`) so pulling or holding the trigger in Scan or Clone mode without a valid target stays completely silent, starts haptics immediately when a valid target enters range, and stops immediately on target loss or completion.
+- Silence passive suit oxygen restoration and pure HUD popup banners:
+  - Remove the continuous 15-second `OxygenRecharge` hum on `Oxygen_Recharging_b`/`_e` (`527122721`/`527122726`) and immediately clear the low-oxygen heartbeat as soon as passive oxygen recharge starts.
+  - Silence pure HUD banner notifications (`Alert_ObjectiveComplete` `2683903036`, `ui_firstFootFallIdent` `1146059115`, and `bounty_incured` `2845667`) while preserving physical pickups, tool completions, and terminal interactions.
+- Enrich diagnostic on-foot traces (`src/onfoot_event_trace.cpp`) with resolved `distance_m` and `azimuth` on `onfoot_queue_post` JSONL entries.
+
 ## 0.17.0
 
 - Add Elite Dangerous **Law & Disorder (`4.5.0.0`, build `2026.12.08.337337`)** coverage for the **Faulcon DeLacy Copperhead** and new ship modules:
