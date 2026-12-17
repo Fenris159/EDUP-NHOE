@@ -2,7 +2,9 @@
 #include "edtrace/flight_stick.hpp"
 #include "hotas_neo.hpp"
 #include <windows.h>
+extern "C" {
 #include <hidsdi.h>
+}
 #include <atomic>
 #include <vector>
 
