@@ -12,7 +12,9 @@ The Windows installer can now send haptics to several devices at once. Keep vibr
 
 Activity switching is experimental. It uses Elite’s game events without reading the Journal, buttons or axes. Until Elite reports the current activity, each device uses its lowest activity level. If a split setup stays quiet, try **All activities** first.
 
-### Experimental Windows flight controls
+### Windows flight controls with experimental profiles
+
+We expect the following models to work with 0.18.0. Choose your model in **Controller**. **Automatic** selects a gamepad.
 
 - **Turtle Beach** adds USB vibration profiles for the VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck Stick. The original stick and Flightdeck Stick have separate base and grip levels. [PC mode and setup](https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/TURTLE-BEACH.md)
 - **Thrustmaster** adds grip vibration for the T.Flight HOTAS NEO and NEO X through the installed Windows TFHT driver. [Driver and mode instructions](https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/THRUSTMASTER.md)
@@ -29,4 +31,4 @@ Adjust individual motor gains, channel weights, minimums, maximums and smoothing
 - Multi-device mode supports up to 16 selections, including one GameInput and one DirectInput force feedback device. It replaces the separate force feedback mirror. DirectInput requires desktop focus. Identical sticks that cannot be distinguished are skipped.
 - The new flight control and multi-device picker is Windows-only. Linux/Proton and macOS/CrossOver retain their existing output paths.
 
-**Hardware validation is still needed.** The new device profiles and live ship, SRV and on-foot transitions need confirmation on physical systems. A successful test command cannot confirm motor movement. If reporting results, include your model, connection, driver version, Steam Input setting and which motors you felt.
+**Help fine-tune the profiles.** [Share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) about motor strength, timing or switching between ship, SRV and on-foot play. Include your model, connection, driver version, Steam Input setting and which motors you felt. A specific example, such as a grip that feels too strong during takeoff, helps us tune the right effect.

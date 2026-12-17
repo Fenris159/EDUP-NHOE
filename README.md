@@ -1,59 +1,113 @@
 # EDUP - NHOE
 
-**Native Haptics Odyssey Expanded** restores Elite Dangerous's muted native controller vibration and adds mapped haptic feedback for Odyssey, ship combat, Supercruise Overdrive, SRVs, and exploration.
+**Native Haptics Odyssey Expanded** restores the original controller vibration in Elite Dangerous on PC and adds haptics for Odyssey. Feel the kick of a railgun, the rumble of Supercruise Overdrive and the difference between sprinting on metal and landing on a rocky surface.
 
-[Releases and checksums](https://github.com/Fenris159/EDUP-NHOE/releases) · [Changelog](CHANGELOG.md) · [Testing guide](docs/TESTING.md) · [Report feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
+**[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Installation](#installation) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
-## About
+## Supported devices
 
-Elite Dangerous still dispatches its original Wwise Motion effects, but the PC build mutes the shared Motion bus and reduces output to two XInput grip motors. EDUP - NHOE restores native gain, preserves Frontier's four-channel impulse trigger authoring before that reduction, and layers separate haptic patterns for Odyssey and post-Horizons gameplay.
+Use a single controller, or [combine a flight stick, throttle and gamepad](#fly-with-a-stick-and-walk-with-a-gamepad) on Windows. Keep your existing Elite bindings.
 
-The runtime is strictly haptic-only. Elite Dangerous keeps full control of buttons, sticks, poses, bindings, and event timing.
+### Gamepads and VR controllers
 
-## Features
+| Device | Platform | Feedback |
+| --- | --- | --- |
+| **Xbox Elite Series 2** | Windows and Linux/Proton | [Four separate motors](docs/FOUR-MOTOR-RESTORATION.md) for grips and triggers. All four motors responded separately in a diagnostic test. |
+| **Xbox Series X\|S and Xbox One S controllers** | Windows and Linux/Proton | Grip rumble and independent triggers where available. Bluetooth support is expected on Proton with a matching xpadneo profile. |
+| **[GameSir Nova Lite 2](https://gamesir.com/support/manuals/gamesir-nova-lite-2-controller)** | PC | A player reported working vibration with NHOE. |
+| **Other GameInput and XInput gamepads** | Windows and Linux/Proton | XInput provides two-motor rumble. GameInput can also drive exposed trigger motors. |
+| **Xbox-compatible gamepads** | [macOS/CrossOver](docs/INSTALL-MAC.txt) | Two-motor XInput fallback. Four-motor feedback is expected when the Core Haptics companion detects all four actuators. |
+| **Valve Index, Vive and Oculus Touch controllers** | SteamVR on Windows and Linux/Proton | Expect per-hand vibration. Oculus Touch can also use the native Meta runtime on Windows. |
+| **OpenXR controllers, including Touch Pro** | [OpenXR on Windows and Linux](docs/OPENXR.txt) | Expect per-hand vibration, with separate triggers when Elite exposes the Touch Pro profile and trigger outputs. |
 
-- **Restored native vibration:** Restores Frontier's original Motion cues while preserving the `<= 0.05` noise floor, authored envelopes, conditional mutes, and stops.
-- **Four-channel preservation:** Carries grip and impulse trigger channels independently on supported controllers and runtimes, falling back cleanly when triggers are unavailable. See [Four-motor restoration](docs/FOUR-MOTOR-RESTORATION.md).
-- **Reconnected ship weapons and hull scaling:** Relinks 22 audio-only Cannon, Railgun, and Guardian weapon variants to their authored Motion cues and scales native and added weapons by hull size (`spaceship_size_self`).
-- **Odyssey on-foot haptics:** Covers all 17 terrain surfaces for sprinting footsteps and landings (walking and normal jogging stay silent), micro-G mag-boot clicks, jetpack thrust and low-fuel sputter, 12 weapons, 5 tools, grenades, combat hits, suit vitals, airlocks, and turbolifts.
-- **Ship combat, SCO, space, and SRVs:** Adds synthesized ship hardpoints, incoming player shield impacts, countermeasures, native-Wwise SCO turbulence, fuel scooping, FSD supercharge, DSS/FSS/Composition scanners, limpets, interdictions, and Scarab/Scorpion/MEV Rhino cues.
-- **Multi-platform delivery:** Supports GameInput on Windows and Linux/Proton, xpadneo Bluetooth HID on Linux, a native macOS Core Haptics companion for CrossOver, XInput fallback, and SteamVR, legacy Meta, and OpenXR VR frontends.
+### Windows flight controls
+
+**Expected support in 0.18.0** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+
+| Hardware | Models with profiles | Before testing |
+| --- | --- | --- |
+| **Turtle Beach** | VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck Stick | Follow the [PC mode and Flight Hangar guide](docs/TURTLE-BEACH.md). The original stick and Flightdeck Stick have separate base and grip levels. |
+| **Thrustmaster** | T.Flight HOTAS NEO and NEO X | [Install the TFHT driver and select PC mode](docs/THRUSTMASTER.md), then test grip vibration in the control panel. |
+| **WINWING** | URSA MINOR 32, Fighter and Space grips, 32 metal throttles, Orion 2 F-16 grip and F-15EX throttle | Disable SimAppPro vibration. Test each device separately before combining them. |
+| **PXN** | 2113, 2113 Pro, 2119 Pro and F16 | Turn on the physical vibration switch if fitted. |
+| **MOZA and VPforce** | MOZA AB6, MOZA AB9 and VPforce Rhino force feedback bases | Secure the base and allow room for movement. These profiles default to a 10% combined strength limit. |
+
+[Share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) to help fine-tune motor strength, timing and switching. Tell us which device you used, what you were doing in Elite and what felt too strong, too faint or out of sync.
+
+Other sticks and wheels can use force feedback if their Windows driver exposes compatible GameInput or [DirectInput effects](docs/THRUSTMASTER.md#directinput-sticks). DirectInput requires Elite's desktop window to have focus. If identical sticks are missing, connect one at a time and click **Refresh**. NHOE skips devices it cannot distinguish.
 
 ## Installation
 
-### Requirements
+Use **Elite Dangerous Live** (Odyssey or Live Horizons). Legacy 3.8 is unsupported. Close Elite and the Frontier launcher before installing or updating.
 
-- **Game:** Elite Dangerous Live (Odyssey or Live Horizons). Legacy 3.8 is unsupported.
-- **Platform:** Windows x64, Linux x86-64 (Proton), or macOS 11.3+ (CrossOver).
-- **Hardware:** Any XInput or four-motor GameInput gamepad, or a compatible SteamVR, Meta, or OpenXR headset.
+| Platform | Choose from the [release downloads](https://github.com/Fenris159/EDUP-NHOE/releases/latest) | Setup |
+| --- | --- | --- |
+| Windows x64 | Installer `.exe` | [Desktop installer](#desktop-installer) |
+| Linux x86-64 with Proton | `.AppImage`, `.deb`, portable tarball or Arch build recipe | [Desktop installer](#desktop-installer) · [Proton guide](docs/INSTALL-LINUX.txt) |
+| macOS 11.3+ with CrossOver | `macos-crossover-x64.zip` with the native companion | [Gamepads on Mac](docs/INSTALL-MAC.txt) |
 
-### Desktop installer (Windows and Linux)
+### Desktop installer
 
-Download the **Windows `.exe`**, **Linux `.AppImage`**, or **Linux `.deb`** from the [release page](https://github.com/Fenris159/EDUP-NHOE/releases). Arch Linux users can build the included `edup-nhoe-bin` AUR recipe.
+1. Open **Installation** and select the Live game folder containing `EliteDangerous64.exe`. Use **Browse** if it isn't listed.
+2. Open **Controller**. Leave **Automatic** selected for your primary gamepad, or choose a specific device. Use **Test vibration** to check that you feel a short pulse and it stops. Click **Save selection**.
+3. Return to **Installation** and click **Install mod** or **Update mod**. If you queued a controller selection, this step applies it.
+4. On Linux, open **Launch setup** and copy the options into Steam, or exit Steam and preview the installer's changes. Enable **SteamVR companion** only for SteamVR. On either platform, [register OpenXR](docs/OPENXR.txt) only if you use it for VR.
+5. Launch Elite. Restart the game whenever you change your saved devices.
 
-1. Close Elite Dangerous and the Frontier launcher, then open the installer. Pick a detected Live installation or click **Browse** to choose your game folder.
-2. *(Optional)* Open the **Controller** tab, choose a connected gamepad, click **Test vibration**, and click **Save selection**. The installer writes `[Controller] DeviceId` into `nhoe.ini` on install or update.
-3. Click **Install mod** to deploy the bundled package. Use **Check GitHub for updates** for a newer release, or **Select ZIP** for a local archive.
-4. *(Linux only)* Choose gamepad or SteamVR launch setup. Copy the launch options into Steam, or exit Steam and preview the installer's edit while keeping your existing options.
-5. *(OpenXR only)* Register the per-user OpenXR haptics layer from the installer.
+Reopen the [installer](docs/INSTALLER-STRATEGY.md) to check for updates, select a local ZIP, verify or repair files, or uninstall. The **Guides** tab links to platform and device setup instructions.
 
-Reopen the installer at any time to change your saved controller, verify or repair files, or uninstall cleanly. See the [Installer guide](docs/INSTALLER-STRATEGY.md).
-
-### Manual ZIP (Windows, Linux/Proton, and Mac/CrossOver)
+<details>
+<summary>Manual ZIP installation for Windows, Linux and macOS</summary>
 
 Each release also provides manual ZIP archives with a platform-specific `INSTALL.txt`.
 
 1. Close Elite Dangerous and its launcher, then back up any matching files in your game folder.
 2. Copy the contents of `Copy-to-game` beside `EliteDangerous64.exe` (keep any `ed-vr-haptics` subfolder or macOS app bundle intact).
-3. Follow your platform guide for launch setup:
+3. Finish setup with the guide for your platform.
    - [Windows instructions](docs/INSTALL-WINDOWS.txt)
    - [Linux / Proton instructions](docs/INSTALL-LINUX.txt)
    - [Mac / CrossOver instructions](docs/INSTALL-MAC.txt) — set `dinput8` to **Native then Builtin** in Wine Configuration and open the ad hoc signed `ed-macos-haptics.app` once for its capability check.
    - [Optional OpenXR registration](docs/OPENXR.txt)
 
+</details>
+
+## Fly with a stick and walk with a gamepad
+
+On Windows, open **Controller → Multiple devices (experimental)**. Select your flight controls and a GameInput gamepad. Click **Test** on each row to confirm which device responds. Under **By activity**, choose a preset or adjust each level yourself.
+
+| Preset | In the ship, including after landing | In an SRV | On foot |
+| --- | --- | --- | --- |
+| **Flight / walking** | Flight controls | Gamepad | Gamepad |
+| **All activities** | All selected devices | All selected devices | All selected devices |
+
+Click **Save selection** and complete any pending install or update. NHOE uses Elite's Wwise events to infer your activity. Landing keeps feedback on the flight controls until you disembark or enter an SRV. Switching never reads buttons, axes or the Journal.
+
+**Quiet at startup?** Until Elite reports your activity, each device uses its lowest activity level. That means silence with **Flight / walking**. Try **All activities** to check output.
+
+To soften movement on the stick without reducing weapon recoil, open **By effect** and lower **Movement** on the stick’s row. **Native** controls Frontier's combined vibration. **Movement**, **Weapons**, **Impacts** and **Other** control added effects. Set a level to 0% to mute it.
+
+You can save up to 16 outputs, including one GameInput and one DirectInput force feedback device. The installer remembers offline devices. In this mode, select force feedback devices directly in the list. The separate mirror setting is ignored.
+
+## What you can feel
+
+Elite still sends its original Wwise Motion effects, but the PC game mutes them. NHOE restores the vibration while preserving Frontier's fades, pauses and stops. Supported controllers can play [four independent motor channels](docs/FOUR-MOTOR-RESTORATION.md) across the grips and triggers. XInput provides two-motor fallback.
+
+- **In the cockpit** — Feel weapons scale with hull size, shield hits, countermeasures, supercruise turbulence, fuel scooping and scanner pulses. NHOE reconnects 22 Cannon, Railgun and Guardian weapon variants to their original effects.
+- **In an SRV** — Feel jump jets, the cargo scoop, Scarab and Scorpion weapons and the MEV Rhino mining rig.
+- **On foot** — Sprinting and landing vary across 17 surfaces. Walking and normal jogging stay quiet. Effects also cover mag-boots, jetpacks, 12 weapons, five tools, grenades, suit vitals, airlocks and turbolifts.
+
+NHOE handles haptics only. Elite keeps control of buttons, sticks, poses, bindings and event timing.
+
 ## Configuration
 
-The shipped [`config/nhoe.ini`](config/nhoe.ini) separates **native restored vibrations** from **added haptics**:
+Edit `nhoe.ini` beside `EliteDangerous64.exe`. The [default configuration](config/nhoe.ini) lists the available settings. If an upgrade kept your older file, copy in any missing model section you need.
+
+- **Overall levels** — Adjust `[Native]` for Frontier's vibration and the gameplay sections for added effects.
+- **Flight controls** — Use your model's section to adjust individual motor gains, channel weights, limits and smoothing where available.
+- **Force feedback** — Use `[ForceFeedback]` for overall strength and frequencies. The MOZA and VPforce sections add model-specific limits and frequency overrides.
+
+<details>
+<summary>Gameplay settings and how to isolate native vibration</summary>
 
 | Section | Controls |
 | --- | --- |
@@ -63,7 +117,7 @@ The shipped [`config/nhoe.ini`](config/nhoe.ini) separates **native restored vib
 | `[ShipCombat]`, `[ShipCombat.*]` | Master `Enabled` / `Strength`, `TriggerStrength`, `HullSizeScaling` (`1`/`0`), per-weapon-family sliders, incoming player `ShieldImpacts`, and countermeasure/utility sliders. |
 | `[SCO]` | Master `Enabled` / `Strength` plus `EngageJolt`, `Turbulence`, and `DisengageJolt`. |
 | `[Space]`, `[SRV]` | Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, and Scarab/Scorpion/MEV Rhino cues. |
-| `[Controller]` | `Output=auto` (four-motor GameInput or macOS companion with XInput fallback), `Output=macos` (macOS Core Haptics with XInput fallback, skipping GameInput), or `Output=xinput` (two-motor XInput), plus `DeviceId=auto` or an installer-saved controller ID. |
+| `[Controller]` | `Output=auto` (four-motor GameInput or macOS companion with XInput fallback), `Output=macos` (macOS Core Haptics with XInput fallback, skipping GameInput), or `Output=xinput` (two-motor XInput), plus `DeviceId=auto` or an installer-saved device or mix. |
 
 Strength and category edits hot-reload every ~0.5 seconds while Elite Dangerous runs. Missing files or older four-section configs fall back safely to built-in defaults. Restart Elite after changing `[Controller]` or enabling a previously disabled top-level section.
 
@@ -82,6 +136,8 @@ Enabled=0
 Enabled=0
 ```
 
+</details>
+
 ## Compatibility and testing
 
 The reference verified executable is build `2026.12.08.337337` (`EliteDangerous64.exe`), SHA-256:
@@ -92,9 +148,9 @@ acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd
 
 At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState` slot dynamically through PE table lookup and masked signature scanning rather than hard-locking to one hash. If any core signature or converter layout changes, core restoration fails closed and records `resolution_stage` in `restoration-status.json`. Optional subsystems (supplemental hooks, per-category native scaling, and tracing) degrade independently.
 
-Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions. Physical VR output and macOS four-motor playback still need hardware confirmation.
+Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions.
 
-When reporting feedback, test one action at a time and include the package version, OS/runtime version, controller and connection, Steam Input state, and which motors or hands you actually felt. See the [Testing guide](docs/TESTING.md).
+When reporting feedback, test one action at a time and include the package version, OS/runtime version, device model, driver, connection, Steam Input state and which motors or hands you actually felt. For switching issues, include the activity you left and the one you entered. See the [Testing guide](docs/TESTING.md).
 
 ## Community
 
@@ -103,6 +159,9 @@ Join the [EDUP Discord](https://discord.gg/YaqbMTE7z) to get setup help, share h
 ## Roadmap
 
 Native restoration and added effects have separate origins. Turning off added effects preserves native output.
+
+<details>
+<summary>Implemented effects and hardware testing milestones</summary>
 
 ### Native restoration
 
@@ -128,10 +187,13 @@ Native restoration and added effects have separate origins. Turning off added ef
 
 | Route | Implemented | Next milestone |
 | --- | --- | --- |
-| Windows and Proton gamepads | GameInput drives each exposed trigger independently, falling back to the idle grip when unavailable. Proton supports verified xpadneo Bluetooth profiles for Xbox Series X\|S, Elite Series 2, and One S. [GameInput](src/gameinput_output.cpp) · [Bluetooth HID](src/gameinput_compat_hid.cpp) | Verify extra Bluetooth profiles and multi-controller routing on hardware. |
-| CrossOver gamepads | Gamepad-only build with a native macOS Core Haptics companion and GameInput/XInput fallback. A tester felt XInput rumble in an Intel bottle; ARM64EC/FEX remains experimental. [Mac guide](docs/INSTALL-MAC.txt) | Compare GameInput and XInput in the same bottle and verify native four-motor output on Intel and Apple silicon. |
-| SteamVR and legacy Meta | Auto-detected adapters that blend trigger cues into each hand. [Windows guide](docs/INSTALL-WINDOWS.txt) | Verify per-hand playback, focus-loss quieting, and handoff on headsets. |
-| OpenXR | Uses the game's negotiated Touch Pro profile and bound triggers when exposed; other profiles use per-hand output. [OpenXR setup](docs/OPENXR.txt) | Verify trigger separation on Touch Pro hardware and per-hand fallback elsewhere. |
+| Windows and Proton gamepads | GameInput drives each exposed trigger independently, falling back to the idle grip when unavailable. Proton supports verified xpadneo Bluetooth profiles for Xbox Series X\|S, Elite Series 2, and One S. [GameInput](src/gameinput_output.cpp) · [Bluetooth HID](src/gameinput_compat_hid.cpp) | Refine Bluetooth profiles and multi-controller routing. |
+| Windows flight controls | Model-specific vibration, force feedback and per-device activity and effect levels. [Setup](#windows-flight-controls) | Fine-tune motor balance and the timing of activity changes using player feedback. |
+| CrossOver gamepads | Gamepad-only build with a native macOS Core Haptics companion and GameInput/XInput fallback. A tester felt XInput rumble in an Intel bottle; ARM64EC/FEX remains experimental. [Mac guide](docs/INSTALL-MAC.txt) | Compare motor balance on Intel and Apple silicon across output modes. |
+| SteamVR and legacy Meta | Auto-detected adapters that blend trigger cues into each hand. [Windows guide](docs/INSTALL-WINDOWS.txt) | Tune per-hand balance and handoff when focus changes. |
+| OpenXR | Uses the game's negotiated Touch Pro profile and bound triggers when exposed; other profiles use per-hand output. [OpenXR setup](docs/OPENXR.txt) | Tune trigger separation on Touch Pro and per-hand fallback elsewhere. |
+
+</details>
 
 ## Documentation
 
