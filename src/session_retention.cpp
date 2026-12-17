@@ -160,7 +160,8 @@ bool IsInactive(const Session& session, const std::wstring& path) {
 }
 
 bool IsSessionLog(std::wstring_view name, const std::wstring& pid) {
-  if (name == L"restoration-status.json" || name == L"controller-routing.log" || name == L"macos-haptics-status.json" ||
+  if (name == L"restoration-status.json" || name == L"controller-routing.log" || name == L"controller-routing.log.1" ||
+      name == L"macos-haptics-status.json" ||
       name == L"native-gain-" + pid + L".jsonl") return true;
 
   constexpr std::wstring_view mac_prefix = L"macos-haptics-status-", mac_suffix = L".json";

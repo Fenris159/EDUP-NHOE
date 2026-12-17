@@ -59,6 +59,7 @@ bool GameInputOutputPoll(bool enabled, bool foreground, unsigned connected_slots
 GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& vibration,
                                           float left_trigger = 0, float right_trigger = 0) noexcept;
 bool GameInputOutputOwnsCaller(std::uintptr_t caller) noexcept;
+bool GameInputRouteConnected(unsigned index) noexcept;
 bool GameInputPollRoutes(bool active, DWORD di_product) noexcept;
 void GameInputRouteOutputs() noexcept;
 void GameInputOutputStop() noexcept;

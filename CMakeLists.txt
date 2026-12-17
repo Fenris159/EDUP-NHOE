@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.18.0 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.18.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -109,7 +109,7 @@ set(RESTORATION_HOST_SOURCES src/dinput_proxy.cpp src/restoration_runtime.cpp sr
   src/ship_weapon_haptics.cpp src/sco_haptics.cpp src/dinput8.def)
 set(EDUP_BUILD_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/edup_build_identity.hpp")
 add_custom_target(generate_edup_build_identity
-  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DHEADER_FILE=${EDUP_BUILD_HEADER}"
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DHEADER_FILE=${EDUP_BUILD_HEADER}" "-DBUILD_VERSION=${PROJECT_VERSION}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_build_identity.cmake"
   BYPRODUCTS "${EDUP_BUILD_HEADER}" VERBATIM)
 add_library(edup_build_identity INTERFACE)

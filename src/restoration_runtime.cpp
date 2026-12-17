@@ -3,6 +3,7 @@
 #include "edtrace/control.hpp"
 #include "edtrace/capture_request.hpp"
 #include "edtrace/session_retention.hpp"
+#include "edtrace/device_log.hpp"
 #include "edtrace/profile.hpp"
 #include "edtrace/runtime_targets.hpp"
 #include "edup_build_identity.hpp"
@@ -397,12 +398,10 @@ void SaveStatus() noexcept {
 }
 
 struct ControllerRoutingLog {
-  static constexpr unsigned limit = 256;
   const std::uint64_t started = GetTickCount64();
   const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_host_version") != nullptr;
   std::string previous;
-  unsigned entries = 0;
-  bool unavailable = false;
+  std::string selection;
 };
 
 const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputCompatHidStats& hid) noexcept {
@@ -422,7 +421,7 @@ const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputC
 
 void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool desktop_focused,
                            bool vr_focused, bool output_ready) noexcept {
-  if (log.unavailable || log.entries == ControllerRoutingLog::limit || log_directory.empty()) return;
+  if (log_directory.empty()) return;
   try {
     const bool focused = desktop_focused || vr_focused;
     const auto snapshot = GameInputOutputGetRoutingSnapshot();
@@ -525,23 +524,34 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       " handoff_error=" + std::to_string(compat.initial_failure_reason) + " hid_error=" + std::to_string(hid.error) +
       " hid_physical_product=" + std::to_string(hid.physical_product) +
       " hid_write_error=" + std::to_string(hid.last_write_error) + devices;
+    entry += log.selection;
+#ifndef ED_CROSSOVER_COMPAT
+    entry += FlightStickDiagnostics();
     if (routing::enabled.load()) {
       entry += " routes=" + std::to_string(routing::plan.count);
+      for (unsigned i = 0; i < routing::plan.count; ++i) {
+        const auto& row = routing::plan.rows[i];
+        const auto* model = FlightStickForId(row.id);
+        const char* kind = model ? model->id : IsGameInputRumbleId(row.id) ? "gamepad" :
+                           IsDirectInputFfbId(row.id) ? "directinput-ffb" : "gameinput-ffb";
+        entry += " output={row=" + std::to_string(i+1) + " type=" + kind;
+        if (IsGameInputRumbleId(row.id)) entry += " connected=" + std::to_string(GameInputRouteConnected(i));
+        else if (IsGameInputFfbId(row.id))
+          entry += " active=" + std::to_string(snapshot.ffb_active) + " error=" + std::to_string(snapshot.ffb_error);
+        else if (IsDirectInputFfbId(row.id))
+          entry += " active=" + std::to_string(di_ffb.active) + " error=" + std::to_string(di_ffb.error);
+        entry += " gains=";
+        for (unsigned k = 0; k < 8; ++k) entry += (k ? "," : "") + std::to_string(row.gain[k]);
+        entry += "}";
+      }
     }
+#endif
     if (entry == log.previous) return;
-    std::string text;
-    if (!log.entries) text = "EDUP-NHOE controller routing build=" EDUP_BUILD_IDENTITY "\n";
-    text += "ms=" + std::to_string(GetTickCount64() - log.started) + " " + entry + "\n";
-    if (log.entries + 1 == ControllerRoutingLog::limit) text += "Controller routing log limit reached\n";
-    const HANDLE file = CreateFileW((log_directory + L"\\controller-routing.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
-                                    nullptr, log.entries ? OPEN_EXISTING : CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file == INVALID_HANDLE_VALUE) { log.unavailable = true; return; }
-    DWORD written = 0;
-    log.unavailable = !WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) || written != text.size();
-    CloseHandle(file);
-    log.previous = std::move(entry);
-    ++log.entries;
-  } catch (...) { log.unavailable = true; }
+    const auto text = "ms=" + std::to_string(GetTickCount64() - log.started) + " " + entry + "\n";
+    if (AppendDeviceLog(log_directory + L"\\controller-routing.log",
+                        "EDUP-NHOE controller routing build=" EDUP_BUILD_IDENTITY "\n", text))
+      log.previous = std::move(entry);
+  } catch (...) {}
 }
 
 DWORD WINAPI Run(void*) noexcept {
@@ -620,6 +630,8 @@ DWORD WINAPI Run(void*) noexcept {
     routing::Configure(config.routes);
     const bool multi = routing::enabled.load();
     const auto* flight_stick = FlightStickForId(controller_id);
+    if (flight_stick) controller_log.selection = std::string(" selected=") + flight_stick->id;
+    else if (controller_id == "invalid") controller_log.selection = " selected=invalid";
     std::string_view multi_di;
     if (multi) {
       ffb_mirror_id = {};
@@ -852,7 +864,7 @@ DWORD WINAPI Run(void*) noexcept {
       bool ffb_connected = false;
 #ifndef ED_CROSSOVER_COMPAT
       connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
-      if (flight_stick && !multi) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config);
+      if (flight_stick && !multi) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
       ffb_connected = GameInputOutputFfbActive();
       if (use_dinput_ffb) {
         const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
@@ -888,7 +900,7 @@ DWORD WINAPI Run(void*) noexcept {
 #ifndef ED_CROSSOVER_COMPAT
       if (multi) {
         XInputOutputMixRoutes(route_ready && haptic_focused, multi_di);
-        if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config);
+        if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
       }
 #endif
 #ifdef ED_CROSSOVER_COMPAT

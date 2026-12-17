@@ -158,6 +158,7 @@ struct InstallOptions {
     bool reset_config = false;
     bool repair = false;
     std::optional<std::string> controller_device;
+    bool viper_group = false;
     std::optional<std::string> chain_dll;
 };
 struct InstallStatus {

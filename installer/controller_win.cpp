@@ -8,6 +8,8 @@
 #include "edtrace/gameinput_controller_id.hpp"
 #include "edtrace/gameinput_release.hpp"
 #include "edtrace/flight_stick.hpp"
+#include "edtrace/device_log.hpp"
+#include <cstdio>
 
 #include <windows.h>
 #include <dinput.h>
@@ -23,6 +25,46 @@
 namespace nhoe {
 namespace {
 namespace gi = GameInput::v4;
+
+void log_devices(std::string_view action, std::string_view id = {}, unsigned motors = 0,
+                 bool scan = false) noexcept {
+    try {
+        const auto dir = fs::temp_directory_path() / "EDRumbleRestoration";
+        fs::create_directory(dir);
+        if (GetFileAttributesW(dir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return;
+        if (scan) {
+            const auto cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24 * 30);
+            for (const auto* name : {"installer-devices.log", "installer-devices.log.1"}) {
+                const auto file = dir / name;
+                std::error_code ec;
+                if (fs::is_regular_file(fs::symlink_status(file, ec)) &&
+                    fs::last_write_time(file, ec) < cutoff && !ec) fs::remove(file, ec);
+            }
+        }
+        SYSTEMTIME t{};
+        GetLocalTime(&t);
+        char stamp[40];
+        std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u ",
+                      t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        std::string line = stamp + std::string(action);
+        const auto* stick = edtrace::FlightStickForId(id);
+        if (!id.empty()) {
+            line += " device=";
+            line += stick ? stick->id : id == "auto" ? "auto" : edtrace::IsDirectInputFfbId(id) ?
+                "directinput-ffb" : edtrace::IsGameInputFfbId(id) ? "gameinput-ffb" : "gamepad";
+            std::uint16_t vid{}, pid{};
+            if (edtrace::ExtractControllerVidPid(id, vid, pid)) {
+                char usb[32];
+                std::snprintf(usb, sizeof(usb), " vid:pid=%04x:%04x", unsigned(vid), unsigned(pid));
+                line += usb;
+            }
+            line += " motor_mask=" + std::to_string(motors);
+        }
+        if (scan || (stick && action != "available")) line += edtrace::FlightStickDiagnostics();
+        edtrace::AppendDeviceLog((dir / "installer-devices.log").native(), {}, line + "\n");
+    } catch (...) {}
+}
+
 struct ComRelease {
     template<class T> void operator()(T* value) const { value->Release(); }
 };
@@ -121,9 +163,11 @@ std::vector<edtrace::ControllerChoice> enumerate_dinput_ffb() {
     std::vector<edtrace::ControllerChoice> result;
     try {
         auto di = load_directinput();
-        di.api->EnumDevices(DI8DEVCLASS_GAMECTRL, enum_dinput_ffb_cb, &result,
-                            DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
+        const auto hr = di.api->EnumDevices(DI8DEVCLASS_GAMECTRL, enum_dinput_ffb_cb, &result,
+                                            DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
+        if (FAILED(hr)) log_devices("directinput-enumeration-failed");
     } catch (...) {
+        log_devices("directinput-init-failed");
         return {};
     }
     return result;
@@ -411,11 +455,14 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
     }
     if (winwing_count)
         result.push_back({edtrace::kWinwingAll.id, std::string(edtrace::kWinwingAll.name) + " - experimental USB", 0});
+    log_devices(gi_failure ? "scan gameinput=failed" : "scan gameinput=ok", {}, 0, true);
+    if (result.empty()) log_devices("no-compatible-output");
+    for (const auto& choice : result) log_devices("available", choice.id, choice.motors);
     if (result.empty() && gi_failure) std::rethrow_exception(gi_failure);
     return result;
 }
 
-ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
+static ControllerTestResult send_test(const fs::path& package, std::string_view checksum, std::string_view id) {
     require_game_stopped();
     if (const auto* model = edtrace::FlightStickForId(id)) {
         if (!edtrace::FlightStickTest(*model))
@@ -499,5 +546,16 @@ ControllerTestResult test_controller(const fs::path& package, std::string_view c
     });
     if (!result.motors) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");
     return result;
+}
+
+ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
+    try {
+        auto result = send_test(package, checksum, id);
+        log_devices("test-sent", result.id, result.motors);
+        return result;
+    } catch (...) {
+        log_devices("test-failed", id);
+        throw;
+    }
 }
 }

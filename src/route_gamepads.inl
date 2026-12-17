@@ -18,6 +18,10 @@ struct RouteDevice {
 RouteDevice routed[FeedbackRoutes::capacity];
 }
 
+bool GameInputRouteConnected(unsigned index) noexcept {
+  return index < FeedbackRoutes::capacity && routed[index].device;
+}
+
 bool GameInputPollRoutes(bool active, DWORD di_product) noexcept {
   bool connected = false;
   const auto& plan = routing::plan;

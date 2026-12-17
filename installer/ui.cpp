@@ -46,7 +46,7 @@ struct GameDetails {
 fs::path find_diagnostics(const Candidate& candidate) {
     std::error_code ec;
 #ifdef _WIN32
-    const auto temp = environment("TEMP");
+    const auto temp = fs::temp_directory_path(ec);
     if (!temp.empty()) {
         const auto dir = temp / "EDRumbleRestoration";
         if (fs::is_directory(dir, ec)) return dir;
@@ -147,6 +147,7 @@ struct App {
     std::optional<std::string> hid;
     std::vector<edtrace::ControllerChoice> controllers;
     std::optional<std::string> pending_controller;
+    bool pending_viper_group = false;
     std::string controller_id = "auto";
     bool controllers_scanned = false;
     edtrace::FeedbackRoutes routes{};
@@ -804,16 +805,21 @@ void controller_section(App& app) {
         ImGui::EndDisabled();
         if (ImGui::GetContentRegionAvail().x >= 415 * app.scale) ImGui::SameLine();
     }
+    const bool viper = app.multi ? app.routes.Find(edtrace::kViperThrottleId) >= 0 :
+        app.controller_id == edtrace::kViperThrottleId || (app.controller_id == edtrace::kWinwingAll.id &&
+        std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return c.id == edtrace::kViperThrottleId; }));
+    const std::string minimum = viper ? "0.18.1" : "0.18.0";
     const bool needs_upgrade = (app.multi || edtrace::FlightStickForId(app.controller_id)) &&
-        (!app.details.status.receipt || parse_version(app.details.status.version) < Version{0, 18, 0, {}});
+        (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
                          (app.multi ? !app.routes.count : app.controller_id != "auto" && !available));
     if (primary("Save selection")) {
         const auto selection = app.multi ? app.routes.Encode() : app.controller_id;
         if (!app.details.controller || needs_upgrade) {
             app.pending_controller = selection;
+            app.pending_viper_group = viper && selection == edtrace::kWinwingAll.id;
             app.warning = false;
-            app.status_line = needs_upgrade ? "Selection queued. Install version 0.18.0 or newer to apply it."
+            app.status_line = needs_upgrade ? "Selection queued. Install version " + minimum + " or newer to apply it."
                                             : "Selection will be written to nhoe.ini when you install.";
         } else {
             app.run("Saving controller selection…", [target = app.target, id = selection]() -> Finish {
@@ -833,7 +839,7 @@ void controller_section(App& app) {
         ImGui::AlignTextToFramePadding();
     }
     if (!app.details.live || app.path != utf8(app.target.game)) muted_wrapped("Confirm the game folder in Installation to save your selection.");
-    else if (needs_upgrade) muted_wrapped("Save now to apply this selection when you install version 0.18.0 or newer.");
+    else if (needs_upgrade) muted_wrapped("Save now to apply this selection when you install version " + minimum + " or newer.");
     else if (!app.details.controller) muted_wrapped("This selection applies when you install the mod.");
     else muted_wrapped("Changes take effect the next time you launch Elite.");
 #ifdef _WIN32
@@ -842,6 +848,11 @@ void controller_section(App& app) {
     if (!app.multi) {
         ImGui::Spacing();
         heading("Setup guides");
+    }
+    if (ImGui::TextLink("Open device logs")) {
+        const auto logs = find_diagnostics(app.target);
+        if (logs.empty()) app.status_line = "Refresh the controller list to create device logs.";
+        else path_action(app, logs);
     }
     guide_link(app, "Turtle Beach VelocityOne setup", "TURTLE-BEACH.md");
     if (ImGui::GetContentRegionAvail().x > 520 * app.scale) ImGui::SameLine(0, 24 * app.scale);
@@ -861,6 +872,7 @@ void run_install(App& app, bool repair) {
     options.reset_config = app.reset;
     options.repair = repair;
     options.controller_device = app.pending_controller;
+    options.viper_group = app.pending_controller && app.pending_viper_group;
     if (!repair && !options.chain_foreign && app.details.status.proxy != "chain" &&
         app.details.status.chain_target.empty() &&
         (app.chain_dll_dirty || (app.reset && !app.chain_dll.empty() && app.chain_dll != "invalid"))) {

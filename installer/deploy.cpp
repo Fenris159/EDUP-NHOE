@@ -736,9 +736,16 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         throw std::runtime_error("No other dinput8.dll is present to chain.");
     }
 
-    if (options.controller_device && (edtrace::FlightStickForId(*options.controller_device) ||
-        edtrace::FeedbackRoutes{}.Parse(*options.controller_device)) && parse_version(payload.version) < Version{0, 18, 0, {}}) {
-        throw std::runtime_error("Select version 0.18.0 or newer to install this controller configuration.");
+    if (options.controller_device) {
+        edtrace::FeedbackRoutes routes;
+        const auto& id = *options.controller_device;
+        if (edtrace::FlightStickForId(id) || routes.Parse(id)) {
+            const bool viper = options.viper_group || edtrace::ControllerEqualsIgnoreCase(id, edtrace::kViperThrottleId) ||
+                               routes.Find(edtrace::kViperThrottleId) >= 0;
+            const std::string minimum = viper ? "0.18.1" : "0.18.0";
+            if (parse_version(payload.version) < parse_version(minimum))
+                throw std::runtime_error("Select version " + minimum + " or newer to install this controller configuration.");
+        }
     }
     const bool legacy_package = payload.files.count(legacy_config_name.data()) != 0;
     if (legacy_package && (options.reset_config || options.controller_device || options.chain_dll)) {

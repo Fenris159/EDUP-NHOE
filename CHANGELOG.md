@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.1
+
+- Add an experimental Windows profile for the WINCTRL Orion2 ViperAce Throttle Grip Metal 2.0. Route vibration to grip motor 17 on component `0xb965` with independent gain, channel weights, limits and smoothing. Keep the existing F-16 stick selection and tuning under the ViperAce EX name.
+- Check the attached component before falling back to an explicit grip name. Run discovery off the haptics worker, skip duplicate outputs and require 0.18.1 for group selections that include the new throttle.
+- Add **Open device logs** to the Windows installer. Record detection, tests, routing changes and separate force feedback errors. Rotate both device logs at 256 KiB with one previous file and expire inactive installer logs after 30 days.
+
 ## 0.18.0
 
 - Add experimental Windows routing for up to 16 selected outputs. Mix simultaneous gamepads, sticks, throttles and force feedback with per-device Ship, SRV and On foot levels, Flight / walking and All activities presets, offline selections and reconnection.

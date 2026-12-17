@@ -22,13 +22,13 @@ Use a single controller, or [combine a flight stick, throttle and gamepad](#fly-
 
 ### Windows flight controls
 
-**Expected support in 0.18.0** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+**Expected support in 0.18.1** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
 
 | Hardware | Models with profiles | Before testing |
 | --- | --- | --- |
 | **Turtle Beach** | VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck Stick | Follow the [PC mode and Flight Hangar guide](docs/TURTLE-BEACH.md). The original stick and Flightdeck Stick have separate base and grip levels. |
 | **Thrustmaster** | T.Flight HOTAS NEO and NEO X | [Install the TFHT driver and select PC mode](docs/THRUSTMASTER.md), then test grip vibration in the control panel. |
-| **WINWING** | URSA MINOR 32, Fighter and Space grips, 32 metal throttles, Orion 2 F-16 grip and F-15EX throttle | Disable SimAppPro vibration. Test each device separately before combining them. |
+| **WINWING / WINCTRL** | URSA MINOR 32, Fighter and Space grips, 32 metal throttles, Orion2 ViperAce EX stick (F-16 with Shaker Kit), ViperAce Throttle Grip Metal 2.0 and F-15EX throttle | Disable SimAppPro vibration. Test each device separately before combining them. |
 | **PXN** | 2113, 2113 Pro, 2119 Pro and F16 | Turn on the physical vibration switch if fitted. |
 | **MOZA and VPforce** | MOZA AB6, MOZA AB9 and VPforce Rhino force feedback bases | Secure the base and allow room for movement. These profiles default to a 10% combined strength limit. |
 
