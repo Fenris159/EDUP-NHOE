@@ -213,6 +213,7 @@ InputDelivery BeginInput(OnFootInputKind kind, U64 object, U32 id = 0) noexcept 
 }
 bool ForwardedRtpc(U32 parameter) noexcept {
   switch (parameter) {
+    case 570145812u:  // player_is_humanoid_srv_ship
     case 1497268741u: case 103566125u: case 3377597109u:
     case 1459991788u: case 3661999171u:
     // Locomotion, terrain & gravity
@@ -259,6 +260,7 @@ bool ForwardedSwitch(U32 group) noexcept {
 }
 bool ForwardedState(U32 group) noexcept {
   switch (group) {
+    case odyssey::kStMainGameflow:
     case 3238956108u:  // player_location (inside_docking_bay*, inside_station, outside_station, ...)
     case 1686696083u:  // OnFootLocation
     case 1141615480u:  // OnFootDeath

@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/flight_stick_models.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,8 +36,15 @@ inline bool ControllerHasPrefix(std::string_view id, std::string_view prefix) no
   return id.size() > prefix.size() && ControllerEqualsIgnoreCase(id.substr(0, prefix.size()), prefix);
 }
 
+inline const FlightStickModel* FlightStickForId(std::string_view id) noexcept {
+  if (ControllerEqualsIgnoreCase(id, kWinwingAll.id)) return &kWinwingAll;
+  for (const auto& model : kFlightStickModels)
+    if (ControllerEqualsIgnoreCase(id, model.id)) return &model;
+  return nullptr;
+}
+
 inline bool IsControllerId(std::string_view id) noexcept {
-  if (ControllerEqualsIgnoreCase(id, "auto")) return true;
+  if (ControllerEqualsIgnoreCase(id, "auto") || FlightStickForId(id)) return true;
   if (id.size() >= kControllerIdCapacity) return false;
   const auto colon = id.find(':');
   if (colon == id.npos) return false;

@@ -1,3 +1,4 @@
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/restoration_runtime.hpp"
 #include "edtrace/control.hpp"
 #include "edtrace/capture_request.hpp"
@@ -20,6 +21,7 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/gameinput_output.hpp"
 #ifndef ED_CROSSOVER_COMPAT
 #include "edtrace/dinput_ffb.hpp"
+#include "edtrace/flight_stick.hpp"
 #endif
 #include "edtrace/gameinput_release.hpp"
 #include "edtrace/gameinput_compat.hpp"
@@ -234,13 +236,16 @@ void SaveStatus() noexcept {
     const auto mac = MacOutputGetStats();
 #endif
     const char* active_output = "xinput";
-    if (routing.linux_output && routing.linux_motors) {
+    if (edtrace::routing::enabled.load()) active_output = "multi";
+    else if (routing.linux_output && routing.linux_motors) {
       active_output = routing.linux_direct_hid ? "linux-hid" : "linux-sdl";
     } else if (s.gameinput_selected) {
       active_output = s.gameinput_compat_ready ? "gameinput-compat-hid" : "gameinput";
     } else if (routing.ffb_primary && routing.ffb_active) {
       active_output = "gameinput-ffb";
 #ifndef ED_CROSSOVER_COMPAT
+    } else if (const auto* stick_route = FlightStickRoute()) {
+      active_output = stick_route;
     } else if (di_ffb.primary && di_ffb.active) {
       active_output = "dinput-ffb";
 #endif
@@ -442,7 +447,11 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
     }
     const char* route = "xinput-two-motor";
     const char* reason = "no-selected-gameinput-device";
-    if (snapshot.linux_output && snapshot.linux_motors) {
+    if (routing::enabled.load()) {
+      route = "multi";
+      reason = routing::paused ? "paused" : routing::context == 0 ? "ship" :
+               routing::context == 1 ? "srv" : routing::context == 2 ? "on-foot" : "unknown-context";
+    } else if (snapshot.linux_output && snapshot.linux_motors) {
       route = snapshot.linux_direct_hid ? "linux-hid-four-motor" :
           snapshot.linux_motors == 15 ? "linux-sdl-four-motor" : "linux-sdl-two-motor";
       reason = "saved-controller-present";
@@ -450,6 +459,9 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       route = "gameinput-ffb";
       reason = snapshot.ffb_vid_pid_fallback ? "saved-ffb-vid-pid-fallback" : "saved-ffb-device-ready";
 #ifndef ED_CROSSOVER_COMPAT
+    } else if (const auto* stick_route = FlightStickRoute()) {
+      route = stick_route;
+      reason = "saved-controller-present";
     } else if (di_ffb.primary && di_ffb.active) {
       route = "dinput-ffb";
       reason = "saved-ffb-device-ready";
@@ -513,6 +525,9 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       " handoff_error=" + std::to_string(compat.initial_failure_reason) + " hid_error=" + std::to_string(hid.error) +
       " hid_physical_product=" + std::to_string(hid.physical_product) +
       " hid_write_error=" + std::to_string(hid.last_write_error) + devices;
+    if (routing::enabled.load()) {
+      entry += " routes=" + std::to_string(routing::plan.count);
+    }
     if (entry == log.previous) return;
     std::string text;
     if (!log.entries) text = "EDUP-NHOE controller routing build=" EDUP_BUILD_IDENTITY "\n";
@@ -598,9 +613,26 @@ DWORD WINAPI Run(void*) noexcept {
     };
     sync_trigger_routing(config.trigger_handedness, true);
     const std::string_view controller_id(config.controller_device.data());
-    const std::string_view ffb_mirror_id(config.ffb_mirror_device.data());
+    std::string_view ffb_mirror_id(config.ffb_mirror_device.data());
+#ifdef ED_CROSSOVER_COMPAT
+    constexpr bool multi = false;
+#else
+    routing::Configure(config.routes);
+    const bool multi = routing::enabled.load();
+    const auto* flight_stick = FlightStickForId(controller_id);
+    std::string_view multi_di;
+    if (multi) {
+      ffb_mirror_id = {};
+      for (unsigned i = 0; i < routing::plan.count; ++i) {
+        const std::string_view id(routing::plan.rows[i].id);
+        if (IsGameInputFfbId(id)) ffb_mirror_id = id;
+        if (IsDirectInputFfbId(id)) multi_di = id;
+        if (const auto* stick = FlightStickForId(id)) flight_stick = stick;
+      }
+    }
+#endif
     const bool explicit_controller = controller_id != "auto";
-    const bool gameinput_controller = IsGameInputRumbleId(controller_id) || IsGameInputFfbId(controller_id);
+    const bool gameinput_controller = multi || IsGameInputRumbleId(controller_id) || IsGameInputFfbId(controller_id);
     const bool gameinput_ffb_mirror = !IsGameInputFfbId(controller_id) && IsGameInputFfbId(ffb_mirror_id);
     GameInputOutputConfigure(controller_id, directory);
     std::array<wchar_t,16> output_mode{};
@@ -620,7 +652,7 @@ DWORD WINAPI Run(void*) noexcept {
     GameInputOutputConfigureFfb(ffb_mirror_id, config.ffb, allow_auto_rumble);
 #ifndef ED_CROSSOVER_COMPAT
     const bool dinput_ffb_primary = IsDirectInputFfbId(controller_id);
-    const bool dinput_ffb_mirror = !dinput_ffb_primary && IsDirectInputFfbId(ffb_mirror_id);
+    const bool dinput_ffb_mirror = !multi_di.empty() || (!dinput_ffb_primary && IsDirectInputFfbId(ffb_mirror_id));
     const bool use_dinput_ffb = dinput_ffb_primary || dinput_ffb_mirror;
     if (use_dinput_ffb) {
       std::uint16_t gi_conflict_vid = 0, gi_conflict_pid = 0;
@@ -629,11 +661,11 @@ DWORD WINAPI Run(void*) noexcept {
       if (!active_gi_ffb.empty()) {
         ExtractControllerVidPid(active_gi_ffb, gi_conflict_vid, gi_conflict_pid);
       }
-      DInputFfbConfigure(dinput_ffb_primary ? controller_id : ffb_mirror_id, dinput_ffb_primary,
+      DInputFfbConfigure(dinput_ffb_primary ? controller_id : multi ? multi_di : ffb_mirror_id, dinput_ffb_primary,
                          config.ffb, gi_conflict_vid, gi_conflict_pid);
     }
 #endif
-    if (explicit_controller) controller_output_mode = "saved";
+    if (explicit_controller) controller_output_mode = multi ? "multi" : "saved";
     if (!use_gameinput) gameinput_error.store(ERROR_NOT_SUPPORTED);
     startup_stage = "xinput_backend";
     std::array<wchar_t, 32768> system{};
@@ -703,13 +735,13 @@ DWORD WINAPI Run(void*) noexcept {
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
     const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
-    const bool wwise_sources_requested = supplemental_requested || telemetry_requested;
+    const bool wwise_sources_requested = multi || supplemental_requested || telemetry_requested;
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
     // onfoot_event_trace is always the single owner of Wwise SetState
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
     if (wwise_sources_requested && targets.wwise_events_ready) {
       StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
-                          feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
+                          feedback_requested || multi, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
                           sco_requested, config.sco_strength);
       ApplyHapticsConfig(config);
       SetOnFootTriggerRouting(bindings_watcher.Routing());
@@ -820,11 +852,16 @@ DWORD WINAPI Run(void*) noexcept {
       bool ffb_connected = false;
 #ifndef ED_CROSSOVER_COMPAT
       connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
+      if (flight_stick && !multi) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config);
       ffb_connected = GameInputOutputFfbActive();
       if (use_dinput_ffb) {
         const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
         ffb_connected = ffb_connected || di_active;
         if (dinput_ffb_primary && di_active) connected = true;
+      }
+      if (multi) {
+        connected = GameInputPollRoutes(gain.enabled && output_bound && haptic_focused, DInputFfbProduct())
+                    || FlightStickRoute();
       }
 #endif
       const bool output_connected = vr_connected || connected || ffb_connected;
@@ -848,6 +885,12 @@ DWORD WINAPI Run(void*) noexcept {
       const auto now = GetTickCount64();
       TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
                          sco_allowed && feedback_ready);
+#ifndef ED_CROSSOVER_COMPAT
+      if (multi) {
+        XInputOutputMixRoutes(route_ready && haptic_focused, multi_di);
+        if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config);
+      }
+#endif
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
 #endif
@@ -1005,6 +1048,7 @@ DWORD WINAPI Run(void*) noexcept {
   GameInputOutputStop();
 #ifndef ED_CROSSOVER_COMPAT
   DInputFfbStop();
+  FlightStickStop();
 #endif
 #ifdef ED_CROSSOVER_COMPAT
   MacOutputStop();

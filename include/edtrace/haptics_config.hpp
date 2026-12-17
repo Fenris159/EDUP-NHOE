@@ -1,4 +1,5 @@
 #pragma once
+#include "edtrace/feedback_routes.hpp"
 #include "edtrace/bindings_triggers.hpp"
 #include "edtrace/comfort_limiter.hpp"
 #include "edtrace/controller_choice.hpp"
@@ -150,6 +151,18 @@ struct ScoCategoryScales {
   float disengage_jolt = 1.0f;
 };
 
+struct MotorProfile {
+  HapticFrame weights;
+  float smoothing_ms;
+  float gain = 1, minimum = 0, maximum = 1;
+};
+
+struct FlightStickConfig {
+  bool enabled = true;
+  MotorProfile base{{1, 0.1f, 0.3f, 0.3f}, 20};
+  MotorProfile grip{{0.1f, 1, 0.7f, 0.7f}, 5};
+};
+
 struct HapticsConfig {
   NativeHapticsConfig native{};
   ComfortConfig comfort{};
@@ -183,7 +196,23 @@ struct HapticsConfig {
 
   std::array<char, 16> controller_output{'a', 'u', 't', 'o', '\0'};
   std::array<char, kControllerIdCapacity> controller_device{'a', 'u', 't', 'o', '\0'};
+  FeedbackRoutes routes{};
   ForceFeedbackConfig ffb{};
+  std::array<FlightStickConfig, std::size(kFlightStickModels)> sticks = [] {
+    std::array<FlightStickConfig, std::size(kFlightStickModels)> profiles{};
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+      const auto& model = kFlightStickModels[i];
+      if (model.single()) profiles[i].grip = {{0.8f, 1, 0.7f, 0.7f}, 10};
+      if (model.winwing() && !model.single()) {
+        profiles[i].base = {{1, 0.3f, 1, 0}, 15};
+        profiles[i].grip = {{0.3f, 1, 0, 1}, 10};
+      } else if (model.winwing() && model.product >= 0xbc27 && model.product <= 0xbc2c) {
+        const bool left = model.product % 2 != 0;
+        profiles[i].grip.weights = {0.8f, 1, left ? 1.0f : 0.0f, left ? 0.0f : 1.0f};
+      }
+    }
+    return profiles;
+  }();
   std::array<char, kControllerIdCapacity> ffb_mirror_device{'n', 'o', 'n', 'e', '\0'};
   std::array<char, kProxyChainPathCapacity> proxy_chain_dll{'n', 'o', 'n', 'e', '\0'};
   bool telemetry_publish_events = false;

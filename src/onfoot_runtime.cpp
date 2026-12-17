@@ -1,3 +1,4 @@
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/onfoot_runtime.hpp"
 #include "edtrace/odyssey_haptics_catalog.hpp"
 #include "edtrace/xinput_output.hpp"
@@ -231,7 +232,35 @@ void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   SetShipWeaponFeedbackStrength(config.ship_combat_enabled ? config.ship_combat_strength : 0.0f);
   SetScoFeedbackStrength(config.sco_enabled ? config.sco_strength : 0.0f);
 }
+static void ObserveContext(const OnFootInput& input) {
+  using namespace routing;
+  int next = context;
+  if (input.kind == OnFootInputKind::Parameter && input.result == 1 && input.id == 570145812u) {
+    if (input.value == 0) next = 2;
+    if (input.value == 1) next = 1;
+    if (input.value == 2) next = 0;
+  } else if (input.kind == OnFootInputKind::State && input.result == 1) {
+    if (input.id == odyssey::kStMainGameflow) {
+      if (input.state == odyssey::kStMainGameflowGame) paused = false;
+      else if (odyssey::IsCameraMuteTrackedState(input.id,input.state) ||
+               input.state == odyssey::kStMainGameflowPause) paused = true;
+      if (input.state == odyssey::kStMainGameflowMenu) next = -1;
+    } else if (input.id == odyssey::kStOnFootLocation && input.state) {
+      if (input.state != odyssey::kStNotOnFoot) next = 2;
+      else if (context == 2) next = -1;
+    }
+  } else if (input.kind == OnFootInputKind::Post && input.playing) {
+    switch (input.id) {
+      case 222914603u: case 2237272529u: next = 1; break; // Ship/Foot to Buggy
+      case 2915967545u: case 3429838343u: case 323703240u: case 2631541530u: next = 0; break;
+      case 3960764619u: case 1245033695u: next = 2; break;
+    }
+  }
+  context = next;
+}
+
 void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready) noexcept {
+  for (auto& frame : routing::categories) frame = {};
   if (!configured.load(std::memory_order_acquire)) {
     XInputOutputSetOnFootFrame(travel,HapticNonzero(travel));
     return;
@@ -255,6 +284,7 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   OnFootInput input{}; std::uint64_t admitted = 0, sco_admitted = 0;
   for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) &&
        Pop(input,admitted,sco_admitted); ++consumed) {
+    if (routing::enabled.load()) ObserveContext(input);
     if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent) {
       engine.Accept(input, ready && admitted == current_activity);
       if (track_telemetry && input.kind == OnFootInputKind::Post) {
@@ -305,13 +335,16 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   // A ship voice with unresolved calls can have a release in flight. Other
   // emitters remain audible after the completed results have been drained.
   const auto onfoot_frame = use_config_masters ?
-      engine.Sample(now) : HapticScale(engine.Sample(now),strength);
+      engine.Sample(now, routing::enabled.load() ? routing::categories : nullptr) : HapticScale(engine.Sample(now),strength);
   const auto ship_frame = ship_ready ?
       (use_config_masters ? ship_engine.Sample(now,&ShipCallPending)
                           : HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength)) : HapticFrame{};
   const auto sco_frame = sco_ready ?
       (use_config_masters ? sco_engine.Sample(now)
                           : HapticScale(sco_engine.Sample(now),sco_strength)) : HapticFrame{};
+  routing::categories[0] = HapticMaximum(routing::categories[0], sco_frame);
+  routing::categories[1] = HapticMaximum(routing::categories[1], ship_frame);
+  routing::categories[3] = HapticMaximum(routing::categories[3], travel);
   const auto frame = HapticMaximum(HapticMaximum(onfoot_frame,ship_frame),sco_frame);
   if (HapticNonzero(frame)) output_frames.fetch_add(1,std::memory_order_relaxed);
   XInputOutputSetOnFootFrame(HapticMaximum(frame, travel), ready || ship_ready || sco_ready || HapticNonzero(travel));

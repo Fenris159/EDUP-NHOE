@@ -1,5 +1,6 @@
 #include "ui.hpp"
 #include "controller.hpp"
+#include "edtrace/feedback_routes.hpp"
 #include "edtrace/proxy_chain.hpp"
 #include "installer_fonts.hpp"
 #ifndef _WIN32
@@ -114,6 +115,7 @@ struct App {
     float scale = 1.0f;
     ImFont* title = nullptr;
     ImFont* body = nullptr;
+    ImFont* section = nullptr;
     std::future<Finish> job;
     std::vector<Candidate> candidates;
     Candidate target;
@@ -147,6 +149,9 @@ struct App {
     std::optional<std::string> pending_controller;
     std::string controller_id = "auto";
     bool controllers_scanned = false;
+    edtrace::FeedbackRoutes routes{};
+    bool multi = false;
+    bool effects = false;
 
     template<class Work>
     void run(std::string message, Work work) {
@@ -173,6 +178,11 @@ struct App {
         details = std::move(readback);
         pending_controller.reset();
         controller_id = details.controller.value_or("auto");
+#ifdef _WIN32
+        multi = routes.Parse(controller_id);
+        if (multi) controller_id = "auto";
+        else routes = {};
+#endif
         path = utf8(target.game);
         openxr = details.openxr;
         account = details.accounts.size() == 1 ? 0 : -1;
@@ -319,9 +329,9 @@ App& instance() {
 }
 
 void heading(const char* text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, blue);
+    ImGui::PushFont(instance().section);
     ImGui::TextUnformatted(text);
-    ImGui::PopStyleColor();
+    ImGui::PopFont();
 }
 
 void wrapped(std::string_view text) {
@@ -332,7 +342,9 @@ void wrapped(std::string_view text) {
 
 void muted_wrapped(std::string_view text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    wrapped(text);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(715 * instance().scale, ImGui::GetContentRegionAvail().x));
+    ImGui::TextUnformatted(text.data(), text.data() + text.size());
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
 }
 
@@ -382,21 +394,37 @@ void guides_section(App& app) {
     wrapped("Set up Bluetooth HID access and map the four rear paddles in Steam.");
     ImGui::Spacing();
 #endif
+    const bool columns = ImGui::GetContentRegionAvail().x >= 750 * app.scale &&
+        ImGui::BeginTable("Guides", 2, ImGuiTableFlags_BordersInnerV);
+    if (columns) ImGui::TableNextColumn();
     heading("Installation guides");
+    muted_wrapped("Choose your platform to open the guide on GitHub.");
     guide_link(app, "Linux and Proton", "INSTALL-LINUX.txt");
     guide_link(app, "Windows", "INSTALL-WINDOWS.txt");
     guide_link(app, "macOS and CrossOver", "INSTALL-MAC.txt");
     ImGui::Spacing();
-    heading("Setup and troubleshooting");
-    guide_link(app, "OpenXR registration", "OPENXR.txt");
-    guide_link(app, "Testing and diagnostics", "TESTING.md");
+    if (columns) ImGui::TableNextColumn();
+    heading("Controller guides");
+    muted_wrapped("Check compatibility, device modes and motor settings.");
     guide_link(app, "Four-motor controller support", "FOUR-MOTOR-RESTORATION.md");
+    guide_link(app, "Turtle Beach VelocityOne setup (Windows)", "TURTLE-BEACH.md");
+    guide_link(app, "Thrustmaster flight stick setup (Windows)", "THRUSTMASTER.md");
+    if (columns) ImGui::EndTable();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    heading("Troubleshooting");
+    guide_link(app, "Testing and diagnostics", "TESTING.md");
+    guide_link(app, "OpenXR registration", "OPENXR.txt");
 }
 
 void game_section(App& app) {
-    heading("Game installation");
+    heading("Game folder");
+    muted_wrapped("Choose the Live installation of Elite Dangerous. Legacy is unsupported.");
     auto label = app.target.game.empty() ? "Choose a detected installation" : app.target.source;
     ImGui::SetNextItemWidth(-1);
+    ImGui::BeginDisabled(app.candidates.empty());
+    if (app.candidates.empty()) label = "No game detected";
     if (ImGui::BeginCombo("##detected", label.c_str())) {
         for (std::size_t i = 0; i < app.candidates.size(); ++i) {
             const auto& candidate = app.candidates[i];
@@ -416,11 +444,13 @@ void game_section(App& app) {
         }
         ImGui::EndCombo();
     }
+    ImGui::EndDisabled();
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##folder", "Enter the Elite Dangerous folder", &app.path,
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         app.choose_game(fs::u8path(app.path));
     }
+    if (!app.path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", app.path.c_str());
     if (ImGui::Button("Browse…")) {
 #ifdef _WIN32
         try {
@@ -450,9 +480,11 @@ void game_section(App& app) {
 #endif
     }
     ImGui::SameLine();
+    ImGui::BeginDisabled(app.path.empty() || app.path == utf8(app.target.game));
     if (ImGui::Button("Use folder")) {
         app.choose_game(fs::u8path(app.path));
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Rescan")) {
         app.scan(false);
@@ -523,7 +555,9 @@ void package_section(App& app) {
             app.package_hash = app.bundled_hash;
         }
     }
+    ImGui::Spacing();
     ImGui::Checkbox("Include preview releases", &app.previews);
+    if (ImGui::GetContentRegionAvail().x >= 475 * app.scale) ImGui::SameLine();
     if (ImGui::Button("Check GitHub for updates")) {
         std::string version = app.bundled_version.empty() ? "0.0.0" : app.bundled_version;
         for (const auto& value : {app.package_version, app.details.status.version}) {
@@ -564,10 +598,10 @@ void controller_section(App& app) {
             return [found = std::move(found)](App& a) mutable {
                 a.controllers = std::move(found);
                 if (a.controllers.empty()) {
-                    a.status_line = "No selectable vibration controllers found.";
+                    a.status_line = "Connect a controller with vibration support, then choose Refresh.";
                 } else {
 #ifdef _WIN32
-                    a.status_line = "Test vibration directly in Automatic mode, or select a specific controller below.";
+                    a.status_line = "Choose Test to send a short vibration to a connected device.";
 #else
                     a.status_line = a.controllers.size() == 1
                         ? "Test vibration directly in Automatic mode, or select a specific controller below."
@@ -588,7 +622,7 @@ void controller_section(App& app) {
         if (!choice.motors) return choice.name;
         unsigned count = 0;
         for (unsigned motor : {1u, 2u, 4u, 8u}) count += (choice.motors & motor) != 0;
-        return choice.name + " (" + std::to_string(count) + " motors)";
+        return choice.name + " (" + std::to_string(count) + (count == 1 ? " motor)" : " motors)");
     };
     const auto find_choice = [&] {
         return std::find_if(app.controllers.begin(), app.controllers.end(), [&](const auto& choice) {
@@ -600,54 +634,189 @@ void controller_section(App& app) {
     const auto current = app.controller_id == "auto" ? automatic :
         (selected != app.controllers.end() ? label(*selected) : "Saved controller (unavailable)");
 
-    ImGui::BeginDisabled(app.job.valid());
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##controller", current.c_str())) {
-        if (ImGui::Selectable(automatic, app.controller_id == "auto")) app.controller_id = "auto";
-        for (const auto& choice : app.controllers) {
-            ImGui::PushID(choice.id.c_str());
-            if (ImGui::Selectable(label(choice).c_str(), app.controller_id == choice.id)) app.controller_id = choice.id;
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    const bool available = find_choice() != app.controllers.end();
-#ifdef _WIN32
-    const bool has_rumble = std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
-        return (c.motors & 3u) != 0;
-    });
-    const bool can_test = available || (app.controller_id == "auto" && has_rumble);
-#else
-    const bool can_test = available || (app.controller_id == "auto" && app.controllers.size() == 1);
-#endif
-    if (ImGui::Button("Refresh")) refresh();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!can_test);
-    if (ImGui::Button("Test vibration")) {
+    const auto test = [&](const std::string& id) {
         app.run("Sending a short vibration pulse…",
-                [file = app.package, hash = app.package_hash, id = app.controller_id]() -> Finish {
+                [file = app.package, hash = app.package_hash, id]() -> Finish {
             auto result = test_controller(file, hash, id);
             return [result = std::move(result)](App& a) {
                 for (auto& choice : a.controllers) {
                     if (choice.id == result.id) choice.motors = result.motors;
                 }
-                a.status_line = "Test pulse sent. Check which controller vibrated.";
+                if (const auto* model = edtrace::FlightStickForId(result.id)) {
+                    if (model == &edtrace::kWinwingAll)
+                        a.status_line = "Tested matching WINWING devices in sequence. Check each grip.";
+                    else if (model->neo())
+                        a.status_line = "Requested one NEO pulse. Confirm you felt it in the grip before saving.";
+                    else if (model->single())
+                        a.status_line = "Sent one pulse. Check for vibration in the grip.";
+                    else
+                        a.status_line = model->winwing() ? "Check for two pulses, left throttle first, then right."
+                            : "Sent two pulses. Check whether you felt the base first, then the grip.";
+                } else
+                    a.status_line = "Test pulse sent. Check which controller vibrated.";
             };
         });
+    };
+    bool available = selected != app.controllers.end();
+    ImGui::BeginDisabled(app.job.valid());
+#ifdef _WIN32
+    if (ImGui::RadioButton("One device", !app.multi)) app.multi = false;
+    if (ImGui::GetContentRegionAvail().x >= 390 * app.scale) ImGui::SameLine();
+    if (ImGui::RadioButton("Multiple devices (experimental)", app.multi)) {
+        app.multi = true;
+        if (!app.routes.count) app.routes.Add(app.controller_id);
     }
-    ImGui::EndDisabled();
-    const bool fits = ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("Refresh  Test vibration  Save selection").x +
-                      6 * ImGui::GetStyle().FramePadding.x + 2 * ImGui::GetStyle().ItemSpacing.x;
-    if (fits) ImGui::SameLine();
-    ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
-                         (app.controller_id != "auto" && !available));
-    if (primary("Save selection")) {
-        if (!app.details.controller) {
-            app.pending_controller = app.controller_id;
-            app.warning = false;
-            app.status_line = "Selection will be written to nhoe.ini when you install.";
+    const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 80 * app.scale);
+    if (ImGui::Button("Refresh")) refresh();
+    if (app.multi) {
+        auto& routes = app.routes;
+        if (ImGui::Button("Select all compatible")) {
+            for (const auto& c : app.controllers)
+                if (edtrace::FlightStickForId(c.id)) routes.Add(c.id);
+            for (const auto& c : app.controllers) routes.Add(c.id);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) routes = {};
+        if (ImGui::GetContentRegionAvail().x >= 550 * app.scale) ImGui::SameLine(right - 214 * app.scale);
+        if (ImGui::RadioButton("By activity", !app.effects)) app.effects = false;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("By effect", app.effects)) app.effects = true;
+        const char* labels[] = {"Ship", "SRV", "On foot", "Native", "Movement", "Weapons", "Impacts", "Other"};
+        const int first = app.effects ? 3 : 0;
+        const int end = app.effects ? 8 : 3;
+        const bool wide = ImGui::GetContentRegionAvail().x >= (app.effects ? 875 : 690) * app.scale;
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8 * app.scale, 5 * app.scale));
+        const bool table = wide && ImGui::BeginTable("Device mix", end - first + 2, ImGuiTableFlags_RowBg);
+        if (table) {
+            ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 3.2f);
+            for (int k = first; k < end; ++k) ImGui::TableSetupColumn(labels[k], ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthFixed, 66 * app.scale);
+            ImGui::TableHeadersRow();
+        }
+        const auto device = [&](std::string id, const std::string& name, bool online) {
+            ImGui::PushID(id.c_str());
+            if (table) ImGui::TableNextColumn();
+            else ImGui::Separator();
+            int index = routes.Find(id);
+            bool selected = index >= 0;
+            if (ImGui::Checkbox("##use", &selected)) {
+                if (!selected) {
+                    std::move(routes.rows + index + 1, routes.rows + routes.count, routes.rows + index);
+                    --routes.count;
+                    index = -1;
+                } else if (routes.Add(id)) index = routes.Find(id);
+                else {
+                    app.warning = true;
+                    app.status_line = "Check for a duplicate output, a second FFB device on the same API, or the 16-device limit.";
+                }
+            }
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            wrapped(name);
+            if (const auto* model = edtrace::FlightStickForId(id); model && online) {
+                if (model->winwing()) muted_wrapped("Disable SimAppPro vibration before use.");
+                if (model->pxn()) muted_wrapped("Turn on the vibration switch if fitted.");
+            }
+            for (int k = first; k < end; ++k) {
+                if (table) ImGui::TableNextColumn();
+                if (index < 0) continue;
+                ImGui::PushID(k);
+                ImGui::SetNextItemWidth(table ? -1 : ImGui::GetContentRegionAvail().x * 0.58f);
+                ImGui::SliderInt(table ? "##level" : labels[k], &routes.rows[index].gain[k], 0, 100,
+                                 "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::PopID();
+            }
+            if (table) ImGui::TableNextColumn();
+            if (online && ImGui::Button("Test")) test(id);
+            ImGui::PopID();
+        };
+        for (const auto& c : app.controllers)
+            if (c.id != edtrace::kWinwingAll.id)
+                device(c.id, c.motors & edtrace::kControllerMotorFfb ? label(c) : c.name, true);
+        for (unsigned i = 0; i < routes.count;) {
+            const std::string id(routes.rows[i].id);
+            if (std::none_of(app.controllers.begin(), app.controllers.end(), [&](const auto& c) { return c.id == id; })) {
+                const auto* model = edtrace::FlightStickForId(id);
+                device(id, "Offline - " + (model ? std::string(model->name) : id.substr(0, 8) + "..." + id.substr(id.size()-6)), false);
+                if (routes.Find(id) < 0) continue;
+            }
+            ++i;
+        }
+        if (table) ImGui::EndTable();
+        ImGui::PopStyleVar();
+        if (!routes.count) muted_wrapped("Select devices to set their vibration levels.");
+        if (!app.effects) {
+            ImGui::BeginDisabled(!routes.count);
+            if (ImGui::Button("Flight / walking")) {
+                for (unsigned i = 0; i < routes.count; ++i) {
+                    auto& row = routes.rows[i];
+                    const bool pad = edtrace::IsGameInputRumbleId(row.id);
+                    row.gain[0] = pad ? 0 : 100;
+                    row.gain[1] = row.gain[2] = pad ? 100 : 0;
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("All activities"))
+                for (unsigned i = 0; i < routes.count; ++i) std::fill_n(routes.rows[i].gain, 3, 100);
+            ImGui::EndDisabled();
+            muted_wrapped("Flight / walking waits for Elite to report your activity. Pads handle SRV and on-foot play.");
         } else {
-            app.run("Saving controller selection…", [target = app.target, id = app.controller_id]() -> Finish {
+            muted_wrapped("Native adjusts Elite’s combined vibration. The other levels adjust effects added by the mod.");
+        }
+        muted_wrapped("Selected devices play together. Set a level to 0% to mute it.");
+        ImGui::Separator();
+    }
+#endif
+    if (!app.multi) {
+        muted_wrapped("Choose Automatic for your primary gamepad or select a specific device.");
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##controller", current.c_str())) {
+            if (ImGui::Selectable(automatic, app.controller_id == "auto")) app.controller_id = "auto";
+            for (const auto& choice : app.controllers) {
+                ImGui::PushID(choice.id.c_str());
+                if (ImGui::Selectable(label(choice).c_str(), app.controller_id == choice.id)) app.controller_id = choice.id;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        available = find_choice() != app.controllers.end();
+#ifdef _WIN32
+        const bool has_rumble = std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
+            return edtrace::IsGameInputRumbleId(c.id) && (c.motors & 3u) != 0;
+        });
+        const bool can_test = available || (app.controller_id == "auto" && has_rumble);
+#else
+        const bool can_test = available || (app.controller_id == "auto" && app.controllers.size() == 1);
+#endif
+#ifdef _WIN32
+        if (const auto* model = edtrace::FlightStickForId(app.controller_id)) {
+            if (model->winwing()) muted_wrapped("Disable SimAppPro vibration before testing or playing.");
+            if (model->pxn()) muted_wrapped("Turn on the stick's vibration switch if fitted.");
+        }
+#endif
+#ifndef _WIN32
+        if (ImGui::Button("Refresh")) refresh();
+        ImGui::SameLine();
+#endif
+        ImGui::BeginDisabled(!can_test);
+        if (ImGui::Button("Test vibration")) test(app.controller_id);
+        ImGui::EndDisabled();
+        if (ImGui::GetContentRegionAvail().x >= 415 * app.scale) ImGui::SameLine();
+    }
+    const bool needs_upgrade = (app.multi || edtrace::FlightStickForId(app.controller_id)) &&
+        (!app.details.status.receipt || parse_version(app.details.status.version) < Version{0, 18, 0, {}});
+    ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
+                         (app.multi ? !app.routes.count : app.controller_id != "auto" && !available));
+    if (primary("Save selection")) {
+        const auto selection = app.multi ? app.routes.Encode() : app.controller_id;
+        if (!app.details.controller || needs_upgrade) {
+            app.pending_controller = selection;
+            app.warning = false;
+            app.status_line = needs_upgrade ? "Selection queued. Install version 0.18.0 or newer to apply it."
+                                            : "Selection will be written to nhoe.ini when you install.";
+        } else {
+            app.run("Saving controller selection…", [target = app.target, id = selection]() -> Finish {
                 save_controller(target.game, id);
                 return [id](App& a) {
                     a.details.controller = id;
@@ -659,17 +828,24 @@ void controller_section(App& app) {
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    ImGui::Spacing();
-    if (!app.details.live) wrapped("Select your game folder in Installation to save a controller.");
-    else if (!app.details.controller) wrapped("Save your selection here, then install from the Installation tab.");
-    else wrapped("Save updates nhoe.ini for the selected game folder.");
-    ImGui::Spacing();
+    if (ImGui::GetContentRegionAvail().x > 740 * app.scale) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    }
+    if (!app.details.live || app.path != utf8(app.target.game)) muted_wrapped("Confirm the game folder in Installation to save your selection.");
+    else if (needs_upgrade) muted_wrapped("Save now to apply this selection when you install version 0.18.0 or newer.");
+    else if (!app.details.controller) muted_wrapped("This selection applies when you install the mod.");
+    else muted_wrapped("Changes take effect the next time you launch Elite.");
 #ifdef _WIN32
-    muted_wrapped("Leave Automatic selected for single-gamepad setups and Steam Input. Save a specific "
-                  "controller when multiple devices are connected, or to route haptics to a rumble flight "
-                  "stick, racing wheel, or Force Feedback controller. Force Feedback output starts capped "
-                  "at 30% strength and can be tuned or mirrored alongside a gamepad under [ForceFeedback] "
-                  "in nhoe.ini.");
+    if (app.multi) muted_wrapped("This replaces the force feedback mirror. Use one force feedback device per API.");
+    else muted_wrapped("Force feedback defaults to a 30% limit. Adjust it in nhoe.ini.");
+    if (!app.multi) {
+        ImGui::Spacing();
+        heading("Setup guides");
+    }
+    guide_link(app, "Turtle Beach VelocityOne setup", "TURTLE-BEACH.md");
+    if (ImGui::GetContentRegionAvail().x > 520 * app.scale) ImGui::SameLine(0, 24 * app.scale);
+    guide_link(app, "Thrustmaster flight stick setup", "THRUSTMASTER.md");
 #else
     muted_wrapped("Automatic follows XInput slot 0. Save a physical controller to drive it directly through "
                   "SDL2 alongside Steam Input.");
@@ -718,9 +894,6 @@ void launch_section(App& app) {
 #ifndef _WIN32
     heading("Steam launch options");
     ImGui::Checkbox("SteamVR companion", &app.vr);
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    muted_wrapped("Check only for SteamVR VR controller haptics.");
     muted_wrapped("Starts the native Linux SteamVR bridge alongside Proton so VR controllers vibrate. "
                   "Leave unchecked for gamepad play (including saved controllers from the Controller tab) "
                   "or OpenXR-only VR (WiVRn, Monado, OpenComposite).");
@@ -771,7 +944,9 @@ void launch_section(App& app) {
     }
 #else
     heading("SteamVR");
-    wrapped("SteamVR starts its companion when you launch Elite with a headset.");
+    muted_wrapped("The companion starts automatically when you launch Elite with a headset.");
+    ImGui::Spacing();
+    ImGui::Separator();
 #endif
     ImGui::Spacing();
     heading("OpenXR");
@@ -783,10 +958,10 @@ void launch_section(App& app) {
                   "Adds a per-user OpenXR API layer without changing your runtime or bindings. "
                   "Leave unchecked for gamepad play or SteamVR.");
 #else
-    muted_wrapped("Check only if you play Elite in VR through an OpenXR frontend "
-                  "(such as OpenComposite) and want VR controller haptics. "
-                  "Adds a per-user OpenXR API layer without changing your runtime or bindings. "
-                  "Leave unchecked for gamepad play, SteamVR, or native Meta/Oculus VR.");
+    muted_wrapped("Enable this for VR controller vibration through OpenXR tools such as OpenComposite. "
+                  "Leave it off for gamepads, SteamVR and native Meta or Oculus VR.");
+    muted_wrapped("Registration adds an OpenXR layer for your account. It keeps your runtime and bindings intact.");
+    if (!app.details.status.receipt) muted_wrapped("Your choice takes effect when you install the mod.");
 #endif
     if (app.details.status.receipt && app.details.live && app.openxr != registered &&
         ImGui::Button(app.openxr ? "Register OpenXR" : "Remove OpenXR registration")) {
@@ -924,12 +1099,13 @@ void actions(App& app) {
         (app.foreign_action == ForeignAction::Chain && status.can_chain_foreign) ||
         (app.foreign_action == ForeignAction::Replace && status.can_replace_foreign);
     ImGui::BeginDisabled(!app.details.live || app.package_version.empty() || !foreign_ready);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(19 * app.scale, 10 * app.scale));
     if (primary(install_label)) {
         run_install(app, false);
     }
+    ImGui::PopStyleVar();
     ImGui::EndDisabled();
     if (status.receipt) {
-        ImGui::SameLine();
         if (ImGui::Button("Verify files")) {
             app.run("Checking installed files…", [game = app.target.game]() -> Finish {
                 const auto problems = verify_install(game);
@@ -967,18 +1143,18 @@ void actions(App& app) {
         }
     }
     if (!app.target.game.empty()) {
-        if (ImGui::SmallButton("Game folder")) {
+        ImGui::Spacing();
+        if (ImGui::TextLink("Open game folder")) {
             path_action(app, app.target.game);
         }
         if (app.details.has_config) {
             ImGui::SameLine();
-            if (ImGui::SmallButton("Open nhoe.ini")) {
+            if (ImGui::TextLink("Open nhoe.ini")) {
                 path_action(app, app.target.game / "nhoe.ini");
             }
         }
         if (!app.details.diagnostics.empty()) {
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Diagnostics")) {
+            if (ImGui::TextLink("Open diagnostics")) {
                 path_action(app, app.details.diagnostics);
             }
         }
@@ -992,11 +1168,13 @@ void installation_section(App& app) {
         ImGui::TableSetupColumn("Game and package", ImGuiTableColumnFlags_WidthStretch, 1.6f);
         ImGui::TableSetupColumn("Mod actions", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
     }
     ImGui::BeginDisabled(app.job.valid());
     game_section(app);
     ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
     package_section(app);
     ImGui::EndDisabled();
     if (columns) {
@@ -1004,11 +1182,34 @@ void installation_section(App& app) {
     } else {
         ImGui::Spacing();
         ImGui::Separator();
+        ImGui::Spacing();
     }
-    heading("Mod actions");
+    heading(app.details.status.receipt ? "Manage installation" : "Installation summary");
+    const bool folder_ready = app.details.live && app.path == utf8(app.target.game);
+    const auto summary = [](const char* label, const char* value, bool ready) {
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine(0, 112 * instance().scale - ImGui::GetItemRectSize().x);
+        ImGui::PushStyleColor(ImGuiCol_Text, ready ? blue : amber);
+        wrapped(value);
+        ImGui::PopStyleColor();
+    };
+    summary("Game", folder_ready ? "Live" : "Select a folder", folder_ready);
+    summary("Package", app.package_version.empty() ? "Select a ZIP" : app.package_version.c_str(), !app.package_version.empty());
+    const std::string_view output = app.pending_controller ? *app.pending_controller :
+                                    app.details.controller ? std::string_view(*app.details.controller) : "auto";
+    summary("Controller", output == "auto" ? "Automatic" :
+            output.find('|') != std::string::npos ? "Multiple devices" : "Selected device", true);
+    summary("OpenXR", app.openxr ? "Enabled" : "Off", true);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
     ImGui::BeginDisabled(app.job.valid() || (!app.target.game.empty() && app.path != utf8(app.target.game)));
     actions(app);
     ImGui::EndDisabled();
+    if (!app.details.status.receipt) {
+        ImGui::Spacing();
+        muted_wrapped("Use Controller to choose where you feel vibration. For VR, review Launch setup before installing.");
+    }
 #ifndef _WIN32
     ImGui::Spacing();
     ImGui::Separator();
@@ -1168,15 +1369,19 @@ void apply_style_and_fonts(App& app, float scale) {
     app.scale = scale;
     auto& io = ImGui::GetIO();
     io.Fonts->Clear();
-    app.body = installer_font(17 * scale, font_data::regular, sizeof(font_data::regular));
+    app.section = installer_font(22 * scale, font_data::bold, sizeof(font_data::bold));
+    app.body = installer_font(18 * scale, font_data::regular, sizeof(font_data::regular));
     app.title = installer_font(32 * scale, font_data::bold, sizeof(font_data::bold));
     auto& style = ImGui::GetStyle();
     style = ImGuiStyle();
     ImGui::StyleColorsDark(&style);
-    style.WindowPadding = ImVec2(20, 16);
-    style.FramePadding = ImVec2(10, 6);
-    style.ItemSpacing = ImVec2(8, 8);
-    style.CellPadding = ImVec2(12, 6);
+    style.WindowPadding = ImVec2(24, 20);
+    style.FramePadding = ImVec2(13, 7);
+    style.ItemSpacing = ImVec2(10, 10);
+    style.CellPadding = ImVec2(16, 6);
+    style.TabBarOverlineSize = 3;
+    style.TabRounding = 3;
+    style.GrabMinSize = 11;
     style.WindowRounding = 0;
     style.ChildRounding = 5;
     style.FrameRounding = 4;
@@ -1192,7 +1397,11 @@ void apply_style_and_fonts(App& app, float scale) {
     style.Colors[ImGuiCol_FrameBg] = background;
     style.Colors[ImGuiCol_FrameBgHovered] = surface;
     style.Colors[ImGuiCol_FrameBgActive] = line;
-    style.Colors[ImGuiCol_Button] = surface;
+    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.21f, 0.49f, 0.61f, 1);
+    style.Colors[ImGuiCol_SliderGrabActive] = amber;
+    style.Colors[ImGuiCol_TableHeaderBg] = background;
+    style.Colors[ImGuiCol_TableRowBgAlt] = ImVec4(0.5f, 0.8f, 1, 0.045f);
+    style.Colors[ImGuiCol_Button] = ImVec4(0.15f, 0.224f, 0.294f, 1);
     style.Colors[ImGuiCol_ButtonHovered] = line;
     style.Colors[ImGuiCol_ButtonActive] = line;
     style.Colors[ImGuiCol_Header] = surface;
@@ -1203,10 +1412,10 @@ void apply_style_and_fonts(App& app, float scale) {
     style.Colors[ImGuiCol_Tab] = background;
     style.Colors[ImGuiCol_TabHovered] = line;
     style.Colors[ImGuiCol_TabSelected] = surface;
-    style.Colors[ImGuiCol_TabSelectedOverline] = blue;
+    style.Colors[ImGuiCol_TabSelectedOverline] = amber;
     style.Colors[ImGuiCol_TabDimmed] = background;
     style.Colors[ImGuiCol_TabDimmedSelected] = surface;
-    style.Colors[ImGuiCol_TabDimmedSelectedOverline] = blue;
+    style.Colors[ImGuiCol_TabDimmedSelectedOverline] = amber;
     style.Colors[ImGuiCol_NavCursor] = amber;
     style.ScaleAllSizes(scale);
 }
@@ -1246,11 +1455,25 @@ void render_ui() {
     ImGui::SetNextWindowSize(screen->WorkSize);
     ImGui::Begin("EDUP-NHOE", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushFont(app.body);
+    const auto origin = ImGui::GetCursorScreenPos();
+    constexpr int pulse[] = {4, 12, 22, 10, 32, 19, 8, 15, 5};
+    for (int i = 0; i < 9; ++i) {
+        const float x = origin.x + (2 + i * 5) * app.scale;
+        ImGui::GetWindowDrawList()->AddLine({x, origin.y + (16 - pulse[i] * 0.5f) * app.scale},
+            {x, origin.y + (16 + pulse[i] * 0.5f) * app.scale},
+            ImGui::GetColorU32(i == 4 ? amber : blue), 3 * app.scale);
+    }
+    ImGui::Dummy({46 * app.scale, 32 * app.scale});
+    ImGui::SameLine();
     ImGui::PushFont(app.title);
     ImGui::TextUnformatted("EDUP-NHOE");
     ImGui::PopFont();
-    ImGui::TextUnformatted("Haptics installer for Elite Dangerous");
-    ImGui::PushFont(app.body);
+    if (ImGui::GetContentRegionAvail().x > 530 * app.scale) {
+        ImGui::SameLine(0, 18 * app.scale);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 9 * app.scale);
+    }
+    ImGui::TextDisabled("Haptics installer for Elite Dangerous");
     ImGui::Spacing();
     const auto line_height = ImGui::GetTextLineHeight();
     const auto status_height = std::clamp(ImGui::CalcTextSize(app.status_line.c_str(), nullptr, false,
@@ -1258,21 +1481,21 @@ void render_ui() {
     const ImVec2 tab_body(0, -status_height - 2 * ImGui::GetStyle().ItemSpacing.y - 2);
     if (ImGui::BeginTabBar("Installer sections", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (ImGui::BeginTabItem("Installation")) {
-            if (ImGui::BeginChild("Installation controls", tab_body)) {
+            if (ImGui::BeginChild("Installation controls", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
                 installation_section(app);
             }
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Controller")) {
-            if (ImGui::BeginChild("Controller controls", tab_body)) {
+            if (ImGui::BeginChild("Controller controls", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
                 controller_section(app);
             }
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Launch setup")) {
-            if (ImGui::BeginChild("Launch controls", tab_body)) {
+            if (ImGui::BeginChild("Launch controls", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
                 ImGui::BeginDisabled(app.job.valid() || (!app.target.game.empty() && app.path != utf8(app.target.game)));
                 launch_section(app);
                 ImGui::EndDisabled();
@@ -1281,7 +1504,7 @@ void render_ui() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Guides")) {
-            if (ImGui::BeginChild("Guide links", tab_body)) {
+            if (ImGui::BeginChild("Guide links", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
                 guides_section(app);
             }
             ImGui::EndChild();
@@ -1290,12 +1513,14 @@ void render_ui() {
         ImGui::EndTabBar();
     }
     ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, background);
     if (ImGui::BeginChild("Installer status", ImVec2(0, 0))) {
         ImGui::PushStyleColor(ImGuiCol_Text, app.warning ? amber : blue);
         wrapped(app.status_line);
         ImGui::PopStyleColor();
     }
     ImGui::EndChild();
+    ImGui::PopStyleColor();
     dialogs(app);
     ImGui::PopFont();
     ImGui::End();

@@ -28,6 +28,11 @@ inline bool DecodeDirectInputFfbId(std::string_view id, GUID& out) noexcept {
   return true;
 }
 
+inline DWORD DirectInputUsbProduct(const GUID& guid) noexcept {
+  constexpr unsigned char tail[8] = {0, 0, 'P', 'I', 'D', 'V', 'I', 'D'};
+  return !guid.Data2 && !guid.Data3 && std::memcmp(guid.Data4, tail, sizeof(tail)) == 0 ? guid.Data1 : 0;
+}
+
 struct DInputFfbStats {
   bool configured = false;
   bool primary = false;
@@ -47,6 +52,7 @@ DWORD DInputFfbStartControlled(DInput8CreateFn factory, HWND fixture_hwnd) noexc
 void DInputFfbPublish(HapticFrame frame) noexcept;
 bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept;
 void DInputFfbStop() noexcept;
+DWORD DInputFfbProduct() noexcept;
 bool DInputFfbActive() noexcept;
 DInputFfbStats DInputFfbGetStats() noexcept;
 

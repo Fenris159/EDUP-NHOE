@@ -3,6 +3,7 @@
 #endif
 
 #include "edtrace/dinput_ffb.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include <dinput.h>
 #include <array>
 #include <atomic>
@@ -72,6 +73,7 @@ bool started = false;
 
 IDirectInput8W* di8 = nullptr;
 IDirectInputDevice8W* device = nullptr;
+DWORD usb_product = 0;
 HWND bound_hwnd = nullptr;
 bool acquired = false;
 std::array<DWORD, 2> actuator_axes{};
@@ -219,17 +221,6 @@ void FillDirections(unsigned axis_count, LONG (&directions)[2]) noexcept {
   }
 }
 
-bool MatchesUsbPidVid(const GUID& product_guid, std::uint16_t vendor, std::uint16_t product) noexcept {
-  if (!vendor || !product) return false;
-  constexpr unsigned char kPidVidTail[8] = {0x00, 0x00, 'P', 'I', 'D', 'V', 'I', 'D'};
-  if (product_guid.Data2 != 0 || product_guid.Data3 != 0 ||
-      std::memcmp(product_guid.Data4, kPidVidTail, sizeof(kPidVidTail)) != 0) {
-    return false;
-  }
-  const auto guid_vid = static_cast<std::uint16_t>(product_guid.Data1 & 0xFFFFu);
-  const auto guid_pid = static_cast<std::uint16_t>((product_guid.Data1 >> 16) & 0xFFFFu);
-  return guid_vid == vendor && guid_pid == product;
-}
 
 bool TryReacquireLocked(HRESULT& out_hr) noexcept {
   if (!device) { out_hr = E_FAIL; return false; }
@@ -553,18 +544,22 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
       ReleaseSRWLockExclusive(&io_lock);
       return false;
     }
-    if (conflict_vendor && conflict_product) {
-      DIDEVICEINSTANCEW info{};
-      info.dwSize = sizeof(info);
-      if (SUCCEEDED(device->GetDeviceInfo(&info)) &&
-          MatchesUsbPidVid(info.guidProduct, conflict_vendor, conflict_product)) {
-        ReleaseDeviceLocked();
-        io_error = ERROR_SHARING_VIOLATION;
-        retry_at = now + 5000;
-        PublishStatsLocked(false);
-        ReleaseSRWLockExclusive(&io_lock);
-        return false;
-      }
+    DIDEVICEINSTANCEW info{};
+    info.dwSize = sizeof(info);
+    usb_product = SUCCEEDED(device->GetDeviceInfo(&info)) ? DirectInputUsbProduct(info.guidProduct) : 0;
+    bool conflict = conflict_vendor && conflict_product && LOWORD(usb_product) == conflict_vendor &&
+                    HIWORD(usb_product) == conflict_product;
+    for (unsigned i = 0; i < routing::plan.count; ++i) {
+      const auto* stick = FlightStickForId(routing::plan.rows[i].id);
+      if (stick && stick->matches(LOWORD(usb_product), HIWORD(usb_product))) conflict = true;
+    }
+    if (conflict) {
+      ReleaseDeviceLocked();
+      io_error = ERROR_SHARING_VIOLATION;
+      retry_at = now + 5000;
+      PublishStatsLocked(false);
+      ReleaseSRWLockExclusive(&io_lock);
+      return false;
     }
     hr = device->SetDataFormat(&kFfbDataFormat);
     if (FAILED(hr)) {
@@ -663,6 +658,7 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
   known = frame_known;
   cfg = ffb_config;
   ReleaseSRWLockShared(&frame_lock);
+  cfg.SelectBase(LOWORD(usb_product), HIWORD(usb_product));
 
   if (!low_slot.effect) {
     if (now < retry_at) {
@@ -745,6 +741,7 @@ void DInputFfbStop() noexcept {
   ReleaseSRWLockExclusive(&io_lock);
 }
 
+DWORD DInputFfbProduct() noexcept { return device ? usb_product : 0; }
 bool DInputFfbActive() noexcept {
   return active_atomic.load(std::memory_order_acquire);
 }

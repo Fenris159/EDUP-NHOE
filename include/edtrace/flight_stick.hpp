@@ -1,0 +1,11 @@
+#pragma once
+#include "edtrace/haptics_config.hpp"
+
+namespace edtrace {
+std::array<bool, std::size(kFlightStickModels)> FlightStickAvailability();
+bool FlightStickTest(const FlightStickModel& model);
+void FlightStickPublish(HapticFrame frame) noexcept;
+bool FlightStickPoll(const FlightStickModel& model, bool enabled, const HapticsConfig& config);
+const char* FlightStickRoute() noexcept;
+void FlightStickStop() noexcept;
+}

@@ -7,6 +7,7 @@
 #include "edtrace/ffb_mapping.hpp"
 #include "edtrace/gameinput_controller_id.hpp"
 #include "edtrace/gameinput_release.hpp"
+#include "edtrace/flight_stick.hpp"
 
 #include <windows.h>
 #include <dinput.h>
@@ -194,8 +195,11 @@ ControllerTestResult test_dinput_ffb(std::string_view id) {
         throw std::runtime_error("Could not acquire this Force Feedback controller.");
     }
     LONG directions[2] = {axis_count >= 2 ? 1 : 0, axis_count >= 2 ? 1 : 0};
-    // Conservative 25% torque cap (2500 / 10000) at 20 Hz for 350 ms.
-    DIPERIODIC periodic{edtrace::FfbDirectInputMagnitude(0.25f), 0, 0, edtrace::FfbDirectInputPeriodUs(20.0f)};
+    DIDEVICEINSTANCEW info{};
+    info.dwSize = sizeof(info);
+    const auto usb = SUCCEEDED(dev->GetDeviceInfo(&info)) ? edtrace::DirectInputUsbProduct(info.guidProduct) : 0;
+    const float strength = edtrace::FfbTestStrength(LOWORD(usb), HIWORD(usb));
+    DIPERIODIC periodic{edtrace::FfbDirectInputMagnitude(strength), 0, 0, edtrace::FfbDirectInputPeriodUs(20.0f)};
     DIEFFECT eff{};
     eff.dwSize = sizeof(DIEFFECT);
     eff.dwFlags = DIEFF_OBJECTIDS | DIEFF_CARTESIAN;
@@ -397,12 +401,30 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
     for (auto& choice : di_devices) {
         result.push_back(std::move(choice));
     }
+    unsigned winwing_count = 0;
+    const auto available = edtrace::FlightStickAvailability();
+    for (std::size_t i = 0; i < available.size(); ++i) {
+        if (!available[i]) continue;
+        const auto& model = edtrace::kFlightStickModels[i];
+        if (model.winwing()) ++winwing_count;
+        result.push_back({model.id, std::string(model.name) + (model.neo() ? " - experimental SDK" : " - experimental USB"), model.motors()});
+    }
+    if (winwing_count)
+        result.push_back({edtrace::kWinwingAll.id, std::string(edtrace::kWinwingAll.name) + " - experimental USB", 0});
     if (result.empty() && gi_failure) std::rethrow_exception(gi_failure);
     return result;
 }
 
 ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
     require_game_stopped();
+    if (const auto* model = edtrace::FlightStickForId(id)) {
+        if (!edtrace::FlightStickTest(*model))
+            throw std::runtime_error(model->neo() ? "NEO test failed. Check the TFHT driver and green PC mode LED, then close the Thrustmaster control panel and refresh."
+                : model->winwing() ? "WINWING test failed. Disable SimAppPro vibration, check the USB connection and refresh."
+                : model->pxn() ? "PXN test failed. Check the vibration switch and USB connection, then refresh."
+                : "VelocityOne test failed. Connect one matching stick in PC mode and refresh.");
+        return {std::string(id), model == &edtrace::kWinwingAll ? 0u : model->motors()};
+    }
     if (edtrace::IsDirectInputFfbId(id)) {
         return test_dinput_ffb(id);
     }
@@ -447,8 +469,8 @@ ControllerTestResult test_controller(const fs::path& package, std::string_view c
             periodic.envelope.sustainGain = 1.0f;
             periodic.envelope.releaseGain = 1.0f;
             periodic.envelope.playCount = 1;
-            // Conservative 25% torque cap at 20 Hz for 350 ms.
-            const auto axes = edtrace::MapFfbAxes(target->ffb.axis_mask, 0.25f);
+            const float strength = edtrace::FfbTestStrength(target->device->GetVendorId(), target->device->GetProductId());
+            const auto axes = edtrace::MapFfbAxes(target->ffb.axis_mask, strength);
             periodic.magnitude = {axes.linear_x, axes.linear_y, axes.linear_z,
                                   axes.angular_x, axes.angular_y, axes.angular_z, axes.normal};
             periodic.frequency = 20.0f;

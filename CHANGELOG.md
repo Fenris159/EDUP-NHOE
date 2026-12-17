@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0
+
+- Add experimental Windows routing for up to 16 selected outputs. Mix simultaneous gamepads, sticks, throttles and force feedback with per-device Ship, SRV and On foot levels, Flight / walking and All activities presets, offline selections and reconnection.
+- Separate per-device native vibration from added movement, weapons, impacts and other effects. Use Elite’s activity and boarding events without polling controller inputs or the Journal. Include the activity parameter in diagnostic captures and the routing mode and context in the controller log.
+- Add model-specific USB profiles for Turtle Beach VelocityOne, WINWING and PXN devices, plus Thrustmaster T.Flight HOTAS NEO / NEO X support through the installed TFHT driver. Add motor mapping, smoothing and limits, individual test pulses, grouped WINWING output and linked Turtle Beach and Thrustmaster setup guides.
+- Add MOZA AB6, AB9 and VPforce Rhino force feedback profiles with 10% default strength limits, combined effect limiting and frequency overrides. Use a conservative limit when hardware identification is unavailable.
+- Refresh the Windows and Linux installer layout, installation summary, launch settings and guides. Add Windows activity and effect tables, per-row testing and an upgrade guard for older packages.
+- Keep the new flight control paths and activity switching experimental pending physical validation.
+
 ## 0.17.1
 
 - Fix Odyssey grenade detonations and retune all spatial explosions to an inverse-square distance curve:

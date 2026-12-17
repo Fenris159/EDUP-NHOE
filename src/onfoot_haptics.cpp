@@ -2740,9 +2740,21 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   if (Cue(now, group)) { PulseFor(input.object, now, duration, value, attack, plateau, aspect); ++stats_.accepted; }
 }
 
-HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
+HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories) noexcept {
   if (!active_) return {};
   HapticFrame result{};
+  const auto add = [&](Aspect aspect, HapticFrame frame) {
+    result = HapticMaximum(result, frame);
+    if (!categories) return;
+    unsigned group = 3;
+    if ((aspect >= Aspect::Footsteps && aspect <= Aspect::Turbolift) || aspect == Aspect::SrvThrusters ||
+        aspect == Aspect::FsdSupercharge) group = 0;
+    if ((aspect >= Aspect::Weapons && aspect <= Aspect::Grenades) ||
+        (aspect >= Aspect::ScarabTurret && aspect <= Aspect::ScorpionMissile)) group = 1;
+    if ((aspect >= Aspect::NearbyExplosions && aspect <= Aspect::HitConfirmations) ||
+        aspect == Aspect::SrvShields || aspect == Aspect::ShipShieldImpacts) group = 2;
+    categories[group] = HapticMaximum(categories[group], frame);
+  };
   for (auto& pulse : pulses_) {
     if (pulse.end <= now) { pulse = {}; continue; }
     if (now >= pulse.start && pulse.end > pulse.start) {
@@ -2760,7 +2772,7 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
       if (eff > 0.0f) {
         const auto frame = SwapTriggersIf(ScaleGain(pulse.peak, gain * eff),
                                           trigger_routing_.Swaps(pulse.trigger_slot));
-        result = HapticMaximum(result, frame);
+        add(pulse.aspect, frame);
       }
     }
   }
@@ -2771,7 +2783,7 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
       if (eff > 0.0f) {
         const auto frame = SwapTriggersIf(ScaleGain(hold.value, eff),
                                           trigger_routing_.Swaps(hold.trigger_slot));
-        result = HapticMaximum(result, frame);
+        add(hold.aspect, frame);
       }
     }
   }
@@ -2779,7 +2791,7 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
   for (auto& jetpack : jetpacks_) if (jetpack.object) {
     if (now >= jetpack.deadline) { jetpack = {}; ++stats_.expired_holds; continue; }
     if (jetpack.stopping && now >= jetpack.cutoff && now - jetpack.cutoff >= 100) { jetpack = {}; continue; }
-    if (jetpack_eff > 0.0f) result = HapticMaximum(result, ScaleGain(JetpackValue(jetpack, now), jetpack_eff));
+    if (jetpack_eff > 0.0f) add(Aspect::Jetpack, ScaleGain(JetpackValue(jetpack, now), jetpack_eff));
   }
   for (auto& loop : loops_) if (loop.kind != LoopKind::None) {
     if (now >= loop.deadline) {
@@ -2798,7 +2810,7 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now) noexcept {
     if (eff > 0.0f) {
       const auto frame = SwapTriggersIf(ScaleGain(LoopValue(loop, now), eff),
                                         trigger_routing_.Swaps(LoopTriggerSlot(loop.kind)));
-      result = HapticMaximum(result, frame);
+      add(LoopAspect(loop.kind), frame);
     }
   }
   return result;

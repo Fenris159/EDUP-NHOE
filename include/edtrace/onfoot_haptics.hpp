@@ -48,7 +48,7 @@ class OnFootHaptics {
   // mutating haptic statistics or faulting on actor table overflow.
   void AcceptTelemetryMetadata(const OnFootInput& input) noexcept;
   TelemetryEvent ClassifyPostForTelemetry(const OnFootInput& input) noexcept;
-  HapticFrame Sample(std::uint64_t milliseconds) noexcept;
+  HapticFrame Sample(std::uint64_t milliseconds, HapticFrame* categories = nullptr) noexcept;
   void Reset() noexcept;
   OnFootHapticsStats Stats() const noexcept { return stats_; }
  private:

@@ -322,9 +322,52 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     if (EqualsIgnoreCase(key, "DeviceId")) {
       config.controller_device.fill('\0');
       // Keep an invalid explicit value distinct from Auto so it cannot rumble another pad.
-      const auto id = IsControllerId(value) ? value : std::string_view("invalid");
+      const bool multi = config.routes.Parse(value);
+      if (!multi) config.routes.count = 0;
+      const auto id = multi ? std::string_view("multi") :
+                      IsControllerId(value) ? value : std::string_view("invalid");
       std::transform(id.begin(), id.end(), config.controller_device.begin(), ControllerLower);
     }
+    return;
+  }
+  for (std::size_t i = 0; i < config.sticks.size(); ++i) {
+    const auto& model = kFlightStickModels[i];
+    if (!EqualsIgnoreCase(section, model.section)) continue;
+    auto& profile = config.sticks[i];
+    const bool throttle = model.winwing() && !model.single();
+    if (EqualsIgnoreCase(key, "Enabled")) ParseBool(value, profile.enabled);
+    else if (EqualsIgnoreCase(key, throttle ? "LowToLeft" : "LowToBase")) ParsePercent(value, 100, profile.base.weights.low);
+    else if (EqualsIgnoreCase(key, throttle ? "HighToLeft" : "HighToBase")) ParsePercent(value, 100, profile.base.weights.high);
+    else if (EqualsIgnoreCase(key, throttle ? "LeftTriggerToLeft" : "LeftTriggerToBase")) ParsePercent(value, 100, profile.base.weights.left);
+    else if (EqualsIgnoreCase(key, throttle ? "RightTriggerToLeft" : "RightTriggerToBase")) ParsePercent(value, 100, profile.base.weights.right);
+    else if (EqualsIgnoreCase(key, throttle ? "LowToRight" : "LowToGrip")) ParsePercent(value, 100, profile.grip.weights.low);
+    else if (EqualsIgnoreCase(key, throttle ? "HighToRight" : "HighToGrip")) ParsePercent(value, 100, profile.grip.weights.high);
+    else if (EqualsIgnoreCase(key, throttle ? "LeftTriggerToRight" : "LeftTriggerToGrip")) ParsePercent(value, 100, profile.grip.weights.left);
+    else if (EqualsIgnoreCase(key, throttle ? "RightTriggerToRight" : "RightTriggerToGrip")) ParsePercent(value, 100, profile.grip.weights.right);
+    else {
+      const bool first = EqualsIgnoreCase(key.substr(0, 4), throttle ? "Left" : "Base");
+      const unsigned prefix = throttle && !first ? 5 : 4;
+      if (!first && !EqualsIgnoreCase(key.substr(0, prefix), throttle ? "Right" : "Grip")) return;
+      auto& motor = first ? profile.base : profile.grip;
+      key.remove_prefix(prefix);
+      if (EqualsIgnoreCase(key, "Gain")) ParsePercent(value, 200, motor.gain);
+      else if (EqualsIgnoreCase(key, "Minimum")) ParsePercent(value, 100, motor.minimum);
+      else if (EqualsIgnoreCase(key, "Maximum")) ParsePercent(value, 100, motor.maximum);
+      else if (EqualsIgnoreCase(key, "SmoothingMs")) {
+        long ms = 0;
+        if (ParseInt(value, ms)) motor.smoothing_ms = static_cast<float>(std::clamp(ms, 0L, 500L));
+      }
+    }
+    return;
+  }
+  for (auto& base : config.ffb.bases) {
+    if (!EqualsIgnoreCase(section, base.section)) continue;
+    long hz = 0;
+    if (EqualsIgnoreCase(key, "StrengthLimit")) ParsePercent(value, 100, base.limit);
+    else if (EqualsIgnoreCase(key, "LowFrequencyHz") && ParseInt(value, hz))
+      base.low_hz = ClampFfbFrequency(static_cast<float>(hz), kFfbMinLowHz, kFfbMaxLowHz, base.low_hz);
+    else if (EqualsIgnoreCase(key, "HighFrequencyHz") && ParseInt(value, hz))
+      base.high_hz = ClampFfbFrequency(static_cast<float>(hz), kFfbMinHighHz, kFfbMaxHighHz, base.high_hz);
     return;
   }
   if (EqualsIgnoreCase(section, "ForceFeedback")) {
@@ -426,7 +469,7 @@ void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
 
 void ParseUtf16LeLines(const char* data, std::size_t length, HapticsConfig& config) noexcept {
   ParseState state{};
-  std::array<char, kControllerIdCapacity + 64> line_buf{};
+  std::array<char, (kControllerIdCapacity + 64) * FeedbackRoutes::capacity> line_buf{};
   std::size_t line_len = 0;
   for (std::size_t i = 2; i + 1 < length; i += 2) {
     const unsigned char lo = static_cast<unsigned char>(data[i]);

@@ -1,14 +1,32 @@
-## EDUP-NHOE 0.17.1
+## EDUP-NHOE 0.18.0
 
-- **Odyssey Grenade Detonations & Inverse-Square Explosion Falloff:**
-  - Wired live-verified **Frag Grenade** (`4286220660`) and **Shield Disruptor EMP** (`3509321062`) detonations, reclassified `388898315` as in-hand grenade prime/arm with a 180 ms dedupe window, and kept **Shield Projector** dome deployments (`4209724718`/`4209724713`) and their fuse (`2683323764`) silent.
-  - Upgraded all spatial explosions (Frag Grenade, Shield Disruptor EMP, Frag Debris, Small/Medium/Large audio-only blasts, and Thargoid Titan/Interceptor shockwaves) to a unified inverse-square overpressure curve (`1 / (1 + (d / d_half)^2)` smoothly zeroed at `R_max`) with quadratic trigger rolloff (`gain^2`) and 30% L/R stereo panning so close-range blasts hit hard while distant detonations taper naturally (`Frag`: `d_half=6 m`, `R_max=25 m`; `EMP`: `d_half=4.5 m`, `R_max=18 m`).
-- **Profile Analyser No-Target Silence (`CompactAnalyser`):**
-  - Forwarded `CompactAnalyserAnalysisInProgress` (`982828133`) and `CompactAnalyserStealInProgress` (`3246487476`) RTPCs and gated `Fire_b_Humanoid_CompAnalyser_lod0` (`2662475787`) so pulling or holding the trigger in Scan or Clone mode without a valid target produces zero phantom rumble, begins immediately once a valid target is acquired, and stops immediately when the target leaves range or scanning completes.
-- **Silent Passive Oxygen Recharge & HUD Popups:**
-  - Removed the continuous 15-second hum on passive suit oxygen restoration (`Oxygen_Recharging_b`/`_e`) and cleared the low-oxygen heartbeat immediately when recharge starts.
-  - Silenced pure HUD popup notifications (`Alert_ObjectiveComplete`, `ui_firstFootFallIdent`, and `bounty_incured`) while leaving physical pickups, tool completions, and terminal interactions untouched.
-- **Diagnostic Trace Enrichment:**
-  - Logged resolved `distance_m` and `azimuth` on every `onfoot_queue_post` JSONL entry in diagnostic traces.
+### Fly with a stick, walk with a gamepad
 
-Use the Windows EXE, Linux AppImage, or Debian `.deb` package. Arch Linux users can build the included `edup-nhoe-bin` AUR recipe. Manual ZIPs are available for Windows, Linux/Proton, and Mac/CrossOver. Existing Windows and Linux installer users can click **Check GitHub for updates**. Physical VR headset, Force Feedback hardware, and macOS four-motor playback still need real-hardware confirmation.
+The Windows installer can now send haptics to several devices at once. Keep vibration on your stick and throttle in the cockpit, then switch to a gamepad when you disembark. Landing alone keeps the ship controls active. You can also keep all selected devices active throughout the game.
+
+1. Close Elite, select the game folder and open **Controller**.
+2. Choose **Multiple devices**, select your outputs and use **Test** on each row. Confirm that each pulse reaches the expected device and stops.
+3. In **By activity**, choose **Flight / walking** for flight controls in the ship and a gamepad in the SRV and on foot. Choose **All activities** for simultaneous output, or set each level yourself. Zero mutes that activity.
+4. Use **By effect** to adjust movement, weapons, impacts and other added effects per device. **Native** adjusts Frontier’s combined vibration. The existing global native category controls still apply.
+5. Choose **Save selection**, complete installation or update if prompted, then launch Elite.
+
+Activity switching is experimental. It uses Elite’s game events without reading the Journal, buttons or axes. Until Elite reports the current activity, each device uses its lowest activity level. If a split setup stays quiet, try **All activities** first.
+
+### Experimental Windows flight controls
+
+- **Turtle Beach** adds USB vibration profiles for the VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck Stick. The original stick and Flightdeck Stick have separate base and grip levels. [PC mode and setup](https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/TURTLE-BEACH.md)
+- **Thrustmaster** adds grip vibration for the T.Flight HOTAS NEO and NEO X through the installed Windows TFHT driver. [Driver and mode instructions](https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/THRUSTMASTER.md)
+- **WINWING** adds selected URSA MINOR 32, Fighter and Space grips, 32 metal throttles, the Orion 2 F-16 grip and F-15EX throttle. Test them individually or select the WINWING group. Disable SimAppPro vibration first.
+- **PXN** adds profiles for the 2113, 2113 Pro, 2119 Pro and F16. Turn on the physical vibration switch if fitted.
+- **MOZA AB6, AB9 and VPforce Rhino** get dedicated force feedback profiles with a default 10% combined strength limit and optional frequency overrides. These bases use the existing force feedback paths.
+
+Adjust individual motor gains, channel weights, minimums, maximums and smoothing in the model’s section of `nhoe.ini`. Available controls depend on the hardware. Vibration and force feedback are separate capabilities.
+
+### Installer and upgrades
+
+- Windows and Linux installers now show the selected game, package, controller and OpenXR settings together. Smaller windows stack the controls. Launch setup explains when OpenXR registration is needed, and Guides groups platform help, device setup and troubleshooting.
+- Existing single-device selections and Automatic remain available. New flight stick and multi-device choices can be queued until the matching update is installed. Saved devices stay in the list while offline.
+- Multi-device mode supports up to 16 selections, including one GameInput and one DirectInput force feedback device. It replaces the separate force feedback mirror. DirectInput requires desktop focus. Identical sticks that cannot be distinguished are skipped.
+- The new flight control and multi-device picker is Windows-only. Linux/Proton and macOS/CrossOver retain their existing output paths.
+
+**Hardware validation is still needed.** The new device profiles and live ship, SRV and on-foot transitions need confirmation on physical systems. A successful test command cannot confirm motor movement. If reporting results, include your model, connection, driver version, Steam Input setting and which motors you felt.

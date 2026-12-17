@@ -7,6 +7,12 @@
 
 namespace edtrace {
 
+struct FlightBaseProfile {
+  const char* section;
+  std::uint16_t vendor, product;
+  float limit = 0.10f, low_hz = 0, high_hz = 0;
+};
+
 struct ForceFeedbackConfig {
   // Overall torque cap in [0.0, 1.0] (default 30% for safe wrist/desk torque).
   float strength = 0.30f;
@@ -14,7 +20,32 @@ struct ForceFeedbackConfig {
   float low_hz = 20.0f;
   // High-frequency detail sine wave frequency in Hz [25..100].
   float high_hz = 52.0f;
+  FlightBaseProfile bases[3]{{"MozaAB6", 0x346e, 0x1002}, {"MozaAB9", 0x346e, 0x1000},
+                             {"VPforceRhino", 0xffff, 0x2055}};
+  bool limit_mix = false;
+
+  void SelectBase(std::uint16_t vendor, std::uint16_t product) noexcept {
+    if (!vendor || !product) {
+      strength = std::min(strength, 0.10f);
+      limit_mix = true;
+      return;
+    }
+    for (const auto& base : bases) {
+      if (base.vendor != vendor || base.product != product) continue;
+      strength = std::min(strength, base.limit);
+      if (base.low_hz > 0) low_hz = base.low_hz;
+      if (base.high_hz > 0) high_hz = base.high_hz;
+      limit_mix = true;
+      break;
+    }
+  }
 };
+
+inline float FfbTestStrength(std::uint16_t vendor, std::uint16_t product) noexcept {
+  ForceFeedbackConfig cfg{};
+  cfg.SelectBase(vendor, product);
+  return std::min(0.25f, cfg.strength);
+}
 
 // If no fresh haptic frame arrives within this window, FFB drops to zero so a
 // stick or wheel never gets stuck oscillating after an abrupt cutoff.
@@ -84,8 +115,9 @@ inline FfbSignal MapHapticFrameToFfb(HapticFrame frame, const ForceFeedbackConfi
   if (low_mag < kFfbNoiseFloor) low_mag = 0.0f;
   if (high_mag < kFfbNoiseFloor) high_mag = 0.0f;
 
-  out.low_mag = low_mag;
-  out.high_mag = high_mag;
+  const float mix = config.limit_mix && low_mag + high_mag > scale ? scale / (low_mag + high_mag) : 1.0f;
+  out.low_mag = low_mag * mix;
+  out.high_mag = high_mag * mix;
   out.combined_mag = std::max(low_mag, high_mag);
   const float sum = low_mag + high_mag;
   if (sum > 0.0f) {

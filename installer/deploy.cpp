@@ -1,5 +1,5 @@
 #include "installer.hpp"
-#include "edtrace/controller_choice.hpp"
+#include "edtrace/feedback_routes.hpp"
 #include "edtrace/proxy_chain.hpp"
 #include "prior_releases.hpp"
 
@@ -349,7 +349,7 @@ std::string update_ini_setting(std::string ini, std::string_view section, std::s
 }
 
 std::string update_controller_setting(std::string ini, std::string_view id) {
-    if (!edtrace::IsControllerId(id)) throw std::runtime_error("Choose a valid controller.");
+    if (!edtrace::IsControllerId(id) && !edtrace::FeedbackRoutes{}.Parse(id)) throw std::runtime_error("Choose a valid controller.");
     return update_ini_setting(std::move(ini), "Controller", "DeviceId", id);
 }
 
@@ -736,6 +736,10 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         throw std::runtime_error("No other dinput8.dll is present to chain.");
     }
 
+    if (options.controller_device && (edtrace::FlightStickForId(*options.controller_device) ||
+        edtrace::FeedbackRoutes{}.Parse(*options.controller_device)) && parse_version(payload.version) < Version{0, 18, 0, {}}) {
+        throw std::runtime_error("Select version 0.18.0 or newer to install this controller configuration.");
+    }
     const bool legacy_package = payload.files.count(legacy_config_name.data()) != 0;
     if (legacy_package && (options.reset_config || options.controller_device || options.chain_dll)) {
         throw std::runtime_error("Use the current package to configure nhoe.ini.");

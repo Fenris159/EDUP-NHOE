@@ -1,3 +1,4 @@
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/gameinput_output.hpp"
 #include "edtrace/haptic_frame.hpp"
 #include "edtrace/gameinput_compat.hpp"
@@ -331,6 +332,7 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   frame_known = ffb_frame_known;
   cfg = ffb_config;
   ReleaseSRWLockShared(&ffb_frame_lock);
+  cfg.SelectBase(ffb_io_device->GetVendorId(), ffb_io_device->GetProductId());
 
   if (!ffb_low_slot.effect) {
     if (now < ffb_retry_at) {
@@ -405,7 +407,7 @@ gi::IGameInputDevice* UniqueFfbLocked() noexcept {
     candidate = entry.device;
   }
   if (ffb_matches == 1) return candidate;
-  if (ffb_matches > 1) return nullptr;
+  if (ffb_matches > 1 || selection == "multi") return nullptr;
   if (ffb_vid_pid_valid) {
     unsigned vid_pid_matches = 0;
     gi::IGameInputDevice* vid_pid_candidate = nullptr;
@@ -459,7 +461,7 @@ UniqueMatch Unique() noexcept {
   matches = 0;
   if (overflowed) return {};
   if (explicit_choice) {
-    if (ffb_primary) return {};
+    if (ffb_primary || selection == "multi") return {};
     gi::IGameInputDevice* candidate = nullptr;
 #ifndef ED_CROSSOVER_COMPAT
     unsigned connected_rumble_count = 0;
@@ -908,7 +910,13 @@ bool GameInputOutputOwnsCaller(std::uintptr_t caller) noexcept {
   const auto base = runtime_base.load(std::memory_order_acquire);
   return base && caller >= base && caller - base < runtime_size.load(std::memory_order_acquire);
 }
+#ifndef ED_CROSSOVER_COMPAT
+#include "route_gamepads.inl"
+#endif
 void GameInputOutputStop() noexcept {
+#ifndef ED_CROSSOVER_COMPAT
+  for (auto& dest : routed) dest.Reset();
+#endif
   stopping_flag.store(true, std::memory_order_release);
   vr_focus_query.store(nullptr, std::memory_order_release);
   GameInputCompatStop();
@@ -1009,7 +1017,8 @@ GameInputRoutingSnapshot GameInputOutputGetRoutingSnapshot() noexcept {
     const bool has_slot = device->GetXInputDeviceIndex(&slot) && slot < 4;
     result.devices[i] = {entry.connection, device->GetVendorId(), device->GetProductId(),
                          has_slot ? static_cast<int>(slot) : -1,
-                         static_cast<DWORD>(device->GetSupportedRumbleMotors()), device == selected,
+                         static_cast<DWORD>(device->GetSupportedRumbleMotors()),
+                         device == selected || (selection == "multi" && routing::plan.Find(entry.id) >= 0),
                          device->GetForceFeedbackMotorCount(), device == ffb_selected_device && ffb_active_cached};
   }
   ReleaseSRWLockShared(&cache_lock);

@@ -1,9 +1,11 @@
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/xinput_output.hpp"
 #include "edtrace/motor_headroom.hpp"
 #include "edtrace/motor_ownership.hpp"
 #include "edtrace/gameinput_output.hpp"
 #ifndef ED_CROSSOVER_COMPAT
 #include "edtrace/dinput_ffb.hpp"
+#include "edtrace/flight_stick.hpp"
 #endif
 #include "edtrace/authored_triggers.hpp"
 #include "MinHook.h"
@@ -43,6 +45,7 @@ thread_local float selected_left = 0, selected_right = 0;
 thread_local bool selected_override = false;
 SRWLOCK mixer_lock = SRWLOCK_INIT;
 XINPUT_VIBRATION authored_request{};
+std::uint64_t authored_ms = 0;
 float authored_left = 0, authored_right = 0;
 HapticFrame onfoot_frame{};
 #ifdef ED_CROSSOVER_COMPAT
@@ -212,9 +215,16 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     VrOutputPublish(frame);
 #endif
     if (index == 0) {
-      GameInputOutputPublishFfb(frame);
+      if (routing::enabled.load() && !HapticNonzero(frame)) {
+        ++routing::stop_epoch;
+        GameInputOutputPublishFfb({});
 #ifndef ED_CROSSOVER_COMPAT
-      DInputFfbPublish(frame);
+        DInputFfbPublish({});
+#endif
+      }
+      if (!routing::enabled.load()) GameInputOutputPublishFfb(frame);
+#ifndef ED_CROSSOVER_COMPAT
+      if (!routing::enabled.load()) { DInputFfbPublish(frame); FlightStickPublish(frame); }
 #endif
     }
     const auto outcome = GameInputOutputSubmit(index, selected_request, selected_left, selected_right);
@@ -324,6 +334,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     // sub-cutoff ambient/exterior NPC bleed stays silent when docked.
     const bool menu_muted = EffectiveMenuMuted();
     authored_request = snapshot;
+    if (routing::enabled.load()) authored_ms = GetTickCount64();
     authored_left = mixed.left; authored_right = mixed.right;
     mixed = Mix(ComfortNowMs(), menu_muted);
     last_mixed_menu_muted = menu_muted;
@@ -476,6 +487,27 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
     DispatchOwnedMotor(&ClearFallbackSlot0Callback, true, true, Writer::OnFoot, 0, &zero, true, zero);
   }
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
+}
+void XInputOutputMixRoutes(bool active, std::string_view di_id) noexcept {
+  AcquireSRWLockShared(&mixer_lock);
+  const float scale = native_main_scale.load();
+  const float triggers = native_trigger_scale.load();
+  const HapticFrame native{ScaleWord(authored_request.wLeftMotorSpeed,scale)/65535.f,
+                           ScaleWord(authored_request.wRightMotorSpeed,scale)/65535.f,
+                           HapticUnit(authored_left*triggers), HapticUnit(authored_right*triggers)};
+  const HapticFrame ceiling{last_dispatched_main.wLeftMotorSpeed/65535.f,
+                            last_dispatched_main.wRightMotorSpeed/65535.f,
+                            last_dispatched_left,last_dispatched_right};
+  const bool fresh = FfbSourceFresh(true, GetTickCount64(), authored_ms);
+  const bool valid = active && last_dispatched_valid && !EffectiveMenuMuted();
+  routing::Mix(fresh ? native : HapticFrame{}, ceiling, valid);
+#ifndef ED_CROSSOVER_COMPAT
+  GameInputRouteOutputs();
+  if (!di_id.empty()) DInputFfbPublish(routing::For(di_id));
+#else
+  (void)di_id;
+#endif
+  ReleaseSRWLockShared(&mixer_lock);
 }
 void XInputOutputBeginShutdown() noexcept {
   const auto incoming = GetLastError();

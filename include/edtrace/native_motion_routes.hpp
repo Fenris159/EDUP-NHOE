@@ -73,6 +73,7 @@ inline void WriteNativeMotionRoute(std::ostream& output, std::uint32_t event) {
 
 inline const char* ObservedTraceParameterName(std::uint32_t parameter) noexcept {
   switch (parameter) {
+    case 570145812u: return "player_is_humanoid_srv_ship";
     case 1497268741u: return "attachedToPlayer";
     case 103566125u: return "PlayerInsideAndEmitterAttached";
     case 2410709172u: return "Humanoid_speed";

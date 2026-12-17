@@ -84,9 +84,9 @@ target_link_libraries(edup-nhoe-installer PRIVATE installer_core)
 set(INSTALLER_PAYLOAD "" CACHE FILEPATH "Platform release ZIP to bundle")
 if(WIN32)
   target_include_directories(edup-nhoe-installer SYSTEM PRIVATE "../third_party/gameinput/4.0.306/native/include")
-  target_sources(edup-nhoe-installer PRIVATE ui_win.cpp controller_win.cpp
+  target_sources(edup-nhoe-installer PRIVATE ui_win.cpp controller_win.cpp ../src/flight_stick.cpp ../src/hotas_neo.cpp
     "${IMGUI}/backends/imgui_impl_win32.cpp" "${IMGUI}/backends/imgui_impl_dx11.cpp")
-  target_link_libraries(edup-nhoe-installer PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32)
+  target_link_libraries(edup-nhoe-installer PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32 hid)
   set_target_properties(edup-nhoe-installer PROPERTIES WIN32_EXECUTABLE TRUE)
   if(MINGW)
     target_link_options(edup-nhoe-installer PRIVATE -static -municode)
