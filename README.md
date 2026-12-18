@@ -22,7 +22,7 @@ Use a single controller, or [combine a flight stick, throttle and gamepad](#fly-
 
 ### Windows flight controls
 
-**Expected support in 0.18.2** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+**Expected support in 0.18.3** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
 
 | Hardware | Models with profiles | Before testing |
 | --- | --- | --- |

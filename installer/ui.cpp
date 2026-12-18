@@ -150,6 +150,9 @@ struct App {
     bool pending_viper_group = false;
     std::string controller_id = "auto";
     bool controllers_scanned = false;
+#ifdef _WIN32
+    bool detailed_logging = detailed_device_logging();
+#endif
     edtrace::FeedbackRoutes routes{};
     bool multi = false;
     bool effects = false;
@@ -594,6 +597,9 @@ void controller_section(App& app) {
     heading("Controller output");
     auto refresh = [&] {
         app.controllers_scanned = true;
+#ifdef _WIN32
+        app.detailed_logging = detailed_device_logging();
+#endif
         app.run("Detecting connected game controllers…", [file = app.package, hash = app.package_hash]() -> Finish {
             auto found = controllers(file, hash);
             return [found = std::move(found)](App& a) mutable {
@@ -670,6 +676,22 @@ void controller_section(App& app) {
     const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 80 * app.scale);
     if (ImGui::Button("Refresh")) refresh();
+    if (ImGui::Checkbox("Detailed device logging (24 hours)", &app.detailed_logging)) {
+        if (!set_detailed_device_logging(app.detailed_logging)) {
+            app.detailed_logging = detailed_device_logging();
+            app.status_line = "Could not change device logging. Check access to the temporary folder.";
+        } else if (app.detailed_logging) {
+            refresh();
+        }
+    }
+    if (ImGui::GetContentRegionAvail().x > 500 * app.scale) ImGui::SameLine(0, 24 * app.scale);
+    if (ImGui::TextLink("Open device logs")) {
+        const auto logs = find_diagnostics(app.target);
+        if (logs.empty()) app.status_line = "Refresh the controller list to create device logs.";
+        else path_action(app, logs);
+    }
+    if (app.detailed_logging)
+        muted_wrapped("Records controller capabilities on refresh and at game launch. Share installer-devices.log for detection issues.");
     if (app.multi) {
         auto& routes = app.routes;
         if (ImGui::Button("Select all compatible")) {
@@ -848,11 +870,6 @@ void controller_section(App& app) {
     if (!app.multi) {
         ImGui::Spacing();
         heading("Setup guides");
-    }
-    if (ImGui::TextLink("Open device logs")) {
-        const auto logs = find_diagnostics(app.target);
-        if (logs.empty()) app.status_line = "Refresh the controller list to create device logs.";
-        else path_action(app, logs);
     }
     guide_link(app, "Turtle Beach VelocityOne setup", "TURTLE-BEACH.md");
     if (ImGui::GetContentRegionAvail().x > 520 * app.scale) ImGui::SameLine(0, 24 * app.scale);

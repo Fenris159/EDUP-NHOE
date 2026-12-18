@@ -23,6 +23,28 @@
 #include <stdexcept>
 
 namespace nhoe {
+bool detailed_device_logging() {
+    std::error_code ec;
+    const auto temp = fs::temp_directory_path(ec);
+    return !ec && edtrace::DetailedDeviceLogging((temp / "EDRumbleRestoration").native());
+}
+
+bool set_detailed_device_logging(bool enabled) {
+    std::error_code ec;
+    const auto temp = fs::temp_directory_path(ec);
+    if (ec) return false;
+    const auto dir = temp / "EDRumbleRestoration";
+    fs::create_directory(dir, ec);
+    if (ec || (GetFileAttributesW(dir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    const auto marker = dir.native() + edtrace::detail_marker;
+    if (!DeleteFileW(marker.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    if (!enabled) return true;
+    HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(file);
+    return true;
+}
+
 namespace {
 namespace gi = GameInput::v4;
 
@@ -61,6 +83,7 @@ void log_devices(std::string_view action, std::string_view id = {}, unsigned mot
             line += " motor_mask=" + std::to_string(motors);
         }
         if (scan || (stick && action != "available")) line += edtrace::FlightStickDiagnostics();
+        if (scan && edtrace::DetailedDeviceLogging(dir.native())) line += edtrace::ControllerHidDiagnostics();
         edtrace::AppendDeviceLog((dir / "installer-devices.log").native(), {}, line + "\n");
     } catch (...) {}
 }
@@ -165,7 +188,8 @@ std::vector<edtrace::ControllerChoice> enumerate_dinput_ffb() {
         auto di = load_directinput();
         const auto hr = di.api->EnumDevices(DI8DEVCLASS_GAMECTRL, enum_dinput_ffb_cb, &result,
                                             DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
-        if (FAILED(hr)) log_devices("directinput-enumeration-failed");
+        if (FAILED(hr)) log_devices("directinput-enumeration-failed error=" + std::to_string(hr));
+        else if (detailed_device_logging()) log_devices("directinput ffb_devices=" + std::to_string(result.size()));
     } catch (...) {
         log_devices("directinput-init-failed");
         return {};
@@ -375,16 +399,23 @@ struct Row {
 
 template<class Visit>
 void with_controllers(const fs::path& package, std::string_view checksum, Visit visit) {
+    const bool detailed = detailed_device_logging();
     const auto factory = gameinput_factory(package, checksum);
     void* value = nullptr;
     const auto result = factory(gi::IID_IGameInput, &value);
     const Input input(static_cast<gi::IGameInput*>(value));
-    if (FAILED(result) || !input) throw std::runtime_error("Windows could not start GameInput.");
+    if (FAILED(result) || !input) {
+        if (detailed) log_devices("gameinput-start-failed error=" + std::to_string(result));
+        throw std::runtime_error("Windows could not start GameInput.");
+    }
 
     Snapshot snapshot;
     gi::GameInputCallbackToken token{};
-    if (FAILED(input->RegisterDeviceCallback(nullptr, edtrace::kGameInputControllerKinds, &snapshot, connected, &token)))
+    const auto registration = input->RegisterDeviceCallback(nullptr, edtrace::kGameInputControllerKinds, &snapshot, connected, &token);
+    if (FAILED(registration)) {
+        if (detailed) log_devices("gameinput-enumeration-failed error=" + std::to_string(registration));
         throw std::runtime_error("Windows could not enumerate game controllers.");
+    }
     // v4 has no end-of-enumeration callback. Allow a cold provider to start,
     // then wait for the initial callbacks to settle, within a fixed bound.
     {
@@ -413,6 +444,16 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
             rows.push_back({device.get(), {rumble_id, display, rumble_motors}, {}});
         }
         const auto ffb = inspect_gameinput_ffb(*device);
+        if (detailed) {
+            char details[192];
+            std::uint32_t slot = 0;
+            const bool assigned = device->GetXInputDeviceIndex(&slot);
+            std::snprintf(details, sizeof(details),
+                "gameinput vid:pid=%04x:%04x slot=%d motor_mask=%u ffb_motors=%u periodic_ffb=%u has_id=%u",
+                unsigned(device->GetVendorId()), unsigned(device->GetProductId()), assigned ? int(slot) : -1,
+                rumble_motors, unsigned(device->GetForceFeedbackMotorCount()), unsigned(ffb.supported), unsigned(!rumble_id.empty()));
+            log_devices(details);
+        }
         if (ffb.supported) {
             const auto ffb_id = edtrace::GameInputFfbControllerId(*device);
             if (!ffb_id.empty()) {
@@ -426,6 +467,8 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
             return row.choice.id == other.choice.id;
         }) == 1) selectable.push_back(row);
     }
+    if (detailed) log_devices("gameinput connected=" + std::to_string(snapshot.devices.size()) +
+        " outputs=" + std::to_string(selectable.size()) + " ambiguous=" + std::to_string(rows.size() - selectable.size()));
     visit(selectable);
 }
 }

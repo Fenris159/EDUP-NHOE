@@ -1,17 +1,16 @@
-## EDUP-NHOE 0.18.2
+## EDUP-NHOE 0.18.3
 
-### EDUP Next compatibility on Windows
+### Troubleshoot missing controllers and vibration on Windows
 
-If vibration stopped after you installed **EDUP Next**, update NHOE to 0.18.2. Earlier versions could stop during startup before detecting your controller because EDUP Next forwards vibration through its own XInput DLL.
+Open **Controller** in the Windows installer and check **Detailed device logging (24 hours)**. The installer immediately scans again. You can do this even if your stick is missing from the list, without installing the mod or launching Elite.
 
-### How to update
+The log shows which HID check failed, the report sizes and IDs exposed by each detected controller collection, and what the selected hardware profile expects. It also records GameInput motor support, XInput slots, ambiguous outputs and DirectInput force feedback device counts.
 
-Close Elite, run the 0.18.2 Windows installer and choose **Update mod**. Leave EDUP Next’s `XINPUT9_1_0.dll` in place. You can keep your controller selection, tuning and Steam Input settings.
+### What to send
 
-NHOE now recognizes signed CharacterEcho releases through the loader’s identity and vibration function. Future EDUP Next builds can work without a matching NHOE update as long as those checks still pass. Unknown wrappers remain blocked.
+- **Missing device** — Choose **Open device logs** and send `installer-devices.log` with your controller model, firmware version and connection type. If you reconnect the controller, choose **Refresh** before sending the log.
+- **Missing vibration in Elite** — Close Elite, update the mod to 0.18.3, enable detailed logging and relaunch the game. Reproduce the issue, then send `controller-routing.log` and `restoration-status.json` from the newest session folder.
 
-### Checking your setup
+Detailed logging is off by default. Uncheck it to stop new captures or let it expire after 24 hours. The extra scan reads device capabilities without recording button presses or axis positions. Device logs still rotate at 256 KiB with one previous copy.
 
-After launching Elite, open **Controller → Open device logs** in the installer. In the newest session folder, look for `xinput_provider=edup-next` in `controller-routing.log`. If vibration is still missing, [share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) with that log, `restoration-status.json`, your EDUP Next version and controller model.
-
-We verified the signatures and loader identifiers of Alpha 1–6 and tested vibration routing in a simulated game. Feedback from live play with both mods is welcome.
+This release improves diagnosis. It leaves vibration profiles and motor output unchanged.

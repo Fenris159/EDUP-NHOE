@@ -4,6 +4,10 @@
 #include "edtrace/controller_choice.hpp"
 
 namespace nhoe {
+#ifdef _WIN32
+bool detailed_device_logging();
+bool set_detailed_device_logging(bool enabled);
+#endif
 struct ControllerTestResult {
     std::string id;
     unsigned motors = 0;

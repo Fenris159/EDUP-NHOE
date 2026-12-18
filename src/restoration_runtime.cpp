@@ -621,6 +621,14 @@ DWORD WINAPI Run(void*) noexcept {
     }
     log_directory = candidate_directory;
     PruneDiagnosticSessions(parent, session);
+#ifndef ED_CROSSOVER_COMPAT
+    try {
+      if (DetailedDeviceLogging(parent))
+        AppendDeviceLog(log_directory + L"\\controller-routing.log",
+                        "EDUP-NHOE controller routing build=" EDUP_BUILD_IDENTITY "\n",
+                        "stage=startup" + ControllerHidDiagnostics() + "\n");
+    } catch (...) {}
+#endif
     const auto executable = Path(nullptr);
     const std::string exe_sha256 = Hash(executable);
     const bool known_hash = exe_sha256 == kGameSha256;

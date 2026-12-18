@@ -5,6 +5,19 @@
 #include <string_view>
 
 namespace edtrace {
+inline constexpr wchar_t detail_marker[] = L"\\detailed-devices.enable";
+
+inline bool DetailedDeviceLogging(const std::wstring& directory) {
+  WIN32_FILE_ATTRIBUTE_DATA info{};
+  if ((GetFileAttributesW(directory.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      !GetFileAttributesExW((directory + detail_marker).c_str(), GetFileExInfoStandard, &info) ||
+      (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) return false;
+  FILETIME now{};
+  GetSystemTimeAsFileTime(&now);
+  auto ticks = [](FILETIME t) { return (ULONGLONG(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+  return ticks(now) - ticks(info.ftLastWriteTime) < 24ULL * 60 * 60 * 10000000;
+}
+
 // Only append to ordinary, unshared log files. Keep one previous segment.
 inline bool AppendDeviceLog(const std::wstring& path, std::string_view header, std::string_view line) {
   constexpr DWORD limit = 256 * 1024;

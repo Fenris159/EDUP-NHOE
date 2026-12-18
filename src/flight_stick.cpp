@@ -5,6 +5,7 @@
 extern "C" {
 #include <hidsdi.h>
 }
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -120,7 +121,39 @@ bool ViperDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const
   return detected || named;
 }
 
-StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}) {
+std::string ReportDetails(HANDLE raw) {
+  UINT size = 0;
+  if (GetRawInputDeviceInfoW(raw, RIDI_PREPARSEDDATA, nullptr, &size) == UINT(-1))
+    return " size_error=" + std::to_string(GetLastError());
+  if (!size) return " no_descriptor";
+  std::vector<BYTE> buffer(size);
+  if (GetRawInputDeviceInfoW(raw, RIDI_PREPARSEDDATA, buffer.data(), &size) == UINT(-1))
+    return " descriptor_error=" + std::to_string(GetLastError());
+  auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(buffer.data());
+  HIDP_CAPS caps{};
+  const auto rc = HidP_GetCaps(data, &caps);
+  if (rc != HIDP_STATUS_SUCCESS) return " caps_error=" + std::to_string(static_cast<DWORD>(rc));
+  std::string result;
+  auto reports = [&](const char* name, HIDP_REPORT_TYPE type, USHORT bytes) {
+    result += std::string(" ") + name + "_bytes=" + std::to_string(bytes);
+    if (!bytes) return;
+    std::vector<char> report(bytes);
+    std::string ids;
+    for (unsigned id = 0; id <= 255; ++id) {
+      if (HidP_InitializeReportForID(type, static_cast<UCHAR>(id), data, report.data(), bytes)
+          != HIDP_STATUS_SUCCESS) continue;
+      if (!ids.empty()) ids += ',';
+      ids += std::to_string(id);
+    }
+    result += std::string(" ") + name + "_ids=" + (ids.empty() ? "none" : ids);
+  };
+  reports("input", HidP_Input, caps.InputReportByteLength);
+  reports("output", HidP_Output, caps.OutputReportByteLength);
+  reports("feature", HidP_Feature, caps.FeatureReportByteLength);
+  return result;
+}
+
+StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detailed = false) {
   StickScan result;
   auto& inventory = result.inventory;
   auto& found = result.devices;
@@ -137,12 +170,17 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}) {
     inventory = " scan_error=" + std::to_string(GetLastError());
     return result;
   }
+  std::vector<std::pair<HANDLE, RID_DEVICE_INFO_HID>> collections;
   for (UINT i = 0; i < n; ++i) {
     if (devices[i].dwType != RIM_TYPEHID) continue;
     RID_DEVICE_INFO info{};
     UINT size = info.cbSize = sizeof(info);
     if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICEINFO, &info, &size) == UINT(-1)) continue;
     const auto& hid = info.hid;
+    if (detailed) {
+      collections.emplace_back(devices[i].hDevice, hid);
+      continue;
+    }
     if (hid.usUsagePage != 1 || (hid.usUsage != 4 && hid.usUsage != 5)) continue;
     const char* match = "unmatched";
     const char* detail = "";
@@ -170,6 +208,33 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}) {
                     hid.dwVendorId, hid.dwProductId, unsigned(hid.usUsage), match, detail);
       inventory += item;
     }
+  }
+  for (const auto& [raw, hid] : collections) {
+    const auto controller = [&](const auto& item) {
+      const auto& other = item.second;
+      return other.dwVendorId == hid.dwVendorId && other.dwProductId == hid.dwProductId &&
+          ((other.usUsagePage == 1 && (other.usUsage == 4 || other.usUsage == 5 || other.usUsage == 8)) ||
+           other.usUsagePage == 2);
+    };
+    const auto model = std::find_if(std::begin(kFlightStickModels), std::end(kFlightStickModels),
+        [&](const auto& m) { return m.matches(hid.dwVendorId, hid.dwProductId); });
+    if (model == std::end(kFlightStickModels) && !std::any_of(collections.begin(), collections.end(), controller)) continue;
+    if (inventory.size() >= 32768) { inventory += " truncated=1"; break; }
+    char item[128];
+    std::snprintf(item, sizeof(item), " hid={vid:pid=%04lx:%04lx revision=%lu page=%u usage=%u",
+                  hid.dwVendorId, hid.dwProductId, hid.dwVersionNumber, unsigned(hid.usUsagePage), unsigned(hid.usUsage));
+    inventory += item;
+    wchar_t path[1024]{};
+    UINT length = std::size(path);
+    if (GetRawInputDeviceInfoW(raw, RIDI_DEVICENAME, path, &length) != UINT(-1)) {
+      CharUpperBuffW(path, std::size(path) - 1);
+      if (auto mi = wcsstr(path, L"&MI_")) inventory += " interface=" + std::to_string(wcstoul(mi + 4, nullptr, 16));
+      if (auto col = wcsstr(path, L"&COL")) inventory += " collection=" + std::to_string(wcstoul(col + 4, nullptr, 16));
+    }
+    if (model != std::end(kFlightStickModels) && !model->neo())
+      inventory += std::string(" profile=") + model->id + " expected_output_bytes=" + std::to_string(model->report_size) +
+                   " expected_output_id=" + std::to_string(model->report_id);
+    inventory += ReportDetails(raw) + "}";
   }
   return result;
 }
@@ -219,20 +284,29 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   PHIDP_PREPARSED_DATA data = nullptr;
   HIDP_CAPS caps{};
   char report[max_report_size]{};
-  const bool valid = HidD_GetAttributes(file, &attr) &&
-      (model.viperThrottle() ? attr.VendorID == model.vendor && raw == current.viper.raw && attr.ProductID == current.viper.product
-                             : model.matches(attr.VendorID, attr.ProductID)) &&
-      HidD_GetPreparsedData(file, &data) && HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS &&
-      MatchesUsage(model, caps.UsagePage, caps.Usage) &&
-      (caps.OutputReportByteLength == model.report_size ||
-       (model.part == 0xb910 && caps.OutputReportByteLength == 14)) &&
-      HidP_InitializeReportForID(HidP_Output, model.report_id, data, report, caps.OutputReportByteLength) == HIDP_STATUS_SUCCESS;
-  if (data) HidD_FreePreparsedData(data);
-  if (valid) {
+  if (!HidD_GetAttributes(file, &attr))
+    diagnostic = {"attributes-failed", GetLastError()};
+  else if (!(model.viperThrottle() ? attr.VendorID == model.vendor && raw == current.viper.raw && attr.ProductID == current.viper.product
+                                   : model.matches(attr.VendorID, attr.ProductID)))
+    diagnostic = {"identity-mismatch"};
+  else if (!HidD_GetPreparsedData(file, &data))
+    diagnostic = {"preparsed-data-failed", GetLastError()};
+  else if (const auto rc = HidP_GetCaps(data, &caps); rc != HIDP_STATUS_SUCCESS)
+    diagnostic = {"caps-failed", static_cast<DWORD>(rc)};
+  else if (!MatchesUsage(model, caps.UsagePage, caps.Usage))
+    diagnostic = {"usage-mismatch"};
+  else if (caps.OutputReportByteLength != model.report_size &&
+           !(model.part == 0xb910 && caps.OutputReportByteLength == 14))
+    diagnostic = {"output-length-mismatch"};
+  else if (const auto rc = HidP_InitializeReportForID(HidP_Output, model.report_id, data, report,
+                                                      caps.OutputReportByteLength); rc != HIDP_STATUS_SUCCESS)
+    diagnostic = {"output-id-failed", static_cast<DWORD>(rc)};
+  else {
     diagnostic = {"ready"};
+    HidD_FreePreparsedData(data);
     return {file, caps.OutputReportByteLength};
   }
-  diagnostic = {"report-mismatch", ERROR_REVISION_MISMATCH};
+  if (data) HidD_FreePreparsedData(data);
   CloseHandle(file);
   return {};
 }
@@ -383,6 +457,11 @@ bool FlightStickTest(const FlightStickModel& selected) {
     any = true;
   }
   return any;
+}
+
+std::string ControllerHidDiagnostics() {
+  const auto scan = FindSticks(false, {}, true);
+  return " detailed=1" + (scan.inventory.empty() ? std::string(" hid=none") : scan.inventory);
 }
 
 std::string FlightStickDiagnostics() {

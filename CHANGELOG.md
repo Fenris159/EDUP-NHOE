@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.3
+
+- Add opt-in detailed device logging for Windows installer scans and game startup. Automatically rescan when enabled and expire the setting after 24 hours.
+- Report the specific flight stick validation failure, expected and detected HID report sizes and IDs, GameInput motor support, XInput slots, ambiguous outputs and DirectInput force feedback device counts.
+
 ## 0.18.2
 
 - Add Windows compatibility with EDUP Next’s XInput proxy. Verify the signed publisher, loader identity and vibration function at startup without pinning individual releases.
