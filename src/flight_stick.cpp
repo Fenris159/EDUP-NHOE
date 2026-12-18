@@ -26,6 +26,7 @@ using StickHandles = std::array<HANDLE, std::size(kFlightStickModels)>;
 struct DeviceStatus {
   const char* state = nullptr;
   DWORD error = 0;
+  BYTE report_id = 0;
 };
 std::array<DeviceStatus, std::size(kFlightStickModels)> status{};
 
@@ -145,10 +146,19 @@ std::string ReportDetails(HANDLE raw) {
       if (!ids.empty()) ids += ',';
       ids += std::to_string(id);
     }
-    result += std::string(" ") + name + "_ids=" + (ids.empty() ? "none" : ids);
+    result += std::string(" ") + name + "_init_ids=" + (ids.empty() ? "none" : ids);
   };
   reports("input", HidP_Input, caps.InputReportByteLength);
   reports("output", HidP_Output, caps.OutputReportByteLength);
+  if (caps.NumberOutputValueCaps == 1 || caps.NumberOutputValueCaps == 2) {
+    HIDP_VALUE_CAPS values[2]{};
+    USHORT count = std::size(values);
+    if (HidP_GetValueCaps(HidP_Output, values, &count, data) == HIDP_STATUS_SUCCESS && count == caps.NumberOutputValueCaps) {
+      for (USHORT i = 0; i < count; ++i)
+        result += " output_value_id=" + std::to_string(values[i].ReportID) +
+                  " count=" + std::to_string(values[i].ReportCount);
+    }
+  }
   reports("feature", HidP_Feature, caps.FeatureReportByteLength);
   return result;
 }
@@ -233,7 +243,7 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detaile
     }
     if (model != std::end(kFlightStickModels) && !model->neo())
       inventory += std::string(" profile=") + model->id + " expected_output_bytes=" + std::to_string(model->report_size) +
-                   " expected_output_id=" + std::to_string(model->report_id);
+                   " expected_output_id=" + std::to_string(model->report_id) + (model->originalVelocityOne() ? ",1" : "");
     inventory += ReportDetails(raw) + "}";
   }
   return result;
@@ -246,6 +256,7 @@ bool Selected(const FlightStickModel& selected, const FlightStickModel& model) {
 struct Output {
   HANDLE file = INVALID_HANDLE_VALUE;
   USHORT length = 0;
+  BYTE report_id = 0;
 };
 
 Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic) {
@@ -284,6 +295,7 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   PHIDP_PREPARSED_DATA data = nullptr;
   HIDP_CAPS caps{};
   char report[max_report_size]{};
+  Output out;
   if (!HidD_GetAttributes(file, &attr))
     diagnostic = {"attributes-failed", GetLastError()};
   else if (!(model.viperThrottle() ? attr.VendorID == model.vendor && raw == current.viper.raw && attr.ProductID == current.viper.product
@@ -298,15 +310,38 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   else if (caps.OutputReportByteLength != model.report_size &&
            !(model.part == 0xb910 && caps.OutputReportByteLength == 14))
     diagnostic = {"output-length-mismatch"};
-  else if (const auto rc = HidP_InitializeReportForID(HidP_Output, model.report_id, data, report,
-                                                      caps.OutputReportByteLength); rc != HIDP_STATUS_SUCCESS)
+  else if (model.turtleBeach()) {
+    // Windows can initialize the input ID instead of the vendor output ID.
+    // Flightdeck's 1031-byte maximum belongs to ID 4, not the 62-byte motor array on ID 3.
+    HIDP_VALUE_CAPS values[2]{};
+    USHORT count = std::size(values);
+    const bool original = model.originalVelocityOne();
+    const auto rc = HidP_GetValueCaps(HidP_Output, values, &count, data);
+    if (rc != HIDP_STATUS_SUCCESS)
+      diagnostic = {"output-value-failed", static_cast<DWORD>(rc)};
+    else if (count != caps.NumberOutputValueCaps || count > std::size(values) ||
+             (original && (count != 1 || caps.NumberOutputButtonCaps)))
+      diagnostic = {"output-value-mismatch"};
+    else {
+      const auto* motor = std::find_if(values, values + count, [&](const auto& value) {
+        return !value.IsRange && value.UsagePage == 0xff && value.NotRange.Usage == 0x20 &&
+               value.BitSize == 8 && value.ReportCount == (original ? 40 : 62) &&
+               value.LogicalMin == 0 && value.LogicalMax == 255 &&
+               (value.ReportID == model.report_id || (original && value.ReportID == 1));
+      });
+      if (motor == values + count) diagnostic = {"output-value-mismatch"};
+      else out = {file, caps.OutputReportByteLength, motor->ReportID};
+    }
+  } else if (const auto rc = HidP_InitializeReportForID(HidP_Output, model.report_id, data, report,
+                                                       caps.OutputReportByteLength); rc != HIDP_STATUS_SUCCESS)
     diagnostic = {"output-id-failed", static_cast<DWORD>(rc)};
-  else {
-    diagnostic = {"ready"};
-    HidD_FreePreparsedData(data);
-    return {file, caps.OutputReportByteLength};
-  }
+  else
+    out = {file, caps.OutputReportByteLength, model.report_id};
   if (data) HidD_FreePreparsedData(data);
+  if (out.file != INVALID_HANDLE_VALUE) {
+    diagnostic = {"ready", 0, out.report_id};
+    return out;
+  }
   CloseHandle(file);
   return {};
 }
@@ -347,11 +382,11 @@ bool WriteMotors(Output out, const FlightStickModel& model, BYTE base, BYTE grip
     return WriteReport(file, report, sizeof(report));
   }
   if (model.single()) {
-    BYTE report[63]{model.report_id, 0xb1, 0x0a, 0, grip};
+    BYTE report[63]{out.report_id, 0xb1, 0x0a, 0, grip};
     report[5] = grip ? 150 : 0;
     return WriteReport(file, report, sizeof(report));
   }
-  BYTE report[max_report_size]{model.report_id, 0x21, 1, base};
+  BYTE report[max_report_size]{out.report_id, 0x21, 1, base};
   const bool first = WriteReport(file, report, model.report_size);
   report[2] = 2;
   report[3] = grip;
@@ -473,6 +508,8 @@ std::string FlightStickDiagnostics() {
     result += " state=";
     result += status[i].state;
     if (status[i].error) result += " error=" + std::to_string(status[i].error);
+    if (kFlightStickModels[i].turtleBeach() && status[i].report_id)
+      result += " output_id=" + std::to_string(status[i].report_id);
     result += "}";
   }
   return result;
@@ -589,7 +626,7 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       }
     } else if (state.out.file == INVALID_HANDLE_VALUE) continue;
     if (!state.active) {
-      status[i] = {"connected"};
+      status[i] = {"connected", 0, state.out.report_id};
       state.active = connected = true;
       continue;
     }
@@ -602,7 +639,7 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
     if (running || HapticNonzero(levels)) {
-      const float scale = model.product == 0x7055 ? 250.0f : 255.0f;
+      const float scale = model.originalVelocityOne() ? 250.0f : 255.0f;
       const bool sent = model.neo() ? HotasNeoWrite(levels.high) :
           WriteMotors(state.out, model, static_cast<BYTE>(levels.low * scale), static_cast<BYTE>(levels.high * scale));
       if (!sent) {

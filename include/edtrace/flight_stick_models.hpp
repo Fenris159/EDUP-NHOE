@@ -9,6 +9,8 @@ struct FlightStickModel {
   unsigned char motor_index = 0;
 
   constexpr bool neo() const { return vendor == 0x044f; }
+  constexpr bool turtleBeach() const { return vendor == 0x10f5; }
+  constexpr bool originalVelocityOne() const { return turtleBeach() && product == 0x7055; }
   constexpr bool winwing() const { return vendor == 0x4098; }
   constexpr bool viperThrottle() const { return part == 0xb965; }
   constexpr bool pxn() const { return vendor == 0x11ff || vendor == 0x0079; }

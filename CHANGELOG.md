@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.4
+
+- Fix false `output-id-failed` rejections on the Turtle Beach VelocityOne Flightstick in the Windows installer and in Elite. Validate the advertised motor report for the Flightstick II, Flightstick II Xbox and Flightdeck Stick as well.
+- Distinguish initialized HID report IDs from advertised output IDs and counts in detailed device logs. Report the motor output ID selected for each connected Turtle Beach stick.
+
 ## 0.18.3
 
 - Add opt-in detailed device logging for Windows installer scans and game startup. Automatically rescan when enabled and expire the setting after 24 hours.

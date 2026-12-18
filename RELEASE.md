@@ -1,16 +1,15 @@
-## EDUP-NHOE 0.18.3
+## EDUP-NHOE 0.18.4
 
-### Troubleshoot missing controllers and vibration on Windows
+### Turtle Beach VelocityOne detection on Windows
 
-Open **Controller** in the Windows installer and check **Detailed device logging (24 hours)**. The installer immediately scans again. You can do this even if your stick is missing from the list, without installing the mod or launching Elite.
+If your VelocityOne Flightstick was missing from the installer and the log showed `output-id-failed`, try 0.18.4. Windows could list the correct vibration report but reject it during a separate initialization check. The installer and the mod now identify the motor report directly from the stick’s advertised USB capabilities.
 
-The log shows which HID check failed, the report sizes and IDs exposed by each detected controller collection, and what the selected hardware profile expects. It also records GameInput motor support, XInput slots, ambiguous outputs and DirectInput force feedback device counts.
+The same fix covers the **Flightstick II**, **Flightstick II Xbox** in PC mode and **Flightdeck Stick**. Vibration strength, motor mapping and saved settings are unchanged.
 
-### What to send
+### Try your stick
 
-- **Missing device** — Choose **Open device logs** and send `installer-devices.log` with your controller model, firmware version and connection type. If you reconnect the controller, choose **Refresh** before sending the log.
-- **Missing vibration in Elite** — Close Elite, update the mod to 0.18.3, enable detailed logging and relaunch the game. Reproduce the issue, then send `controller-routing.log` and `restoration-status.json` from the newest session folder.
+1. Close Elite and open the 0.18.4 Windows installer. Follow the [Turtle Beach setup guide](https://github.com/Fenris159/EDUP-NHOE/blob/main/docs/TURTLE-BEACH.md) for your model. On Flightdeck, enable **Deflection Haptics**, set intensity above zero and sync the stick in Flight Hangar.
+2. Under **Controller**, click **Refresh**, choose your model’s **experimental USB** profile and click **Test vibration**. Update the mod in your game folder before relaunching Elite.
+3. If the stick is missing or silent, enable **Detailed device logging (24 hours)** and retry. Choose **Open device logs** and share `installer-devices.log` with your model, firmware version and which pulses you felt. The log now distinguishes the IDs Windows can initialize from the output reports the stick advertises.
 
-Detailed logging is off by default. Uncheck it to stop new captures or let it expire after 24 hours. The extra scan reads device capabilities without recording button presses or axis positions. Device logs still rotate at 256 KiB with one previous copy.
-
-This release improves diagnosis. It leaves vibration profiles and motor output unchanged.
+Thanks to the pilot who traced the original Flightstick detection failure. Feedback on these experimental profiles helps us fine-tune vibration across devices.
