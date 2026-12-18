@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.18.1 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.18.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -87,7 +87,7 @@ target_compile_definitions(minhook PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gameinput/4.0.306/native/include")
 add_library(runtime_targets STATIC src/runtime_targets.cpp)
 trace_settings(runtime_targets)
-add_library(authored_motion_output STATIC src/authored_triggers.cpp)
+add_library(authored_motion_output STATIC src/authored_triggers.cpp src/output_slot_router.cpp)
 trace_settings(authored_motion_output)
 target_link_libraries(authored_motion_output PUBLIC minhook runtime_targets)
 add_library(linux_controller_output STATIC src/linux_controller_output_win.cpp)
@@ -118,7 +118,7 @@ target_include_directories(edup_build_identity INTERFACE "${CMAKE_CURRENT_BINARY
 
 function(runtime_target target directory)
   trace_settings(${target})
-  target_link_libraries(${target} PRIVATE bcrypt minhook authored_motion_output gameinput_compat edup_build_identity)
+  target_link_libraries(${target} PRIVATE bcrypt wintrust crypt32 minhook authored_motion_output gameinput_compat edup_build_identity)
   target_link_options(${target} PRIVATE -Wl,--exclude-all-symbols)
   set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME dinput8
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${directory}")
@@ -145,7 +145,7 @@ target_link_libraries(dinput_restoration_chain_proxy PRIVATE "${PREVIOUS_DINPUT_
 # routing through game-side slots instead of detouring native Wine libraries.
 set(RESTORATION_CROSSOVER_SOURCES ${RESTORATION_HOST_SOURCES})
 list(REMOVE_ITEM RESTORATION_CROSSOVER_SOURCES src/dinput_ffb.cpp)
-add_library(dinput_crossover_proxy SHARED ${RESTORATION_CROSSOVER_SOURCES} src/output_slot_router.cpp src/mac_output.cpp)
+add_library(dinput_crossover_proxy SHARED ${RESTORATION_CROSSOVER_SOURCES} src/mac_output.cpp)
 trace_settings(dinput_crossover_proxy)
 target_compile_definitions(dinput_crossover_proxy PRIVATE ED_CROSSOVER_COMPAT=1)
 target_link_libraries(dinput_crossover_proxy PRIVATE bcrypt minhook authored_motion_output gameinput_native_compat ws2_32 xinput9_1_0 edup_build_identity)
@@ -214,7 +214,7 @@ if(BUILD_TESTING)
   trace_settings(dinput_ffb_verification)
   target_link_options(dinput_ffb_verification PRIVATE -municode)
   add_executable(crossover_output_verification verification/xinput_output.cpp src/xinput_output.cpp
-    src/output_slot_router.cpp src/mac_output.cpp src/gameinput_output.cpp src/motor_ownership.cpp
+    src/mac_output.cpp src/gameinput_output.cpp src/motor_ownership.cpp
     src/haptics_config.cpp src/onfoot_haptics.cpp src/onfoot_runtime.cpp src/ship_weapon_haptics.cpp src/sco_haptics.cpp)
   trace_settings(crossover_output_verification)
   target_compile_definitions(crossover_output_verification PRIVATE ED_CROSSOVER_COMPAT=1 ED_MAC_OUTPUT_FIXTURE=1)

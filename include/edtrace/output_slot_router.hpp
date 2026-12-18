@@ -14,6 +14,7 @@ DWORD OutputSlotsStart(std::uintptr_t image, std::size_t size, bool verified,
                        std::uintptr_t import_slot_rva = kMotorImportSlotRva,
                        std::uintptr_t wwise_slot_rva = kMotorWwiseSlotRva) noexcept;
 bool OutputSlotsRefresh() noexcept;
+bool OutputSlotsActive() noexcept;
 bool OutputSlotsReady() noexcept;
 DWORD OutputSlotsError() noexcept;
 DWORD OutputSlotsStop() noexcept;

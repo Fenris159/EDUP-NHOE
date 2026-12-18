@@ -1,18 +1,17 @@
-## EDUP-NHOE 0.18.1
+## EDUP-NHOE 0.18.2
 
-### WINCTRL Orion2 ViperAce on Windows
+### EDUP Next compatibility on Windows
 
-- **ViperAce Throttle Grip Metal 2.0** gets its own experimental vibration profile. The mod checks the component attached to the base and uses the grip name only when the base provides no component information. A generic Orion2 name alone won’t select this profile.
-- **ViperAce EX stick** is the new name in the installer for the existing WINWING Orion2 F-16 profile. Your selection and tuning carry over. Stick vibration requires the **Shaker Kit**.
+If vibration stopped after you installed **EDUP Next**, update NHOE to 0.18.2. Earlier versions could stop during startup before detecting your controller because EDUP Next forwards vibration through its own XInput DLL.
 
-Disable vibration in SimAppPro, then open **Controller → Refresh** in the installer. Select the throttle, choose **Test vibration**, then **Save selection**. To use both devices, select the WINWING / WINCTRL group or add each one under **Multiple devices**.
+### How to update
 
-The throttle has one grip motor. It receives the strongest weighted signal from low frequency (80%), high frequency (100%) and the two triggers (70% each). Adjust `GripGain`, channel weights, limits and smoothing under `[WinwingViperAceThrottle2]` in `nhoe.ini` without changing the stick.
+Close Elite, run the 0.18.2 Windows installer and choose **Update mod**. Leave EDUP Next’s `XINPUT9_1_0.dll` in place. You can keep your controller selection, tuning and Steam Input settings.
 
-### Easier troubleshooting
+NHOE now recognizes signed CharacterEcho releases through the loader’s identity and vibration function. Future EDUP Next builds can work without a matching NHOE update as long as those checks still pass. Unknown wrappers remain blocked.
 
-- In **Controller**, choose **Refresh** and then **Open device logs**. For detection or test issues, share `installer-devices.log`. For in-game problems, include `controller-routing.log` from the newest session folder. Include each log’s `.1` file if present.
-- The logs show USB vendor and product IDs, how the grip was identified, connection changes, duplicate outputs and separate GameInput and DirectInput force feedback errors. They don’t record button or axis values.
-- Each device log keeps one previous file, up to 256 KiB per file. A refresh removes installer logs untouched for 30 days. The game retains four previous inactive sessions.
+### Checking your setup
 
-[Feedback is welcome](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) to fine-tune the profiles. Include your base, grip, firmware, connection type and which motor you felt during the test.
+After launching Elite, open **Controller → Open device logs** in the installer. In the newest session folder, look for `xinput_provider=edup-next` in `controller-routing.log`. If vibration is still missing, [share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) with that log, `restoration-status.json`, your EDUP Next version and controller model.
+
+We verified the signatures and loader identifiers of Alpha 1–6 and tested vibration routing in a simulated game. Feedback from live play with both mods is welcome.

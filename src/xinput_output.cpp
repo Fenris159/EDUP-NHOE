@@ -9,8 +9,8 @@
 #endif
 #include "edtrace/authored_triggers.hpp"
 #include "MinHook.h"
-#ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/output_slot_router.hpp"
+#ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/mac_output.hpp"
 #endif
 #ifdef ED_VR_HAPTICS_MIRROR
@@ -35,7 +35,10 @@ std::atomic<DWORD> runtime_last_result{ERROR_NOT_READY};
 std::uintptr_t main_image = 0;
 std::size_t main_size = 0;
 MotorReturnRvas active_return_rvas{};
-#ifndef ED_CROSSOVER_COMPAT
+#ifdef ED_CROSSOVER_COMPAT
+constexpr bool use_slots = true;
+#else
+bool use_slots = false;
 std::uintptr_t active_wwise_slot_rva = 0;
 MotorBackend hooked_target_backend = nullptr;
 #endif
@@ -384,15 +387,20 @@ DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t s
   ReleaseSRWLockExclusive(&mixer_lock);
   main_image = image; main_size = size;
   active_return_rvas = resolved_returns;
-#ifdef ED_CROSSOVER_COMPAT
-  original.store(target, std::memory_order_release);
-  const DWORD result = OutputSlotsStart(image, size, verified, target, dynamic_target ? dynamic_target : target, &Output,
-                                        import_slot_rva ? import_slot_rva : kMotorImportSlotRva,
-                                        wwise_slot_rva ? wwise_slot_rva : kMotorWwiseSlotRva);
-  if (result) { error.store(result); return result; }
-#else
-  (void)dynamic_target;
-  (void)import_slot_rva;
+#ifndef ED_CROSSOVER_COMPAT
+  use_slots = dynamic_target != nullptr;
+#endif
+  // Capture the game caller before either verified XInput entry point forwards it.
+  if (use_slots) {
+    original.store(target, std::memory_order_release);
+    const DWORD result = OutputSlotsStart(image, size, verified, target, dynamic_target ? dynamic_target : target, &Output,
+                                          import_slot_rva ? import_slot_rva : kMotorImportSlotRva,
+                                          wwise_slot_rva ? wwise_slot_rva : kMotorWwiseSlotRva);
+    error.store(result);
+    installed.store(result == ERROR_SUCCESS, std::memory_order_release);
+    return result;
+  }
+#ifndef ED_CROSSOVER_COMPAT
   if (wwise_slot_rva && (wwise_slot_rva % alignof(void*) || wwise_slot_rva > size - sizeof(void*))) {
     error.store(ERROR_REVISION_MISMATCH); return ERROR_REVISION_MISMATCH;
   }
@@ -409,15 +417,16 @@ DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t s
   if (MH_EnableHook(reinterpret_cast<void*>(target)) != MH_OK) {
     error.store(ERROR_NOT_SUPPORTED); return ERROR_NOT_SUPPORTED;
   }
-#endif
   installed.store(true, std::memory_order_release); error.store(ERROR_SUCCESS);
   return ERROR_SUCCESS;
+#endif
 }
 bool XInputOutputRefresh() noexcept {
-#ifdef ED_CROSSOVER_COMPAT
-  const bool result = OutputSlotsRefresh(); error.store(OutputSlotsError()); return result;
-#else
   if (!installed.load(std::memory_order_acquire)) return false;
+  if (use_slots) {
+    const bool result = OutputSlotsRefresh(); error.store(OutputSlotsError()); return result;
+  }
+#ifndef ED_CROSSOVER_COMPAT
   if (!active_wwise_slot_rva) return true;
   MotorBackend dynamic_slot = nullptr;
   SIZE_T copied = 0;
@@ -443,11 +452,8 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
                           bool explicit_quiet) noexcept {
   const DWORD incoming = GetLastError();
   AcquireSRWLockExclusive(&mixer_lock);
-  const bool base_ready = installed.load(std::memory_order_acquire) && gain_enabled
-#ifdef ED_CROSSOVER_COMPAT
-    && OutputSlotsReady()
-#endif
-    ;
+  const bool base_ready = installed.load(std::memory_order_acquire) && gain_enabled &&
+                          (!use_slots || OutputSlotsReady());
   gamepad_focused = focused;
   explicit_quiet_mode = explicit_quiet;
 #ifdef ED_CROSSOVER_COMPAT

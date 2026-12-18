@@ -135,6 +135,7 @@ bool OutputSlotsRefresh() noexcept {
   AcquireSRWLockExclusive(&lifecycle); const bool result = Refresh(); ReleaseSRWLockExclusive(&lifecycle);
   SetLastError(incoming); return result;
 }
+bool OutputSlotsActive() noexcept { return active.load(std::memory_order_acquire); }
 bool OutputSlotsReady() noexcept { return available.load(std::memory_order_acquire); }
 DWORD OutputSlotsError() noexcept { return failure.load(std::memory_order_acquire); }
 DWORD OutputSlotsStop() noexcept {

@@ -8,9 +8,9 @@
 #include "edtrace/runtime_targets.hpp"
 #include "edup_build_identity.hpp"
 #include "edtrace/xinput_output.hpp"
+#include "edtrace/output_slot_router.hpp"
 #ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/mac_output.hpp"
-#include "edtrace/output_slot_router.hpp"
 // Read the loader-resolved import directly instead of taking the address
 // of MinGW's local XInput import stub.
 extern "C" edtrace::MotorBackend __imp_XInputSetState;
@@ -41,6 +41,9 @@ extern "C" edtrace::MotorBackend __imp_XInputSetState;
 #include "edtrace/meta_output.hpp"
 #endif
 #include <bcrypt.h>
+#ifndef ED_CROSSOVER_COMPAT
+#include <softpub.h>
+#endif
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -70,8 +73,9 @@ std::atomic<DWORD> onfoot_trace_error{0};
 std::atomic<std::uint8_t> trigger_handedness_mode{static_cast<std::uint8_t>(TriggerHandedness::Auto)};
 std::atomic<std::uint8_t> trigger_swap_mask{0};
 std::atomic<bool> trigger_bindings_loaded{false};
-#ifdef ED_CROSSOVER_COMPAT
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
+#ifndef ED_CROSSOVER_COMPAT
+bool edup_next = false;
 #endif
 #ifdef ED_VR_HAPTICS_MIRROR
 bool VrSessionFocused() noexcept {
@@ -124,6 +128,43 @@ std::string Hash(const std::wstring& path) {
   }
   CloseHandle(file); return result;
 }
+#ifndef ED_CROSSOVER_COMPAT
+bool IsEdupNext(const std::wstring& directory, HMODULE named, HMODULE system, MotorBackend imported) {
+  const auto path = directory + L"\\XINPUT9_1_0.dll";
+  const auto local = GetModuleHandleW(path.c_str());
+  if (!local || local == system || (named != local && named != system) ||
+      !imported || imported != Symbol<MotorBackend>(local, "XInputSetState") ||
+      !GetProcAddress(local, "edo_HostState")) return false;
+
+  // Check the signed publisher once at startup, without network access or prompts.
+  WINTRUST_FILE_INFO file{};
+  file.cbStruct = sizeof(file);
+  file.pcwszFilePath = path.c_str();
+  WINTRUST_DATA trust{};
+  trust.cbStruct = sizeof(trust);
+  trust.dwUIChoice = WTD_UI_NONE;
+  trust.fdwRevocationChecks = WTD_REVOKE_NONE;
+  trust.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+  trust.dwUnionChoice = WTD_CHOICE_FILE;
+  trust.pFile = &file;
+  trust.dwStateAction = WTD_STATEACTION_VERIFY;
+  GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  bool recognized = false;
+  if (WinVerifyTrust(nullptr, &policy, &trust) == ERROR_SUCCESS) {
+    auto* data = WTHelperProvDataFromStateData(trust.hWVTStateData);
+    auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
+    auto* leaf = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+    char organization[] = szOID_ORGANIZATION_NAME;
+    wchar_t publisher[128]{};
+    recognized = leaf && leaf->pCert &&
+        CertGetNameStringW(leaf->pCert, CERT_NAME_ATTR_TYPE, 0, organization, publisher, std::size(publisher)) ==
+            std::size(L"CharacterEcho LLC") && _wcsicmp(publisher, L"CharacterEcho LLC") == 0;
+  }
+  trust.dwStateAction = WTD_STATEACTION_CLOSE;
+  WinVerifyTrust(nullptr, &policy, &trust);
+  return recognized;
+}
+#endif
 template <typename T> bool Read(std::uintptr_t address, T& value) noexcept {
   SIZE_T bytes = 0;
   return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), &value, sizeof(value), &bytes) && bytes == sizeof(value);
@@ -272,10 +313,10 @@ void SaveStatus() noexcept {
       ",\"minhook_fallback_slots\":" + std::to_string(MH_GetFallbackSlotsInUse()) +
       ",\"headroom_frame_slot\":" + std::to_string(MotorHeadroomGetStats().frame_slot) +
       ",\"headroom_frame_slot_rollback_error\":" + std::to_string(MotorHeadroomGetStats().frame_slot_rollback_error) +
+      ",\"output_restore_error\":" + std::to_string(output_restore_error.load()) +
       ",\"controller_output_mode\":\"" + controller_output_mode + "\"" +
 #ifdef ED_CROSSOVER_COMPAT
       ",\"platform_profile\":\"macos-crossover\",\"output_routing\":\"game-slots\"" +
-      ",\"output_restore_error\":" + std::to_string(output_restore_error.load()) +
       ",\"macos_bridge_error\":" + std::to_string(mac.error) +
       ",\"macos_launch_error\":" + std::to_string(mac.launch_error) +
       ",\"macos_helper_launched\":" + std::to_string(mac.launched) +
@@ -291,7 +332,7 @@ void SaveStatus() noexcept {
       ",\"macos_controller_count\":" + std::to_string(mac.controllers) +
       ",\"macos_motor_mask\":" + std::to_string(mac.motors) +
 #else
-      ",\"platform_profile\":\"standard\",\"output_routing\":\"xinput-detour\"" +
+      ",\"platform_profile\":\"standard\",\"output_routing\":\"" + (edup_next ? "edup-next-game-slots" : "xinput-detour") + "\"" +
 #endif
       ",\"headroom\":" + std::to_string(s.headroom) + ",\"gain_enabled\":" + std::to_string(s.gain_enabled) +
       ",\"natural_gain_root_seen\":" + std::to_string(NaturalRestorationGetStatus().root_seen) +
@@ -526,6 +567,7 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       " hid_write_error=" + std::to_string(hid.last_write_error) + devices;
     entry += log.selection;
 #ifndef ED_CROSSOVER_COMPAT
+    if (edup_next) entry += " xinput_provider=edup-next";
     entry += FlightStickDiagnostics();
     if (routing::enabled.load()) {
       entry += " routes=" + std::to_string(routing::plan.count);
@@ -708,10 +750,15 @@ DWORD WINAPI Run(void*) noexcept {
                                targets.sink.motor_wwise_slot_rva);
 #else
     MotorBackend imported = nullptr;
-    if (!named || Symbol<MotorBackend>(named, "XInputSetState") != set ||
-        !Read(image + targets.motor_import_slot_rva, imported) || imported != set)
-      throw DWORD(ERROR_INVALID_FUNCTION);
-    result = XInputOutputStart(set, image, size, true, nullptr, &targets.motor_returns,
+    if (!named || !Read(image + targets.motor_import_slot_rva, imported)) throw DWORD(ERROR_INVALID_FUNCTION);
+    if (imported != set || Symbol<MotorBackend>(named, "XInputSetState") != set) {
+      if (_wcsicmp(xinput_dll_w.c_str(), L"xinput9_1_0.dll") || !IsEdupNext(directory, named, library, imported)) {
+        controller_log.selection += " xinput_provider=unrecognized";
+        throw DWORD(ERROR_INVALID_FUNCTION);
+      }
+      edup_next = true;
+    }
+    result = XInputOutputStart(imported, image, size, true, edup_next ? set : nullptr, &targets.motor_returns,
                                targets.motor_import_slot_rva, targets.sink.motor_wwise_slot_rva);
 #endif
     if (result) throw result;
@@ -1081,11 +1128,7 @@ DWORD WINAPI Run(void*) noexcept {
     const DWORD output_stop = XInputOutputServiceShutdown();
     const bool gain_stopped = NaturalProbePollStop(restoration);
     const bool gain_pending = !gain_stopped || NaturalRestorationGetStatus().owns_change;
-#ifdef ED_CROSSOVER_COMPAT
-    // Wwise can rebuild this verified binding while restoration is pending,
-    // including when the gain worker has reported an unconfirmed restore.
-    if (gain_pending) XInputOutputRefresh();
-#endif
+    if (gain_pending && OutputSlotsActive()) XInputOutputRefresh();
     if (restoration) {
       DWORD expected = ERROR_SUCCESS;
       auto& destination = gain_stopped ? start_error : shutdown_error;
@@ -1108,9 +1151,8 @@ DWORD WINAPI Run(void*) noexcept {
   // This only retries a failed frame-slot installation before gain started.
   MotorHeadroomRetryFrameSlotRollback();
 #endif
-#ifdef ED_CROSSOVER_COMPAT
   if (!NaturalRestorationGetStatus().owns_change) {
-    DWORD output_restore = OutputSlotsStop();
+    DWORD output_restore = OutputSlotsActive() ? OutputSlotsStop() : ERROR_SUCCESS;
     if (output_restore) {
       Sleep(20);
       output_restore = OutputSlotsStop();
@@ -1118,16 +1160,11 @@ DWORD WINAPI Run(void*) noexcept {
     output_restore_error.store(output_restore, std::memory_order_release);
     if (!output_restore) XInputOutputEndShutdown();
   }
-#else
-  if (!NaturalRestorationGetStatus().owns_change) XInputOutputEndShutdown();
-#endif
   stopped.store(true, std::memory_order_release); SaveStatus();
   SaveControllerRouting(controller_log, 0, false, false, false);
   bool failed = start_error.load() != ERROR_SUCCESS || shutdown_error.load() != ERROR_SUCCESS;
-#ifdef ED_CROSSOVER_COMPAT
   failed = failed || output_restore_error.load() != ERROR_SUCCESS ||
            MotorHeadroomGetStats().frame_slot_rollback_error != ERROR_SUCCESS;
-#endif
   if (failed && error_event) SetEvent(error_event);
   SetEvent(done_event); return 0;
 }
@@ -1175,14 +1212,12 @@ DWORD RestorationStop(DWORD timeout_ms) noexcept {
   if (wait != WAIT_OBJECT_0 && wait != WAIT_OBJECT_0 + 1) return GetLastError();
   const DWORD error = start_error.load() ? start_error.load() :
     (wait == WAIT_OBJECT_0 + 1 ? shutdown_error.load() : ERROR_SUCCESS);
-#ifdef ED_CROSSOVER_COMPAT
   if (!error) {
     const DWORD rollback = MotorHeadroomGetStats().frame_slot_rollback_error;
     const auto output = rollback ? rollback : output_restore_error.load();
     return output ? output : (wait == WAIT_OBJECT_0 + 1 ? ERROR_GEN_FAILURE : ERROR_SUCCESS);
   }
-#endif
-  return error ? error : (wait == WAIT_OBJECT_0 + 1 ? ERROR_GEN_FAILURE : ERROR_SUCCESS);
+  return error;
 }
 RestorationStatus RestorationGetStatus() noexcept {
   const auto output = XInputOutputGetStats();
