@@ -195,6 +195,7 @@ struct HapticsConfig {
   ScoCategoryScales sco_scales{};
 
   std::array<char, 16> controller_output{'a', 'u', 't', 'o', '\0'};
+  std::array<char, 1024> seat_profile{};
   std::array<char, kControllerIdCapacity> controller_device{'a', 'u', 't', 'o', '\0'};
   FeedbackRoutes routes{};
   ForceFeedbackConfig ffb{};

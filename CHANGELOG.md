@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0
+
+- Add an opt-in Haptic seats tab on Windows and Linux/Proton with channel tests, seat pan and back assignments, eight effect sliders and adjustable shaker tone.
+- Add experimental HF8 / HF8 Pro, ShakeKit, U-Shake6, ButtKicker, Dayton and Aura profiles, plus Razer Freyja on Windows through the matching SimHub 9.13.13 provider.
+- Run seat output alongside controllers. Route ship boost, recoil, mining, impacts, SRV motion and turret fire from Wwise events. Offer optional on-foot landing thumps and individual incoming-hit pulses.
+- Keep seat and controller output independent on Linux, stop stale output and retry lost connections. Exclude the default audio device from shaker selection.
+
 ## 0.18.5
 
 - Add verified self-updates for portable Windows installers, Linux AppImages and extracted Linux tarballs. Check writability, preserve AppImage extraction mode and restore the previous files if launching the replacement fails.

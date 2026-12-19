@@ -39,6 +39,14 @@ struct OnFootHapticsStats {
 class OnFootHaptics {
  public:
   void SetActive(bool active) noexcept;
+  bool LocalShipEmitter(std::uint64_t object) noexcept {
+    const auto* actor = Find(object);
+    return actor && (actor->attached_known ? actor->attached : actor->inside) && !PlayerDockedInShip();
+  }
+  bool AllowVehicleCue(std::uint64_t object) noexcept {
+    const auto* actor = Find(object);
+    return !(actor && actor->attached_known && !actor->attached) && !PlayerDockedInShip();
+  }
   void SetScales(const OnFootCategoryScales& scales) noexcept { scales_ = scales; }
   void SetTriggerRouting(const TriggerRouting& routing) noexcept { trigger_routing_ = routing; }
   TriggerRouting GetTriggerRouting() const noexcept { return trigger_routing_; }
@@ -48,7 +56,7 @@ class OnFootHaptics {
   // mutating haptic statistics or faulting on actor table overflow.
   void AcceptTelemetryMetadata(const OnFootInput& input) noexcept;
   TelemetryEvent ClassifyPostForTelemetry(const OnFootInput& input) noexcept;
-  HapticFrame Sample(std::uint64_t milliseconds, HapticFrame* categories = nullptr) noexcept;
+  HapticFrame Sample(std::uint64_t milliseconds, HapticFrame* categories = nullptr, SeatEffects* seat = nullptr) noexcept;
   void Reset() noexcept;
   OnFootHapticsStats Stats() const noexcept { return stats_; }
  private:
@@ -87,6 +95,7 @@ class OnFootHaptics {
     CompositionScanner,
     ManifestScanner,
     Limpets,
+    LimpetContact,
     HatchBreakerAlarm,
     Interdiction,
     CausticAndThargoid,

@@ -667,6 +667,20 @@ void commit_config_edit(const fs::path& game, Json receipt, const std::string& o
     run_transaction(game, changes);
 }
 
+std::string saved_seat(const fs::path& game) {
+    const auto ini = read_if_exists(contained(game, config_name), 1024 * 1024);
+    return ini ? find_ini_setting(config_ascii(*ini), "seat", "profile").value.value_or("") : "";
+}
+
+void save_seat(const fs::path& game, std::string_view profile) {
+    require_game_stopped();
+    validate_game(game);
+    const Lock lock(target_lock(game));
+    recover_locked(game);
+    const auto original = read(contained(game, config_name), 1024 * 1024);
+    commit_config_edit(game, load_receipt(game), original, update_ini_setting(original, "Seat", "Profile", profile));
+}
+
 void save_controller(const fs::path& game, std::string_view id) {
     require_game_stopped();
     validate_game(game);

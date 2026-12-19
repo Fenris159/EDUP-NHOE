@@ -183,6 +183,8 @@ struct InstallStatus {
     std::vector<std::string> detected_chain_dlls;
 };
 std::optional<std::string> saved_controller(const fs::path& game);
+std::string saved_seat(const fs::path& game);
+void save_seat(const fs::path& game, std::string_view profile);
 void save_controller(const fs::path& game, std::string_view id);
 std::optional<std::string> saved_chain_dll(const fs::path& game);
 void save_chain_dll(const fs::path& game, std::string_view value);

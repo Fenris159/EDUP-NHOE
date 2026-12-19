@@ -9,6 +9,7 @@
 
 namespace edtrace {
 namespace {
+std::array<std::atomic<std::uint32_t>, 64> boost_events{};
 constexpr std::uint32_t kAttachedToPlayer = 1497268741;
 constexpr std::uint32_t kSpaceshipSizeSelf = 2581544578;
 constexpr std::uint64_t kHeldTimeoutMs = 20000;
@@ -597,7 +598,18 @@ DynamicShipCueStats GetDynamicShipCueStats() noexcept {
   };
 }
 
+bool ShipBoostStart(std::uint32_t id) noexcept {
+  if (id == 1419221116u || id == 3234920723u) return true; // boost_firing, boost_firing_b
+  for (auto& entry : boost_events) {
+    const auto value = entry.load(std::memory_order_relaxed);
+    if (!value) break;
+    if (value == id) return true;
+  }
+  return false;
+}
+
 void ResetDynamicShipCueRegistry() noexcept {
+  for (auto& slot : boost_events) slot.store(0, std::memory_order_relaxed);
   for (auto& slot : g_dynamic_mine_starts) slot.store(0, std::memory_order_release);
   for (auto& slot : g_dynamic_mine_stops) slot.store(0, std::memory_order_release);
   for (auto& slot : g_dynamic_neutraliser_starts) slot.store(0, std::memory_order_release);
@@ -615,6 +627,14 @@ bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
   while (len < 160u && name[len] != '\0') ++len;
   if (len == 0 || len >= 160u) return false;
   const std::string_view sv(name, len);
+  // Wwise can suffix the boost start with the vessel-specific emitter name.
+  if (StartsWithICase(sv, "boost_firing_b_")) {
+    for (auto& slot : boost_events) {
+      std::uint32_t empty = 0;
+      if (slot.compare_exchange_strong(empty,id,std::memory_order_relaxed) || empty == id) break;
+    }
+    return false;
+  }
 
   // Never shadow verified static weapon routes, native Motion195 relinks, or
   // the 6 exact Manifest Scan HUD events + scan_progress RTPC handled in OnFootHaptics.
@@ -1011,12 +1031,27 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Actor& actor, std::uint64_t now, floa
                   low_gain, high_gain, trigger_gain);
 }
 
-HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending) noexcept {
+HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending, SeatEffects* seat) noexcept {
   if (!active_) return {};
   HapticFrame frame{};
-  for (auto& actor : actors_)
-    if (actor.voice.active && (!pending || !pending(actor.object)))
-      frame = HapticMaximum(frame, SampleVoice(actor, now, ship_size_, scales_));
+  for (auto& actor : actors_) {
+    if ((!seat && !actor.voice.active) || !actor.attached || (pending && pending(actor.object))) continue;
+    if (seat) {
+      for (const auto& shot : actor.motions) {
+        if (shot.event && now >= shot.cue && now-shot.cue < 120)
+          seat->weapons = std::max(seat->weapons, .85f*(1-(now-shot.cue)/120.0f));
+      }
+    }
+    if (!actor.voice.active) continue;
+    const auto family = actor.voice.family;
+    const auto voice = SampleVoice(actor, now, ship_size_, scales_);
+    frame = HapticMaximum(frame, voice);
+    if (seat) {
+      const bool weapon = family < ShipWeaponFamily::MiningLaser || family == ShipWeaponFamily::PointDefence;
+      auto& level = weapon ? seat->weapons : seat->equipment;
+      level = std::max(level,HapticUnit(std::max(voice.low,voice.high)*1.6f));
+    }
+  }
   return frame;
 }
 

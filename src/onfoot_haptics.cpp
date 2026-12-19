@@ -965,6 +965,7 @@ float OnFootHaptics::EffectiveScale(Aspect aspect) const noexcept {
     case Aspect::SystemScannerFSS: return space * bound_aspect(scales_.system_scanner_fss);
     case Aspect::CompositionScanner: return space * bound_aspect(scales_.composition_scanner);
     case Aspect::ManifestScanner: return space * bound_aspect(scales_.manifest_scanner);
+    case Aspect::LimpetContact:
     case Aspect::Limpets: return space * bound_aspect(scales_.limpets);
     case Aspect::HatchBreakerAlarm: return space * bound_aspect(scales_.hatch_breaker_alarm);
     case Aspect::Interdiction: return space * bound_aspect(scales_.interdiction);
@@ -1613,7 +1614,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }
       if (Cue(now, 40, 60)) {
         const float hull = ShipCargoHullScale(scales_.hull_size_scaling ? ship_size_ : 0.0f);
-        PulseFor(input.object, now, 130, ScaleGain({.26f, .18f, .10f, .10f}, hull), 0, 25, Aspect::Limpets);
+        PulseFor(input.object, now, 130, ScaleGain({.26f, .18f, .10f, .10f}, hull), 0, 25, Aspect::LimpetContact);
         ++stats_.accepted;
       }
       return true;
@@ -1623,7 +1624,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       if (!input.playing || !active_ || !cockpit_local || docked_in_ship) { ++stats_.rejected; return true; }
       if (Cue(now, 40, 60)) {
         const float hull = ShipCargoHullScale(scales_.hull_size_scaling ? ship_size_ : 0.0f);
-        PulseFor(input.object, now, 105, ScaleGain({.20f, .16f, .08f, .08f}, hull), 0, 20, Aspect::Limpets);
+        PulseFor(input.object, now, 105, ScaleGain({.20f, .16f, .08f, .08f}, hull), 0, 20, Aspect::LimpetContact);
         ++stats_.accepted;
       }
       return true;
@@ -1643,7 +1644,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
               ? HapticFrame{.22f, .24f, .10f, .10f}
               : HapticFrame{.22f, .26f, .12f, .12f};
       if (Cue(now, 42, 80)) {
-        PulseFor(input.object, now, 115, ScaleGain(latch, hull), 0, 20, Aspect::Limpets);
+        PulseFor(input.object, now, 115, ScaleGain(latch, hull), 0, 20, Aspect::LimpetContact);
       }
       StartLoop(input.object, LoopKind::LimpetAttach, now, 60000);
       ++stats_.accepted;
@@ -2740,7 +2741,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   if (Cue(now, group)) { PulseFor(input.object, now, duration, value, attack, plateau, aspect); ++stats_.accepted; }
 }
 
-HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories) noexcept {
+HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, SeatEffects* seat) noexcept {
   if (!active_) return {};
   HapticFrame result{};
   const auto add = [&](Aspect aspect, HapticFrame frame) {
@@ -2767,6 +2768,24 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories) no
           gain = 1.0f;
         else
           gain = static_cast<float>(pulse.end - now) / static_cast<float>(duration - pulse.attack - pulse.plateau);
+      }
+      if (seat && pulse.start >= seat->since) {
+        const auto level = HapticUnit(std::max(pulse.peak.low, pulse.peak.high) * gain);
+        if (pulse.aspect == Aspect::Landings || pulse.aspect == Aspect::HardLandings)
+          seat->landing = std::max(seat->landing, level);
+        if (pulse.aspect == Aspect::IncomingDamage && pulse.start >= seat->hit_start) {
+          seat->hit = elapsed < 80 ? level : 0;
+          seat->hit_start = pulse.start;
+        }
+        if (pulse.aspect == Aspect::ShipShieldImpacts)
+          seat->impacts = std::max(seat->impacts, level);
+        if (pulse.aspect == Aspect::ScarabTurret || pulse.aspect == Aspect::ScorpionTurret ||
+            pulse.aspect == Aspect::ScorpionMissile)
+          seat->turret = std::max(seat->turret, HapticUnit(level * 2.5f));
+        if (pulse.aspect == Aspect::SrvThrusters)
+          seat->srv = std::max(seat->srv, level);
+        if (pulse.aspect == Aspect::LimpetContact)
+          seat->equipment = std::max(seat->equipment, level);
       }
       const float eff = EffectiveScale(pulse.aspect);
       if (eff > 0.0f) {
@@ -2806,11 +2825,21 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories) no
     }
     const std::uint64_t fade = LoopFadeMs(loop.kind);
     if (loop.stopping && now >= loop.cutoff && now - loop.cutoff >= fade) { loop = {}; continue; }
-    const float eff = EffectiveScale(LoopAspect(loop.kind));
-    if (eff > 0.0f) {
-      const auto frame = SwapTriggersIf(ScaleGain(LoopValue(loop, now), eff),
+    const auto aspect = LoopAspect(loop.kind);
+    const float eff = EffectiveScale(aspect);
+    const bool motion = seat && loop.start >= seat->since && (aspect == Aspect::SrvThrusters || aspect == Aspect::FsdSupercharge ||
+                                 aspect == Aspect::ShipShieldImpacts);
+    if (eff > 0.0f || motion) {
+      const auto value = LoopValue(loop, now);
+      if (motion) {
+        auto& level = aspect == Aspect::SrvThrusters ? seat->srv :
+                      aspect == Aspect::FsdSupercharge ? seat->engine : seat->impacts;
+        level = std::max(level, HapticUnit(std::max(value.low, value.high)));
+      }
+      if (eff <= 0.0f) continue;
+      const auto frame = SwapTriggersIf(ScaleGain(value, eff),
                                         trigger_routing_.Swaps(LoopTriggerSlot(loop.kind)));
-      add(LoopAspect(loop.kind), frame);
+      add(aspect, frame);
     }
   }
   return result;

@@ -43,8 +43,8 @@ std::atomic<std::uint64_t> queued{0}, dropped{0}, processed{0}, accepted{0}, rej
 std::atomic<std::uint64_t> duplicate_cues{0}, expired_holds{0}, actor_overflows{0}, output_frames{0};
 std::atomic<std::uint64_t> ship_motion_posts{0}, ship_motion_rejected{0};
 OnFootHaptics engine;
-ShipWeaponHaptics ship_engine;
-ScoHaptics sco_engine;
+ShipWeaponHaptics ship_engine, seat_weapons;
+ScoHaptics sco_engine, seat_sco;
 float strength = 0, ship_strength = 0, sco_strength = 0;
 bool use_config_masters = false;
 ShipMotionPost post_ship_motion = nullptr;
@@ -127,7 +127,8 @@ void StartOnFootFeedback(float value, bool ship_enabled, float ship_value, bool 
   configured.store(true,std::memory_order_release); accepting.store(true,std::memory_order_release);
 }
 ShipWeaponAdmission BeginShipWeaponInput(OnFootInputKind kind, std::uint64_t object, std::uint32_t id) noexcept {
-  if (!accepting.load(std::memory_order_acquire) || !ship_configured.load(std::memory_order_relaxed) ||
+  if (!accepting.load(std::memory_order_acquire) ||
+      (!ship_configured.load(std::memory_order_relaxed) && !routing::seat_enabled.load(std::memory_order_relaxed)) ||
       !object || object == UINT64_MAX || !ShipWeaponHaptics::Observes(kind,id)) return {};
   const auto admitted = ship_activity.load(std::memory_order_acquire);
   auto& calls = ShipCalls(object).in_flight;
@@ -150,6 +151,18 @@ static int BoardingContext(std::uint32_t id) noexcept {
     case 3960764619u: case 1245033695u: return 2;
   }
   return -1;
+}
+static int VehicleImpact(const OnFootInput& input) noexcept {
+  if (input.kind != OnFootInputKind::Post || !input.playing) return -1;
+  switch (input.id) {
+    // Cockpit impacts and collisions, including the scoped motion events.
+    case 1851848329u: case 4090524289u: case 3007528978u: case 998620921u:
+    case 4145254907u: case 1899271952u: case 4081466u: case 3876454066u: return 0;
+    // SRV physics, glass, metal and wheel collision motion.
+    case 597193552u: case 1071413036u: case 580460731u: case 3634833907u:
+    case 4083192092u: case 3867266485u: case 4221643043u: return 1;
+    default: return -1;
+  }
 }
 static bool RoutingContextRelevant(const OnFootInput& input) noexcept {
   if (input.kind == OnFootInputKind::Post) return input.playing && BoardingContext(input.id) >= 0;
@@ -272,7 +285,21 @@ static void ObserveContext(const OnFootInput& input) {
   context = next;
 }
 
-void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready) noexcept {
+void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready, bool seat_ready) noexcept {
+  struct Motion {
+    std::uint64_t impact = 0, boost = 0, detonation = 0, suspension = 0;
+    std::uint64_t since = 0, wheel_owner = 0;
+    float blast = 0;
+    int wheels = -1;
+  };
+  static Motion motion;
+  const bool track_seat = routing::seat_enabled.load();
+  const bool seat = track_seat && seat_ready && ready && !routing::paused;
+  routing::seat_effects = {};
+  if (!seat) motion = {};
+  else if (!motion.since) motion.since = now;
+  seat_weapons.SetActive(seat && routing::context == 0);
+  seat_sco.SetActive(seat && routing::context == 0);
   for (auto& frame : routing::categories) frame = {};
   if (!configured.load(std::memory_order_acquire)) {
     XInputOutputSetOnFootFrame(travel,HapticNonzero(travel));
@@ -297,7 +324,44 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   OnFootInput input{}; std::uint64_t admitted = 0, sco_admitted = 0;
   for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) &&
        Pop(input,admitted,sco_admitted); ++consumed) {
-    if (routing::enabled.load()) ObserveContext(input);
+    const int previous = routing::context;
+    if (track_seat || routing::enabled.load()) ObserveContext(input);
+    if (track_seat && (previous != routing::context || routing::paused)) {
+      motion = {};
+      motion.since = now;
+      seat_weapons.SetActive(false);
+      seat_sco.SetActive(false);
+    }
+    const bool seat_cue = seat && ready && admitted == current_activity && !routing::paused &&
+                          input.milliseconds >= motion.since && routing::context >= 0;
+    if (seat_cue) {
+      if (VehicleImpact(input) == routing::context && engine.AllowVehicleCue(input.object))
+        motion.impact = input.milliseconds;
+      if (routing::context == 0 && input.kind == OnFootInputKind::Post && input.playing) {
+        if (ShipBoostStart(input.id) && engine.LocalShipEmitter(input.object)) motion.boost = input.milliseconds;
+        // Primary Motherlode shockwaves only. Flybys and countdown sounds are separate events.
+        switch (input.id) {
+          case 2790721491u: case 1629721711u: case 1697057251u: case 798175562u:
+            if (engine.AllowVehicleCue(input.object) && input.distance >= 0 && input.distance < 4500) {
+              motion.detonation = input.milliseconds;
+              motion.blast = 1.0f - input.distance / 4500.0f;
+            }
+            break;
+        }
+      }
+      if (routing::context == 1 && input.kind == OnFootInputKind::Parameter && input.result == 1 &&
+          input.id == odyssey::kRtpcSrvWheelsOnGround && input.value >= 0 && input.value <= 6 &&
+          engine.AllowVehicleCue(input.object)) {
+        if (motion.wheel_owner != input.object) {
+          motion.wheel_owner = input.object;
+          motion.wheels = -1;
+        }
+        const int wheels = static_cast<int>(input.value);
+        if (motion.wheels == 0 && wheels > 0) motion.impact = input.milliseconds;
+        else if (motion.wheels > 0 && wheels > 0 && wheels != motion.wheels) motion.suspension = input.milliseconds;
+        motion.wheels = wheels;
+      }
+    }
     if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent) {
       engine.Accept(input, ready && admitted == current_activity);
       if (track_telemetry && input.kind == OnFootInputKind::Post) {
@@ -309,6 +373,12 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
       } else {
         engine.AcceptTelemetryMetadata(input);
       }
+    }
+    if (track_seat) {
+      const bool permitted = seat_cue && routing::context == 0;
+      if (input.ship.tracked || (input.object == UINT64_MAX && ShipWeaponHaptics::Observes(input.kind,input.id)))
+        seat_weapons.Accept(input, permitted, input.ship.overlapping);
+      if (ScoHaptics::Observes(input.kind,input.id)) seat_sco.Accept(input, permitted);
     }
     if (track_sco && ScoHaptics::Observes(input.kind,input.id))
       sco_engine.Accept(input,sco_ready && sco_admitted == current_sco_activity);
@@ -347,14 +417,31 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   }
   // A ship voice with unresolved calls can have a release in flight. Other
   // emitters remain audible after the completed results have been drained.
+  routing::seat_effects.since = motion.since;
   const auto onfoot_frame = use_config_masters ?
-      engine.Sample(now, routing::enabled.load() ? routing::categories : nullptr) : HapticScale(engine.Sample(now),strength);
+      engine.Sample(now, routing::enabled.load() ? routing::categories : nullptr,
+                    seat ? &routing::seat_effects : nullptr) : HapticScale(engine.Sample(now),strength);
   const auto ship_frame = ship_ready ?
       (use_config_masters ? ship_engine.Sample(now,&ShipCallPending)
                           : HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength)) : HapticFrame{};
   const auto sco_frame = sco_ready ?
       (use_config_masters ? sco_engine.Sample(now)
                           : HapticScale(sco_engine.Sample(now),sco_strength)) : HapticFrame{};
+  if (seat && ready) {
+    auto& effects = routing::seat_effects;
+    const auto decay = [now](std::uint64_t start, unsigned duration) {
+      return start && now >= start && now-start < duration ? 1.0f-(now-start)/static_cast<float>(duration) : 0.0f;
+    };
+    if (routing::context == 0) {
+      if (!seat_weapons.Overflowed()) seat_weapons.Sample(now,&ShipCallPending,&effects);
+      effects.engine = std::max(effects.engine, HapticUnit(seat_sco.Sample(now).low));
+      effects.boost = .6f*decay(motion.boost,250) + .4f*decay(motion.boost,1400);
+      effects.impacts = std::max(effects.impacts,.8f*decay(motion.impact,160));
+      effects.equipment = std::max(effects.equipment,motion.blast*decay(motion.detonation,600));
+    } else if (routing::context == 1) {
+      effects.srv = std::max({effects.srv,.8f*decay(motion.impact,160),.25f*decay(motion.suspension,100)});
+    }
+  }
   routing::categories[0] = HapticMaximum(routing::categories[0], sco_frame);
   routing::categories[1] = HapticMaximum(routing::categories[1], ship_frame);
   routing::categories[3] = HapticMaximum(routing::categories[3], travel);
@@ -406,6 +493,8 @@ void ResetOnFootFeedback() noexcept {
   engine = OnFootHaptics{};
   trigger_routing_mask.store(0, std::memory_order_release);
   ship_engine = ShipWeaponHaptics{};
+  seat_weapons = ShipWeaponHaptics{};
+  seat_sco.Reset();
   sco_engine.Reset();
   strength = 0.0f;
   ship_strength = 0.0f;

@@ -1,0 +1,202 @@
+#include "edtrace/seat.hpp"
+#include "edtrace/controller_choice.hpp"
+#include <pulse/pulseaudio.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+namespace edtrace::seat {
+namespace {
+using Clock = std::chrono::steady_clock;
+namespace fs = std::filesystem;
+
+std::vector<Device> Pads() {
+  std::vector<Device> result;
+  std::error_code ec;
+  for (const auto& tty : fs::directory_iterator("/sys/class/tty", ec)) {
+    const auto name = tty.path().filename().string();
+    if (name.rfind("ttyACM",0) && name.rfind("ttyUSB",0)) continue;
+    auto node = fs::canonical(tty.path()/"device", ec);
+    while (!node.empty() && node != node.root_path()) {
+      std::string product, vendor;
+      if (std::ifstream(node/"idProduct") >> product) {
+        if (product == "ee96" && std::ifstream(node/"idVendor") >> vendor && vendor == "04d8") {
+          const auto id = EncodeControllerId("linux-hf8-", fs::canonical(tty.path()/"device", ec).string());
+          if (!id.empty()) result.push_back({id, "ForceFeel / HF8 · "+name, 8, "/dev/"+name});
+        }
+        break;
+      }
+      node = node.parent_path();
+    }
+  }
+  return result;
+}
+
+// Load PulseAudio only for a shaker. PipeWire exposes the same client API.
+struct Audio {
+  void* lib = dlopen("libpulse.so.0", RTLD_NOW | RTLD_LOCAL);
+#define PULSE(name) decltype(&pa_##name) name = lib ? reinterpret_cast<decltype(&pa_##name)>(dlsym(lib,"pa_" #name)) : nullptr
+  PULSE(mainloop_new); PULSE(mainloop_free); PULSE(mainloop_get_api); PULSE(mainloop_iterate);
+  PULSE(context_new); PULSE(context_connect); PULSE(context_get_state); PULSE(context_disconnect);
+  PULSE(context_unref); PULSE(context_get_server_info); PULSE(context_get_sink_info_list);
+  PULSE(operation_get_state); PULSE(operation_unref);
+  PULSE(stream_new); PULSE(stream_connect_playback); PULSE(stream_get_state); PULSE(stream_write);
+  PULSE(stream_writable_size); PULSE(stream_disconnect); PULSE(stream_unref);
+#undef PULSE
+  pa_mainloop* loop = nullptr;
+  pa_context* context = nullptr;
+  pa_stream* stream = nullptr;
+  std::string primary;
+  std::vector<Device> found;
+  std::vector<pa_channel_map> maps;
+  Tone tone;
+  ~Audio() {
+    if (stream) { stream_disconnect(stream); stream_unref(stream); }
+    if (context) { context_disconnect(context); context_unref(context); }
+    if (loop) mainloop_free(loop);
+    if (lib) dlclose(lib);
+  }
+  bool Pump() { return mainloop_iterate(loop,0,nullptr) >= 0; }
+  template<class Ready> bool Wait(Ready ready) {
+    const auto deadline = Clock::now()+std::chrono::milliseconds(900);
+    while (!ready()) {
+      if (!Pump() || !PA_CONTEXT_IS_GOOD(context_get_state(context)) || Clock::now() >= deadline) return false;
+      usleep(1000);
+    }
+    return true;
+  }
+  bool Complete(pa_operation* op) {
+    if (!op) return false;
+    const bool done = Wait([&]{ return operation_get_state(op) != PA_OPERATION_RUNNING; }) &&
+                      operation_get_state(op) == PA_OPERATION_DONE;
+    operation_unref(op);
+    return done;
+  }
+  bool Scan() {
+    if (!lib || !(loop = mainloop_new()) || !(context = context_new(mainloop_get_api(loop),"EDUP-NHOE seats")) ||
+        context_connect(context,nullptr,PA_CONTEXT_NOAUTOSPAWN,nullptr) < 0 ||
+        !Wait([&]{ return context_get_state(context) == PA_CONTEXT_READY; })) return false;
+    if (!Complete(context_get_server_info(context, [](pa_context*,const pa_server_info* info,void* data) {
+      if (info && info->default_sink_name) static_cast<Audio*>(data)->primary = info->default_sink_name;
+    },this)) || primary.empty()) return false;
+    return Complete(context_get_sink_info_list(context, [](pa_context*,const pa_sink_info* info,int end,void* data) {
+      auto& a = *static_cast<Audio*>(data);
+      if (end || !info || !info->name || info->name == a.primary ||
+          !info->channel_map.channels || info->channel_map.channels > 8) return;
+      const auto id = EncodeControllerId("linux-audio-",info->name);
+      if (id.empty()) return;
+      a.found.push_back({id,info->description ? info->description : info->name,info->channel_map.channels,info->name});
+      a.maps.push_back(info->channel_map);
+    },this));
+  }
+  bool Open(const Profile& p) {
+    if (!Scan()) return false;
+    for (unsigned i=0; i<found.size(); ++i) {
+      if (found[i].id != p.id || maps[i].channels != p.zones.size()) continue;
+      const pa_sample_spec spec{PA_SAMPLE_FLOAT32NE,48000,maps[i].channels};
+      stream = stream_new(context,"Seat effects",&spec,&maps[i]);
+      const unsigned frame = sizeof(float)*spec.channels;
+      const pa_buffer_attr buffer{frame*2880,frame*1920,0,frame*480,UINT32_MAX};
+      return stream && stream_connect_playback(stream,found[i].path.c_str(),&buffer,
+          static_cast<pa_stream_flags_t>(PA_STREAM_DONT_MOVE | PA_STREAM_NO_REMIX_CHANNELS | PA_STREAM_ADJUST_LATENCY),
+          nullptr,nullptr) >= 0 && Wait([&]{ return stream_get_state(stream)==PA_STREAM_READY; });
+    }
+    return false;
+  }
+  bool Render(const Profile& p, const Levels& levels) {
+    if (!Pump() || stream_get_state(stream) != PA_STREAM_READY) return false;
+    const auto bytes = stream_writable_size(stream);
+    if (bytes == static_cast<size_t>(-1)) return false;
+    const auto channels = p.zones.size();
+    const auto frames = std::min<size_t>(2880,bytes/(channels*sizeof(float)));
+    if (!frames) return true;
+    float samples[2880*8];
+    tone.Fill(samples, frames, channels, 48000, levels, p.hz);
+    return stream_write(stream,samples,frames*channels*sizeof(float),nullptr,0,PA_SEEK_RELATIVE) >= 0 && Pump();
+  }
+};
+}
+
+std::vector<Device> Devices(int model, Digest) {
+  if (model == HF8) return Pads();
+  Audio audio;
+  if (model >= ShakeKit && audio.Scan()) return audio.found;
+  return {};
+}
+
+struct Output::Native {
+  std::unique_ptr<Audio> audio;
+  int fd = -1;
+  int previous[8]{};
+  ~Native() {
+    if (fd >= 0) {
+      constexpr char zero[] = "M00\rM10\rM20\rM30\rM40\rM50\rM60\rM70\r";
+      const auto sent = write(fd,zero,sizeof(zero)-1);
+      (void)sent;
+      close(fd);
+    }
+  }
+  bool Open(const Profile& p) {
+    if (p.model >= ShakeKit) {
+      audio = std::make_unique<Audio>();
+      return audio->Open(p);
+    }
+    if (p.model != HF8 || p.zones.size()!=8) return false;
+    for (const auto& d : Pads()) if (d.id == p.id) {
+      fd = open(d.path.c_str(),O_RDWR|O_NOCTTY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+      if (fd<0) return false;
+      termios tty{};
+      if (tcgetattr(fd,&tty)) return false;
+      cfmakeraw(&tty);
+      tty.c_cflag &= ~(CRTSCTS|CSTOPB);
+      tty.c_cflag |= CLOCAL|CREAD;
+      cfsetspeed(&tty,B115200);
+      std::fill_n(previous,8,-1);
+      return !tcsetattr(fd,TCSANOW,&tty) && write(fd,"A0\r",3)==3 && Render(p,{});
+    }
+    return false;
+  }
+  bool Render(const Profile& p, const Levels& levels) {
+    if (audio) return audio->Render(p,levels);
+    pollfd port{fd,0,0};
+    if (poll(&port,1,0) > 0 && (port.revents & (POLLHUP|POLLERR|POLLNVAL))) return false;
+    const auto cmd = PadCommands(levels,previous);
+    return cmd.empty() || write(fd,cmd.data(),cmd.size()) == static_cast<ssize_t>(cmd.size());
+  }
+};
+
+Output::~Output() { delete device; }
+unsigned Output::Select(std::string_view selection) {
+  if (device) return 1;
+  profile = Profile::Parse(std::string(selection));
+  auto next = std::make_unique<Native>();
+  if (!profile.Linux() || !next->Open(profile)) return 0;
+  device = next.release();
+  ++epoch;
+  return 1;
+}
+bool Output::Apply(HapticFrame frame, unsigned milliseconds) {
+  if (!device) return false;
+  if (device->Render(profile,profile.Channels(milliseconds ? frame : HapticFrame{}))) return true;
+  delete device;
+  device = nullptr;
+  return false;
+}
+bool Output::Test(const Profile& p,int channel,Digest) {
+  Native output;
+  if (channel < 0 || channel >= static_cast<int>(p.zones.size()) || !output.Open(p)) return false;
+  const auto start = Clock::now();
+  while (Clock::now()-start < std::chrono::milliseconds(350)) {
+    Levels levels{};
+    if (Clock::now()-start < std::chrono::milliseconds(220)) levels[channel] = std::min(p.gain,15)*.01f;
+    if (!output.Render(p,levels)) return false;
+    usleep(10000);
+  }
+  return true;
+}
+}

@@ -45,7 +45,7 @@ jobs:
       - run: python3 verification/openxr_native_verify.py
       - run: python3 verification/package_preview.py
       - run: python3 verification/weapon_capture_report.py
-      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libglib2.0-dev
+      - run: sudo apt-get update && sudo apt-get install -y libpulse-dev libsdl2-dev libglib2.0-dev
       - run: cmake -S vr -B build/vr-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/vr-linux --parallel 2
       - run: ctest --test-dir build/vr-linux --output-on-failure
@@ -96,7 +96,7 @@ jobs:
       - name: Install desktop build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev libssl-dev libsqlite3-dev libglib2.0-dev
+          sudo apt-get install -y libpulse-dev libsdl2-dev libcurl4-openssl-dev libssl-dev libsqlite3-dev libglib2.0-dev
       - name: Build and test the Linux installer
         run: |
           cmake -S installer -B build/installer-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -144,7 +144,7 @@ jobs:
       - name: Install packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-mingw-w64-x86-64-posix libsdl2-dev libcurl4-openssl-dev \
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix libpulse-dev libsdl2-dev libcurl4-openssl-dev \
             libssl-dev libsqlite3-dev libglib2.0-dev desktop-file-utils zsync wine xvfb xauth
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix

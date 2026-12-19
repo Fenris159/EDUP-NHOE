@@ -5,6 +5,8 @@
 namespace edtrace::routing {
 // The control worker owns the plan, context, and per-device frames.
 inline FeedbackRoutes plan{};
+inline std::atomic<bool> seat_enabled{false};
+inline SeatEffects seat_effects{};
 inline std::atomic<bool> enabled{false};
 inline std::atomic<unsigned> stop_epoch{0};
 inline unsigned frame_epoch = 0;

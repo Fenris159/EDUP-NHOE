@@ -7,45 +7,6 @@
 
 namespace edtrace {
 namespace {
-SRWLOCK io_lock = SRWLOCK_INIT;
-SRWLOCK state_lock = SRWLOCK_INIT;
-SOCKET channel = INVALID_SOCKET;
-macbridge::Token token{};
-HapticFrame latest{};
-std::uint64_t latest_at = 0;
-bool latest_known = false;
-std::uint64_t last_poll = 0, last_poll_state = 0, sequence = 0;
-std::uint32_t device_epoch = 0;
-unsigned motors = 0, motors_state = 0, output_error = 0, output_error_state = 0;
-bool active = false, direct_hid = false, ever_polled = false;
-bool peer_bound = false;
-unsigned short peer_port = 0;
-
-void StopLocked() noexcept {
-  if (channel != INVALID_SOCKET) {
-    closesocket(channel);
-    channel = INVALID_SOCKET;
-    WSACleanup();
-  }
-  token = {};
-  last_poll = sequence = 0;
-  device_epoch = 0;
-  motors = output_error = 0;
-  direct_hid = false;
-  ever_polled = false;
-  peer_bound = false;
-  peer_port = 0;
-  AcquireSRWLockExclusive(&state_lock);
-  active = false;
-  latest = {};
-  latest_at = 0;
-  latest_known = false;
-  last_poll_state = 0;
-  motors_state = 0;
-  output_error_state = 0;
-  ReleaseSRWLockExclusive(&state_lock);
-}
-
 std::wstring UnixPath(const std::wstring& path) {
   using Convert = char* (__cdecl*)(const wchar_t*);
   const auto raw = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "wine_get_unix_file_name");
@@ -64,13 +25,60 @@ std::wstring UnixPath(const std::wstring& path) {
   HeapFree(GetProcessHeap(), 0, name);
   return unix_path;
 }
-}
 
-unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::string_view id) {
+struct Relay {
+  unsigned long Start(const std::wstring& directory, std::string_view id, bool seat);
+  LinuxControllerStatus Poll(bool wanted) noexcept;
+  void Publish(HapticFrame frame) noexcept;
+  void Stop() noexcept;
+  SRWLOCK io_lock = SRWLOCK_INIT;
+  SRWLOCK state_lock = SRWLOCK_INIT;
+  SOCKET channel = INVALID_SOCKET;
+  macbridge::Token token{};
+  HapticFrame latest{};
+  std::uint64_t latest_at = 0;
+  bool latest_known = false;
+  std::uint64_t last_poll = 0, last_poll_state = 0, sequence = 0;
+  std::uint32_t device_epoch = 0;
+  unsigned motors = 0, motors_state = 0, output_error = 0, output_error_state = 0;
+  bool active = false, direct_hid = false, ever_polled = false;
+  bool peer_bound = false;
+  unsigned short peer_port = 0;
+
+  void StopLocked() noexcept {
+    if (channel != INVALID_SOCKET) {
+      closesocket(channel);
+      channel = INVALID_SOCKET;
+      WSACleanup();
+    }
+    token = {};
+    last_poll = sequence = 0;
+    device_epoch = 0;
+    motors = output_error = 0;
+    direct_hid = false;
+    ever_polled = false;
+    peer_bound = false;
+    peer_port = 0;
+    AcquireSRWLockExclusive(&state_lock);
+    active = false;
+    latest = {};
+    latest_at = 0;
+    latest_known = false;
+    last_poll_state = 0;
+    motors_state = 0;
+    output_error_state = 0;
+    ReleaseSRWLockExclusive(&state_lock);
+  }
+
+};
+Relay controller, cushion;
+
+unsigned long Relay::Start(const std::wstring& directory, std::string_view id, bool seat) {
   AcquireSRWLockExclusive(&io_lock);
   struct Guard {
-    ~Guard() { ReleaseSRWLockExclusive(&io_lock); }
-  } guard;
+    SRWLOCK& lock;
+    ~Guard() { ReleaseSRWLockExclusive(&lock); }
+  } guard{io_lock};
   StopLocked();
   const auto native = UnixPath(directory + L"\\ed-vr-haptics\\ed-vr-haptics");
   if (native.empty()) return ERROR_NOT_SUPPORTED;
@@ -104,8 +112,8 @@ unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::str
   }
 
   try {
-    auto command = L"\"" + binary + L"\" --controller-output " + std::wstring(id.begin(), id.end()) +
-                   L" " + std::to_wstring(ntohs(address.sin_port)) + L" " + key;
+    auto command = L"\"" + binary + L"\" " + (seat ? L"--seat-output " : L"--controller-output ") +
+                   std::wstring(id.begin(), id.end()) + L" " + std::to_wstring(ntohs(address.sin_port)) + L" " + key;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -128,11 +136,12 @@ unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::str
   }
 }
 
-LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept {
+LinuxControllerStatus Relay::Poll(bool wanted) noexcept {
   AcquireSRWLockExclusive(&io_lock);
   struct Guard {
-    ~Guard() { ReleaseSRWLockExclusive(&io_lock); }
-  } guard;
+    SRWLOCK& lock;
+    ~Guard() { ReleaseSRWLockExclusive(&lock); }
+  } guard{io_lock};
   if (channel == INVALID_SOCKET) return {};
   AcquireSRWLockExclusive(&state_lock);
   active = wanted;
@@ -209,7 +218,7 @@ LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept {
   return {output_error ? 0u : motors, output_error, false, direct_hid, ever_polled};
 }
 
-void PublishLinuxControllerOutput(HapticFrame frame) noexcept {
+void Relay::Publish(HapticFrame frame) noexcept {
   if (!TryAcquireSRWLockExclusive(&state_lock)) return;
   const auto now = GetTickCount64();
   if (active && motors_state && !output_error_state && now - last_poll_state < macbridge::kClientLeaseMs) {
@@ -220,9 +229,26 @@ void PublishLinuxControllerOutput(HapticFrame frame) noexcept {
   ReleaseSRWLockExclusive(&state_lock);
 }
 
-void StopLinuxControllerOutput() noexcept {
+void Relay::Stop() noexcept {
   AcquireSRWLockExclusive(&io_lock);
   StopLocked();
   ReleaseSRWLockExclusive(&io_lock);
 }
+}
+
+unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::string_view id) {
+  return controller.Start(directory,id,false);
+}
+LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept { return controller.Poll(wanted); }
+void PublishLinuxControllerOutput(HapticFrame frame) noexcept { controller.Publish(frame); }
+void StopLinuxControllerOutput() noexcept { controller.Stop(); }
+
+bool StartLinuxSeat(const std::wstring& directory, std::string profile) {
+  if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789XPBA- ") != profile.npos) return false;
+  for (auto& c : profile) if (c == ' ') c = ',';
+  return !cushion.Start(directory,profile,true);
+}
+LinuxControllerStatus PollLinuxSeat(bool wanted) noexcept { return cushion.Poll(wanted); }
+void PublishLinuxSeat(HapticFrame frame) noexcept { cushion.Publish(frame); }
+void StopLinuxSeat() noexcept { cushion.Stop(); }
 }

@@ -1,4 +1,8 @@
 #include "edtrace/feedback_mix.hpp"
+#ifndef ED_CROSSOVER_COMPAT
+#include "edtrace/seat.hpp"
+#include "edtrace/linux_controller_output.hpp"
+#endif
 #include "edtrace/restoration_runtime.hpp"
 #include "edtrace/control.hpp"
 #include "edtrace/capture_request.hpp"
@@ -443,6 +447,7 @@ struct ControllerRoutingLog {
   const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_host_version") != nullptr;
   std::string previous;
   std::string selection;
+  bool seat_connected = false;
 };
 
 const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputCompatHidStats& hid) noexcept {
@@ -566,6 +571,8 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       " hid_physical_product=" + std::to_string(hid.physical_product) +
       " hid_write_error=" + std::to_string(hid.last_write_error) + devices;
     entry += log.selection;
+    if (routing::seat_enabled)
+      entry += " seat_connected=" + std::to_string(log.seat_connected) + " seat_context=" + std::to_string(routing::context);
 #ifndef ED_CROSSOVER_COMPAT
     if (edup_next) entry += " xinput_provider=edup-next";
     entry += FlightStickDiagnostics();
@@ -678,6 +685,9 @@ DWORD WINAPI Run(void*) noexcept {
     constexpr bool multi = false;
 #else
     routing::Configure(config.routes);
+    seat::Output seat_output;
+    const auto seat_profile = seat::Profile::Parse(config.seat_profile.data());
+    routing::seat_enabled = seat_profile.model != seat::Off;
     const bool multi = routing::enabled.load();
     const auto* flight_stick = FlightStickForId(controller_id);
     if (flight_stick) controller_log.selection = std::string(" selected=") + flight_stick->id;
@@ -791,7 +801,7 @@ DWORD WINAPI Run(void*) noexcept {
     VrOutputStart(GetPrivateProfileIntW(L"VR",L"Enabled",1,(directory+L"\\ed-vr-haptics.ini").c_str())==1);
     if (VrOutputGetStats().enabled) GameInputOutputSetVrFocusQuery(&VrSessionFocused);
 #endif
-    const bool feedback_requested = config.AnyOnFootEngineEnabled();
+    const bool feedback_requested = config.AnyOnFootEngineEnabled() || routing::seat_enabled;
     const bool ship_requested = config.ship_combat_enabled;
     const bool sco_requested = config.sco_enabled;
     const bool supplemental_requested = config.AnySupplementalEnabled();
@@ -803,7 +813,7 @@ DWORD WINAPI Run(void*) noexcept {
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
     const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
-    const bool wwise_sources_requested = multi || supplemental_requested || telemetry_requested;
+    const bool wwise_sources_requested = multi || routing::seat_enabled || supplemental_requested || telemetry_requested;
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
     // onfoot_event_trace is always the single owner of Wwise SetState
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
@@ -822,7 +832,7 @@ DWORD WINAPI Run(void*) noexcept {
       OnFootEventTraceSetCameraMuteEnabled(config.comfort.mute_menu_cameras);
     }
     const auto consumer = (wwise_sources_requested && targets.wwise_events_ready) ? &QueueOnFootInput : nullptr;
-    const auto ship_begin = (ship_requested && targets.wwise_events_ready) ? &BeginShipWeaponInput : nullptr;
+    const auto ship_begin = ((ship_requested || routing::seat_enabled) && targets.wwise_events_ready) ? &BeginShipWeaponInput : nullptr;
     const DWORD source_result = !targets.wwise_events_ready
         ? ((wwise_sources_requested || capture_claim) ? DWORD(ERROR_REVISION_MISMATCH) : DWORD(ERROR_SUCCESS))
         : (consumer ? StartOnFootEventSources(image, size, true, consumer, ship_begin,
@@ -833,6 +843,13 @@ DWORD WINAPI Run(void*) noexcept {
         StartOnFootEventRecording(log_directory.c_str()) : source_result;
     onfoot_trace_error.store(recording_result);
     wwise_sources_active = wwise_sources_requested && targets.wwise_events_ready && !source_result;
+#ifndef ED_CROSSOVER_COMPAT
+    const bool linux_seat = seat_profile.Linux();
+    bool seat_running = false;
+    unsigned seat_attempts = 0;
+    std::uint64_t seat_retry = 0;
+    if (wwise_sources_active && routing::seat_enabled && !linux_seat) seat_output.Start(seat_profile, Hash);
+#endif
     if (wwise_sources_active && telemetry_requested) {
       EventBridgeStart();
       SetOnFootTelemetrySink(&EventBridgePublish);
@@ -942,9 +959,30 @@ DWORD WINAPI Run(void*) noexcept {
                            connected_slots == 1, explicit_controller);
       const bool route_ready = XInputOutputGetStats().ready;
       AuthoredTriggersSetReady(route_ready);
+#ifndef ED_CROSSOVER_COMPAT
+      const bool seat_focused = gain.enabled && haptic_focused && output_bound && !XInputOutputCameraMuted();
+      if (linux_seat && wwise_sources_active) {
+        const auto tick = GetTickCount64();
+        if (!seat_running && tick >= seat_retry && seat_attempts < 3) {
+          ++seat_attempts;
+          seat_running = StartLinuxSeat(directory, seat_profile.Encode());
+          seat_retry = tick + 10000;
+        }
+        const auto status = PollLinuxSeat(seat_focused && !routing::paused);
+        controller_log.seat_connected = status.motors != 0;
+        if (status.timed_out) {
+          StopLinuxSeat();
+          seat_running = false;
+        } else if (status.polled) seat_attempts = 0;
+      } else controller_log.seat_connected = seat_output.connected.load();
+#endif
       if (!control_ticks)
         SaveControllerRouting(controller_log, slot_mask, desktop_focused, vr_focused, gain.enabled && output_bound);
-      const bool feedback_ready = route_ready;
+#ifdef ED_CROSSOVER_COMPAT
+      constexpr bool seat_ready = false;
+#else
+      const bool seat_ready = controller_log.seat_connected && seat_focused;
+#endif
       const auto settings_epoch = OnFootEventTraceSettingsExitEpoch();
       if (settings_epoch != last_settings_exit_epoch) {
         last_settings_exit_epoch = settings_epoch;
@@ -953,9 +991,14 @@ DWORD WINAPI Run(void*) noexcept {
         }
       }
       const auto now = GetTickCount64();
-      TickOnFootFeedback(feedback_allowed && feedback_ready, now, {}, ship_allowed && feedback_ready,
-                         sco_allowed && feedback_ready);
+      TickOnFootFeedback(feedback_allowed && (route_ready || seat_ready), now, {}, ship_allowed && route_ready,
+                         sco_allowed && route_ready, seat_ready);
 #ifndef ED_CROSSOVER_COMPAT
+      if (routing::seat_enabled) {
+        const int context = seat_ready && !routing::paused ? routing::context : -1;
+        if (linux_seat) PublishLinuxSeat(seat_profile.Mix(routing::seat_effects,context));
+        else seat_output.Submit(routing::seat_effects, context, now);
+      }
       if (multi) {
         XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
         GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
@@ -990,7 +1033,7 @@ DWORD WINAPI Run(void*) noexcept {
           }
           if (wwise_sources_active) {
             ApplyHapticsConfig(config);
-            feedback_allowed = feedback_requested && config.AnyOnFootEngineEnabled();
+            feedback_allowed = feedback_requested && (config.AnyOnFootEngineEnabled() || routing::seat_enabled);
             ship_allowed = ship_requested && config.ship_combat_enabled;
             sco_allowed = sco_requested && config.sco_enabled;
           }
@@ -1112,6 +1155,7 @@ DWORD WINAPI Run(void*) noexcept {
   catch (...) { result = ERROR_NOT_ENOUGH_MEMORY; }
   if (result) start_error.store(result, std::memory_order_release);
   // Never remove a live trampoline. Inactive hooks forward until process exit.
+  routing::seat_enabled = false;
   SetOnFootTelemetrySink(nullptr);
   EventBridgeStop();
   ClearOnFootEventConsumer();
@@ -1124,6 +1168,7 @@ DWORD WINAPI Run(void*) noexcept {
 #ifndef ED_CROSSOVER_COMPAT
   DInputFfbStop();
   FlightStickStop();
+  StopLinuxSeat();
 #endif
 #ifdef ED_CROSSOVER_COMPAT
   MacOutputStop();

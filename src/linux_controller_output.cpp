@@ -2,6 +2,7 @@
 #include "edtrace/controller_choice.hpp"
 #include "edtrace/mac_haptics.hpp"
 #include "edtrace/sdl_controller.hpp"
+#include "edtrace/seat.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -28,34 +29,8 @@ bool ParseToken(std::string_view text, macbridge::Token& token) {
   }
   return token != macbridge::Token{};
 }
-}
-
-int RunLinuxControllerOutput(const char* id, const char* port_text, const char* token_text) {
-  unsigned port = 0;
-  const auto* end = port_text + std::strlen(port_text);
-  const auto converted = std::from_chars(port_text, end, port);
-  macbridge::Token token{};
-  const std::string_view selection(id);
-  if (selection.substr(0, kLinuxControllerPrefix.size()) != kLinuxControllerPrefix || !IsControllerId(selection) ||
-      converted.ec != std::errc{} || converted.ptr != end || !port || port > 65535 || !ParseToken(token_text, token)) return 2;
-  const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-  if (socket_fd < 0) return 1;
-  struct Socket {
-    int fd;
-    ~Socket() { close(fd); }
-  } channel{socket_fd};
-  sockaddr_in server{};
-  server.sin_family = AF_INET;
-  server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  server.sin_port = htons(static_cast<std::uint16_t>(port));
-  if (connect(channel.fd, reinterpret_cast<const sockaddr*>(&server), sizeof(server))) return 1;
-
-  const bool backend = StartSdlControllerBackend();
-  struct Quit {
-    bool started;
-    ~Quit() { if (started) StopSdlControllerBackend(); }
-  } quit{backend};
-  SdlOutput output;
+template<class Device>
+int Serve(int fd, std::string_view selection, const macbridge::Token& token, Device& output, bool backend, unsigned retry) {
   macbridge::Receiver receiver;
   std::uint64_t last_frame = Milliseconds(), sequence = 0, next_scan = 0;
   std::uint32_t last_epoch = 0;
@@ -71,7 +46,7 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
         output_failed = false;
         last_epoch = output.DeviceEpoch();
       }
-      next_scan = now + 250;
+      next_scan = now + (motors ? 250 : retry);
     }
     macbridge::Message request{};
     request.token = token;
@@ -84,18 +59,18 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
     request.generation = output.DirectHid() ? kLinuxDirectHid : 0;
     const auto encoded = macbridge::Encode(request);
     receiver.Begin(sequence, now);
-    if (send(channel.fd, encoded.data(), encoded.size(), 0) < 0 && errno == ECONNREFUSED) break;
+    if (send(fd, encoded.data(), encoded.size(), 0) < 0 && errno == ECONNREFUSED) break;
     bool accepted = false;
     const auto deadline = now + macbridge::kPollDeadlineMs;
     for (;;) {
       const auto wait_started = Milliseconds();
       if (wait_started >= deadline) break;
-      pollfd pending{channel.fd, POLLIN, 0};
+      pollfd pending{fd, POLLIN, 0};
       const auto ready = poll(&pending, 1, static_cast<int>(deadline - wait_started));
       if (ready < 0 && errno == EINTR) continue;
       if (ready <= 0) break;
       std::array<unsigned char, macbridge::kPacketSize + 1> packet{};
-      const auto received = recv(channel.fd, packet.data(), packet.size(), MSG_DONTWAIT);
+      const auto received = recv(fd, packet.data(), packet.size(), MSG_DONTWAIT);
       if (received < 0 && errno == ECONNREFUSED) return 0;
       if (received < 0 && errno != EAGAIN && errno != EINTR) return 1;
       macbridge::Message message{};
@@ -125,5 +100,43 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
   }
   return 0;
+}
+}
+
+int RunLinuxControllerOutput(const char* id, const char* port_text, const char* token_text, bool is_seat) {
+  unsigned port = 0;
+  const auto* end = port_text + std::strlen(port_text);
+  const auto converted = std::from_chars(port_text, end, port);
+  macbridge::Token token{};
+  std::string selection(id);
+  if (is_seat) {
+    std::replace(selection.begin(),selection.end(),',',' ');
+    if (!seat::Profile::Parse(selection).Linux()) return 2;
+  } else if (!IsLinuxControllerId(selection)) return 2;
+  if (
+      converted.ec != std::errc{} || converted.ptr != end || !port || port > 65535 || !ParseToken(token_text, token)) return 2;
+  const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (socket_fd < 0) return 1;
+  struct Socket {
+    int fd;
+    ~Socket() { close(fd); }
+  } channel{socket_fd};
+  sockaddr_in server{};
+  server.sin_family = AF_INET;
+  server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  server.sin_port = htons(static_cast<std::uint16_t>(port));
+  if (connect(channel.fd, reinterpret_cast<const sockaddr*>(&server), sizeof(server))) return 1;
+
+  if (is_seat) {
+    seat::Output seat_output;
+    return Serve(channel.fd, selection, token, seat_output, true, 2000);
+  }
+  const bool backend = StartSdlControllerBackend();
+  struct Quit {
+    bool started;
+    ~Quit() { if (started) StopSdlControllerBackend(); }
+  } quit{backend};
+  SdlOutput output;
+  return Serve(channel.fd, selection, token, output, backend, 250);
 }
 }

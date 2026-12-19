@@ -85,7 +85,7 @@ else()
 endif()
 
 set(IMGUI "${imgui_SOURCE_DIR}")
-add_library(installer_ui STATIC ui.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
+add_library(installer_ui STATIC ui.cpp ../src/seat.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
   "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"
   "${FONT_OUTPUT}/installer_fonts.hpp")
 target_include_directories(installer_ui PRIVATE "${IMGUI}" "${FONT_OUTPUT}")
@@ -95,9 +95,9 @@ target_link_libraries(edup-nhoe-installer PRIVATE installer_ui)
 set(INSTALLER_PAYLOAD "" CACHE FILEPATH "Platform release ZIP to bundle")
 if(WIN32)
   target_include_directories(installer_ui SYSTEM PRIVATE "../third_party/gameinput/4.0.306/native/include")
-  target_sources(installer_ui PRIVATE ui_win.cpp controller_win.cpp ../src/flight_stick.cpp ../src/hotas_neo.cpp
+  target_sources(installer_ui PRIVATE ui_win.cpp controller_win.cpp ../src/seat_win.cpp ../src/flight_stick.cpp ../src/hotas_neo.cpp
     "${IMGUI}/backends/imgui_impl_win32.cpp" "${IMGUI}/backends/imgui_impl_dx11.cpp")
-  target_link_libraries(installer_ui PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32 hid)
+  target_link_libraries(installer_ui PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32 hid ksuser setupapi)
   set_target_properties(edup-nhoe-installer PROPERTIES WIN32_EXECUTABLE TRUE)
   if(MINGW)
     target_link_options(edup-nhoe-installer PRIVATE -static -municode)
@@ -134,7 +134,7 @@ else()
 inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_guide@)EDUP_GUIDE";
 ]=] @ONLY)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18 gio-2.0)
-  target_sources(installer_ui PRIVATE ui_linux.cpp controller_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
+  target_sources(installer_ui PRIVATE ui_linux.cpp controller_linux.cpp ../src/seat_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
     "${IMGUI}/backends/imgui_impl_sdl2.cpp" "${IMGUI}/backends/imgui_impl_sdlrenderer2.cpp")
   target_link_libraries(installer_ui PRIVATE PkgConfig::SDL ${CMAKE_DL_LIBS})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

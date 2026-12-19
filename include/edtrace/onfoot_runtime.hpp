@@ -36,7 +36,7 @@ void QueueOnFootInput(const OnFootInput& input) noexcept;
 // One existing restoration worker owns policy and output. Time is supplied
 // explicitly so event lifetime behavior has a deterministic verification seam.
 void TickOnFootFeedback(bool ready, std::uint64_t milliseconds, HapticFrame travel = {},
-                        bool ship_ready = false, bool sco_ready = false) noexcept;
+                        bool ship_ready = false, bool sco_ready = false, bool seat_ready = false) noexcept;
 bool StopOnFootFeedback() noexcept;
 // Resets queue, flags, and policy engines while no Wwise sources are attached
 // so a subsequent StartOnFootFeedback (e.g. after a startup failure or live

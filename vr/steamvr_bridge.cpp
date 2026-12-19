@@ -169,8 +169,8 @@ private:
 }
 int main(int argc,char** argv) {
 #ifndef _WIN32
-  if (argc > 1 && std::strcmp(argv[1], "--controller-output") == 0)
-    return argc == 5 ? edtrace::RunLinuxControllerOutput(argv[2], argv[3], argv[4]) : 2;
+  if (argc > 1 && (!std::strcmp(argv[1], "--controller-output") || !std::strcmp(argv[1], "--seat-output")))
+    return argc == 5 ? edtrace::RunLinuxControllerOutput(argv[2], argv[3], argv[4], !std::strcmp(argv[1],"--seat-output")) : 2;
 #endif
   try {
     bool dry=false,automatic=false; unsigned seconds=0,parent_pid=0,game_pid=0; float strength=.6f;

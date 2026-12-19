@@ -50,6 +50,7 @@ struct DynamicShipCueStats {
   std::uint32_t cue_overflows = 0;
   std::uint32_t rtpc_overflows = 0;
 };
+bool ShipBoostStart(std::uint32_t id) noexcept;
 bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept;
 bool IsDynamicShipRtpc(std::uint32_t id) noexcept;
 DynamicShipCueStats GetDynamicShipCueStats() noexcept;
@@ -69,7 +70,7 @@ class ShipWeaponHaptics {
   void Accept(const OnFootInput& input, bool permitted, bool overlapping) noexcept;
   using PendingCall = bool (*)(std::uint64_t object) noexcept;
   ShipMotionDispatch DispatchMotion(std::uint64_t now, ShipMotionPost post, PendingCall pending) noexcept;
-  HapticFrame Sample(std::uint64_t now, PendingCall pending = nullptr) noexcept;
+  HapticFrame Sample(std::uint64_t now, PendingCall pending = nullptr, SeatEffects* seat = nullptr) noexcept;
   bool Overflowed() const noexcept { return overflowed_; }
 
  private:

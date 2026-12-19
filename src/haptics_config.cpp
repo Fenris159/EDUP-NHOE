@@ -313,6 +313,12 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "RhinoMiningRig")) ParsePercent(value, 200, config.onfoot_scales.rhino_mining_rig);
     return;
   }
+  if (EqualsIgnoreCase(section, "Seat") && EqualsIgnoreCase(key, "Profile")) {
+    config.seat_profile.fill(0);
+    if (value.size() < config.seat_profile.size())
+      std::copy(value.begin(), value.end(), config.seat_profile.begin());
+    return;
+  }
   if (EqualsIgnoreCase(section, "Controller")) {
     if (EqualsIgnoreCase(key, "Output") && !value.empty()) {
       const std::size_t n = std::min(value.size(), config.controller_output.size() - 1);

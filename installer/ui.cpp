@@ -6,6 +6,7 @@
 #ifndef _WIN32
 #include "elite_controller_guide.hpp"
 #endif
+#include "edtrace/seat.hpp"
 
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -41,6 +42,7 @@ struct GameDetails {
     std::string steam_error;
     bool openxr = false;
     std::optional<std::string> controller;
+    edtrace::seat::Profile seat;
 };
 
 fs::path find_diagnostics(const Candidate& candidate) {
@@ -108,6 +110,7 @@ GameDetails game_details(const Candidate& candidate) {
     details.diagnostics = find_diagnostics(candidate);
     details.openxr = openxr_registered(candidate.game);
     details.controller = saved_controller(candidate.game);
+    details.seat = edtrace::seat::Profile::Parse(saved_seat(candidate.game));
     return details;
 }
 
@@ -151,6 +154,9 @@ struct App {
     bool pending_viper_group = false;
     std::string controller_id = "auto";
     bool controllers_scanned = false;
+    edtrace::seat::Profile seat;
+    std::vector<edtrace::seat::Device> seats;
+    bool seats_scanned = false;
 #ifdef _WIN32
     bool detailed_logging = detailed_device_logging();
 #endif
@@ -187,6 +193,9 @@ struct App {
         details = std::move(readback);
         pending_controller.reset();
         controller_id = details.controller.value_or("auto");
+        seat = details.seat;
+        seats.clear();
+        seats_scanned = false;
 #ifdef _WIN32
         multi = routes.Parse(controller_id);
         if (multi) controller_id = "auto";
@@ -629,6 +638,164 @@ void package_section(App& app) {
             };
         });
     }
+}
+
+std::string seat_digest(const std::wstring& path) { return digest_file(path); }
+
+void seat_section(App& app) {
+    using namespace edtrace::seat;
+    auto& p = app.seat;
+    const char* models[] = {"Off", "Next Level Racing HF8 / HF8 Pro", "Razer Freyja",
+        "SRS ShakeKit", "SRS U-Shake6", "ButtKicker Gamer PLUS / PRO", "Dayton / Aura / custom shakers"};
+    heading("Haptic seat  ·  Experimental");
+    muted_wrapped("Add a seat alongside your current controller setup. Only game events drive the seat.");
+    ImGui::BeginDisabled(app.job.valid());
+    ImGui::SetNextItemWidth(315 * app.scale);
+    int selected_model = p.model;
+    if (ImGui::BeginCombo("Seat profile", models[p.model])) {
+        for (int i=0; i<IM_ARRAYSIZE(models); ++i) {
+#ifndef _WIN32
+            if (i == Freyja) continue;
+#endif
+            if (ImGui::Selectable(models[i], i == p.model)) selected_model = i;
+        }
+        ImGui::EndCombo();
+    }
+    if (p.model != selected_model) {
+        p.model = selected_model;
+        p.id.clear();
+        p.zones.clear();
+        app.seats.clear();
+        app.seats_scanned = false;
+    }
+    bool selected = false;
+    if (p.model) {
+        const bool refresh = ImGui::Button("Refresh outputs");
+        if ((refresh || !app.seats_scanned) && !app.job.valid()) {
+            app.seats_scanned = true;
+            app.run("Checking seat outputs…", [model=p.model]() -> Finish {
+                auto found = Devices(model, seat_digest);
+                return [found=std::move(found)](App& a) mutable {
+                    a.seats = std::move(found);
+                    a.status_line = a.seats.empty() ? "No compatible output found. Check your connection and refresh."
+                                                     : "Select the output connected to your seat.";
+                };
+            });
+        }
+        ImGui::SameLine();
+        std::string preview = p.id.empty() ? "Choose an output" : "Saved output unavailable";
+        for (const auto& d : app.seats) {
+            if (d.id == p.id && d.channels == static_cast<int>(p.zones.size())) {
+                selected = true;
+                preview = utf8(d.name);
+            }
+        }
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##seat-output", preview.c_str())) {
+            for (const auto& d : app.seats) {
+                const auto label = utf8(d.name) + "  ·  " + std::to_string(d.channels) + " ch##" + d.id;
+                if (ImGui::Selectable(label.c_str(), d.id == p.id)) {
+                    p.id = d.id;
+                    p.zones = p.model == HF8 ? "PPPPBBBB" : p.model == Freyja ? "PPBBBB" :
+                              p.model == ButtKicker || d.channels == 1 ? "AXXXXXXX" :
+                              d.channels == 2 ? "PB" : d.channels == 4 ? "PPBB" : "PPPPBBBB";
+                    p.zones.resize(d.channels);
+                    selected = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+#ifndef _WIN32
+        if (p.model == HF8) muted_wrapped("Use USB in PC mode (solid LED). Your account needs access to the serial port.");
+        else if (p.model == Freyja) muted_wrapped("The saved Freyja profile requires Windows and Razer Synapse.");
+#else
+        if (p.model == HF8) muted_wrapped("Use USB in PC mode (solid LED). Close HFS and SimHub before testing.");
+        else if (p.model == Freyja) muted_wrapped("Requires Razer Synapse and the Sensa provider from SimHub 9.13.13 in Program Files. Close SimHub. Test to check the cushion.");
+#endif
+        else {
+            muted_wrapped("Choose a dedicated shaker output. Start with the amplifier low.");
+#ifndef _WIN32
+            muted_wrapped("Select the multichannel profile in PipeWire or PulseAudio first. The default sink is excluded.");
+#else
+            if (p.model == UShake6) muted_wrapped("Configure the USB sound device for 5.1 in Windows to access all six channels.");
+            if (p.model == ShakeKit) muted_wrapped("Configure four channels in Windows to access each shaker.");
+#endif
+        }
+        ImGui::SetNextItemWidth(190 * app.scale);
+        ImGui::SliderInt("Strength", &p.gain, 1, 60, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        if (p.model >= ShakeKit) {
+            if (ImGui::GetContentRegionAvail().x > 600 * app.scale) ImGui::SameLine();
+            ImGui::SetNextItemWidth(180 * app.scale);
+            ImGui::SliderInt("Tone", &p.hz, 25, 80, "%d Hz", ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::SeparatorText("Vehicle motion");
+        ImGui::Checkbox("Ship motion and recoil", &p.ship);
+        ImGui::SameLine();
+        ImGui::Checkbox("SRV motion and recoil", &p.srv);
+        ImGui::SeparatorText("On foot");
+        ImGui::Checkbox("Landings on the seat pan", &p.landing);
+        ImGui::SameLine();
+        ImGui::Checkbox("Incoming hits on the back", &p.damage);
+        muted_wrapped("Each hit picks one back zone. Footsteps, hand tools and handheld weapons stay silent.");
+        if (ImGui::CollapsingHeader("Effect strength")) {
+            const char* labels[] = {"Engine and boost", "Ship weapons", "Mining and equipment", "Hull and shields",
+                                    "SRV suspension and thrusters", "SRV turret and missiles", "On-foot landings", "Incoming hits"};
+            for (int i=0; i<8; ++i) {
+                ImGui::BeginDisabled(!(i < 4 ? p.ship : i < 6 ? p.srv : i == 6 ? p.landing : p.damage));
+                ImGui::SetNextItemWidth(190 * app.scale);
+                ImGui::SliderInt(labels[i], &p.strength[i], 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::EndDisabled();
+            }
+        }
+    }
+    const bool can_save = app.details.live && app.details.has_config && app.path == utf8(app.target.game);
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!can_save || (p.model && !selected));
+    if (primary("Save seat settings")) {
+        app.run("Saving seat settings…", [game=app.target.game, profile=p]() -> Finish {
+            save_seat(game, profile.Encode());
+            return [profile](App& a) {
+                a.details.seat = profile;
+                a.status_line = "Seat settings saved. They take effect the next time you start Elite.";
+            };
+        });
+    }
+    ImGui::EndDisabled();
+    if (!can_save) muted_wrapped("Choose your game folder and install the mod before saving.");
+    if (selected) {
+        ImGui::SeparatorText("Channel assignment");
+        muted_wrapped("Test each channel, then choose its location. Both accepts either on-foot effect. Off mutes the channel.");
+        const char* hf[] = {"Right thigh","Left thigh","Right seat","Left seat","Right back","Left back","Right shoulder","Left shoulder"};
+        const char* rz[] = {"Left leg","Right leg","Lower left","Lower right","Upper left","Upper right"};
+        const char* roles[] = {"Off","Seat pan","Back","Both"};
+        constexpr std::string_view codes = "XPBA";
+        const int columns = ImGui::GetContentRegionAvail().x > 680 * app.scale ? 2 : 1;
+        if (ImGui::BeginTable("Seat channels", columns, ImGuiTableFlags_RowBg)) {
+            for (int i=0; i<static_cast<int>(p.zones.size()); ++i) {
+                ImGui::TableNextColumn();
+                ImGui::PushID(i);
+                ImGui::AlignTextToFramePadding();
+                if (p.model == HF8 || p.model == Freyja) ImGui::TextUnformatted(p.model == HF8 ? hf[i] : rz[i]);
+                else ImGui::Text("Channel %d", i+1);
+                ImGui::SameLine(136 * app.scale);
+                int role = static_cast<int>(codes.find(p.zones[i]));
+                ImGui::SetNextItemWidth(107 * app.scale);
+                if (ImGui::Combo("##location", &role, roles, 4)) p.zones[i] = codes[role];
+                ImGui::SameLine();
+                if (ImGui::Button("Test")) {
+                    app.run("Sending a short seat pulse…", [profile=p,i]() -> Finish {
+                        require_game_stopped();
+                        if (!Output{}.Test(profile,i,seat_digest))
+                            throw std::runtime_error("Seat output unavailable. Close competing apps, check power and refresh.");
+                        return [](App& a) { a.status_line = "Test pulse sent. Check where you felt it before saving."; };
+                    });
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::EndDisabled();
 }
 
 void controller_section(App& app) {
@@ -1563,6 +1730,13 @@ void render_ui() {
         if (ImGui::BeginTabItem("Controller")) {
             if (ImGui::BeginChild("Controller controls", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
                 controller_section(app);
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Haptic seats")) {
+            if (ImGui::BeginChild("Seat controls", tab_body, ImGuiChildFlags_AlwaysUseWindowPadding)) {
+                seat_section(app);
             }
             ImGui::EndChild();
             ImGui::EndTabItem();
