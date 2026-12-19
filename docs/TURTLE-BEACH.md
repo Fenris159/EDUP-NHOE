@@ -1,6 +1,6 @@
 # Turtle Beach VelocityOne vibration on Windows
 
-> **Experimental Windows build required.** These instructions apply to installers that include VelocityOne experimental USB support. The standard 0.17.1 release does not include it.
+> **Use the Windows installer and mod version 0.18.4 or later** for improved VelocityOne detection. Experimental USB profiles first shipped in 0.18.0.
 
 Use the **Controller** tab to send Elite Dangerous vibration directly to your stick over USB. Choose the **experimental USB** entry for your model. **Automatic** tests the primary gamepad. Your flight controls and axis bindings stay unchanged.
 

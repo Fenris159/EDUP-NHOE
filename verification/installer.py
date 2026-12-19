@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import sys
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
@@ -286,6 +287,67 @@ def test_profile_reset(installer, steam, config, game, release):
             assert config.read_bytes() == reset
 
 
+def test_installer_update(installer, root, platform, newer):
+    windows = platform == "windows-x64"
+    folder = root / "portable/usr/bin"
+    folder.mkdir(parents=True)
+    exe = folder / ("installer.exe" if windows else "edup-nhoe-installer")
+    probe = installer.binary.with_name("installer_update_verification" + exe.suffix)
+    shutil.copyfile(probe, exe)
+    exe.chmod(0o755)
+    original = exe.read_bytes()
+    releases = []
+    for version in ("0.14.0", "0.15.0", "0.16.0-preview.1"):
+        assets = []
+        for suffix in ("-win64.exe", "-linux-x86_64.tar.gz", "-x86_64.AppImage"):
+            name = "EDUP-NHOE-Installer-" + version + suffix
+            for asset in (name, name + ".sha256"):
+                url = f"https://github.com/Fenris159/EDUP-NHOE/releases/download/v{version}/{asset}"
+                assets.append(dict(name=asset, size=50, state="uploaded", browser_download_url=url,
+                                   digest=None if version == "0.15.0" else "sha256:" + "a" * 64))
+        releases.append(dict(tag_name="v" + version, draft=False, prerelease="preview" in version, assets=assets))
+    (folder / "releases.json").write_text(json.dumps(releases))
+    env = dict(installer.env, APPIMAGE=str(root / "unrelated.AppImage"), APPDIR=str(root / "other"))
+    candidate = folder / "candidate"
+    if windows:
+        env.update(TEMP=installer.args([folder])[0], TMP=installer.args([folder])[0])
+        (folder / (".edup-nhoe-" + sha(original) + ".old")).write_bytes(original)
+        candidate.write_bytes(fake_pe())
+    else:
+        payload = folder.parent / "share/edup-nhoe/payload.zip"
+        payload.parent.mkdir(parents=True)
+        payload.write_bytes(b"prior package")
+        (root / "invalid").write_bytes(b"invalid executable")
+        with tarfile.open(candidate, "w:gz") as archive:
+            archive.add(root / "invalid", "usr/bin/edup-nhoe-installer")
+            archive.add(newer, "usr/share/edup-nhoe/payload.zip")
+
+    def run():
+        result = subprocess.run([*installer.prefix, str(exe)], env=env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result.stdout.splitlines()
+
+    output = run()
+    assert output[0] == "EDUP-NHOE-Installer-0.14.0" + ("-win64.exe" if windows else "-linux-x86_64.tar.gz")
+    version = next(line.split('"')[1] for line in (Path(__file__).parents[1] / "tools/package_preview.py")
+                   .read_text().splitlines() if line.startswith("VERSION = "))
+    assert output[1:5] == [f" installer_version={version} mod_version={mod} package_version={package}"
+                           for mod, package in (("none", "none"), ("not-installed", "0.14.0"),
+                                                ("unmanaged", "0.14.0"), ("0.13.0", "0.14.0"))]
+    assert output[-1] == "Cannot restart the updated installer.", output
+    assert exe.read_bytes() == original
+    if not windows:
+        assert payload.read_bytes() == b"prior package"
+        image = root / "installer.AppImage"
+        image.write_bytes(b"12345678AI\x02")
+        image.chmod(0o755)
+        env.update(APPIMAGE=str(image), APPDIR=str(root / "portable"))
+        candidate.write_bytes(b"short")
+        output = run()
+        assert output[0] == "EDUP-NHOE-Installer-0.14.0-x86_64.AppImage"
+        assert output[-1] == "Expected a Linux AppImage." and image.read_bytes() == b"12345678AI\x02"
+
+
 def suite(installer, root, platform, bundled):
     game = fixture_game(root / "Elite install")
     if bundled:
@@ -309,6 +371,7 @@ def suite(installer, root, platform, bundled):
     invalid = root / "invalid.zip"
     release(older, platform, "0.13.0-preview.1")
     release(newer, platform, "0.13.0-preview.2")
+    test_installer_update(installer, root, platform, newer)
     for command in ("install", "repair"):
         installer.call(command, "--game", legacy, "--from-zip", older, status=1, contains="Legacy 3.8")
     assert not (legacy / "dinput8.dll").exists()

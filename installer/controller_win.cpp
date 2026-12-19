@@ -49,7 +49,7 @@ namespace {
 namespace gi = GameInput::v4;
 
 void log_devices(std::string_view action, std::string_view id = {}, unsigned motors = 0,
-                 bool scan = false) noexcept {
+                 bool scan = false, std::string_view versions = {}) noexcept {
     try {
         const auto dir = fs::temp_directory_path() / "EDRumbleRestoration";
         fs::create_directory(dir);
@@ -82,6 +82,7 @@ void log_devices(std::string_view action, std::string_view id = {}, unsigned mot
             }
             line += " motor_mask=" + std::to_string(motors);
         }
+        line += versions;
         if (scan || (stick && action != "available")) line += edtrace::FlightStickDiagnostics();
         if (scan && edtrace::DetailedDeviceLogging(dir.native())) line += edtrace::ControllerHidDiagnostics();
         edtrace::AppendDeviceLog((dir / "installer-devices.log").native(), {}, line + "\n");
@@ -473,7 +474,7 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
 }
 }
 
-std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum) {
+std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum, std::string_view versions) {
     std::vector<edtrace::ControllerChoice> result;
     std::exception_ptr gi_failure;
     try {
@@ -498,7 +499,7 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
     }
     if (winwing_count)
         result.push_back({edtrace::kWinwingAll.id, std::string(edtrace::kWinwingAll.name) + " - experimental USB", 0});
-    log_devices(gi_failure ? "scan gameinput=failed" : "scan gameinput=ok", {}, 0, true);
+    log_devices(gi_failure ? "scan gameinput=failed" : "scan gameinput=ok", {}, 0, true, versions);
     if (result.empty()) log_devices("no-compatible-output");
     for (const auto& choice : result) log_devices("available", choice.id, choice.motors);
     if (result.empty() && gi_failure) std::rethrow_exception(gi_failure);
@@ -591,13 +592,13 @@ static ControllerTestResult send_test(const fs::path& package, std::string_view 
     return result;
 }
 
-ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id) {
+ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id, std::string_view versions) {
     try {
         auto result = send_test(package, checksum, id);
-        log_devices("test-sent", result.id, result.motors);
+        log_devices("test-sent", result.id, result.motors, false, versions);
         return result;
     } catch (...) {
-        log_devices("test-failed", id);
+        log_devices("test-failed", id, 0, false, versions);
         throw;
     }
 }

@@ -126,7 +126,8 @@ struct App {
     fs::path package;
     std::string package_version, package_hash;
     std::string bundled_version, bundled_hash;
-    std::optional<Release> release;
+    std::optional<Release> release, installer_release;
+    bool can_update_installer = false;
     bool previews = true;
     bool vr = false;
     ForeignAction foreign_action = ForeignAction::None;
@@ -156,6 +157,10 @@ struct App {
     edtrace::FeedbackRoutes routes{};
     bool multi = false;
     bool effects = false;
+
+    std::string device_versions() const {
+        return nhoe::device_versions(details.status, !target.game.empty(), package_version);
+    }
 
     template<class Work>
     void run(std::string message, Work work) {
@@ -560,7 +565,10 @@ void package_section(App& app) {
         }
     }
     ImGui::Spacing();
-    ImGui::Checkbox("Include preview releases", &app.previews);
+    if (ImGui::Checkbox("Include preview releases", &app.previews)) {
+        app.release.reset();
+        app.installer_release.reset();
+    }
     if (ImGui::GetContentRegionAvail().x >= 475 * app.scale) ImGui::SameLine();
     if (ImGui::Button("Check GitHub for updates")) {
         std::string version = app.bundled_version.empty() ? "0.0.0" : app.bundled_version;
@@ -570,16 +578,46 @@ void package_section(App& app) {
             }
         }
         app.release.reset();
+        app.installer_release.reset();
         app.run("Checking GitHub Releases…", [version, previews = app.previews]() -> Finish {
-            const auto release = check_updates(version, previews);
-            return [release](App& a) {
+            std::optional<Release> installer;
+            const auto release = check_updates(version, previews, &installer);
+            return [release, installer](App& a) {
                 a.release = release;
-                a.status_line = release ? "Version " + release->version + " is available." :
-                                         "No newer package is available on the selected release channel.";
+                a.installer_release = installer;
+                a.can_update_installer = installer && portable_installer();
+                a.status_line = installer ? "Installer " + installer->version + " is available." :
+                                release ? "Mod " + release->version + " is available." :
+                                          "No newer installer or mod package is available on this channel.";
             };
         });
     }
-    if (app.release && primary(("Download " + app.release->version).c_str())) {
+    if (app.installer_release) {
+        const auto& version = app.installer_release->version;
+        if (app.can_update_installer) {
+            muted_wrapped("Save your settings before restarting. The new installer includes the mod. "
+                          "After restart, choose Update mod if your game files are older.");
+            if (primary(("Update installer to " + version + " and restart").c_str())) {
+                app.run("Downloading and verifying the installer…", [release = *app.installer_release]() -> Finish {
+                    auto bytes = download_installer(release);
+                    return [bytes = std::move(bytes), version = release.version](App&) {
+                        restart_installer(bytes, version);
+                    };
+                });
+            }
+        } else {
+            muted_wrapped("Use a writable copy of the installer or update through your package manager.");
+            if (ImGui::Button(("View release " + version).c_str())) {
+                try {
+                    open_url(("https://github.com/Fenris159/EDUP-NHOE/releases/tag/v" + version).c_str());
+                } catch (const std::exception& error) {
+                    app.warning = true;
+                    app.status_line = error.what();
+                }
+            }
+        }
+    }
+    if (app.release && ImGui::Button(("Download mod ZIP " + app.release->version).c_str())) {
         app.run("Downloading and verifying the release…", [release = *app.release]() -> Finish {
             const auto zip = download_release(release);
             return [release, zip](App& a) {
@@ -600,8 +638,9 @@ void controller_section(App& app) {
 #ifdef _WIN32
         app.detailed_logging = detailed_device_logging();
 #endif
-        app.run("Detecting connected game controllers…", [file = app.package, hash = app.package_hash]() -> Finish {
-            auto found = controllers(file, hash);
+        app.run("Detecting connected game controllers…",
+                [file = app.package, hash = app.package_hash, versions = app.device_versions()]() -> Finish {
+            auto found = controllers(file, hash, versions);
             return [found = std::move(found)](App& a) mutable {
                 a.controllers = std::move(found);
                 if (a.controllers.empty()) {
@@ -643,8 +682,8 @@ void controller_section(App& app) {
 
     const auto test = [&](const std::string& id) {
         app.run("Sending a short vibration pulse…",
-                [file = app.package, hash = app.package_hash, id]() -> Finish {
-            auto result = test_controller(file, hash, id);
+                [file = app.package, hash = app.package_hash, id, versions = app.device_versions()]() -> Finish {
+            auto result = test_controller(file, hash, id, versions);
             return [result = std::move(result)](App& a) {
                 for (auto& choice : a.controllers) {
                     if (choice.id == result.id) choice.motors = result.motors;
@@ -879,6 +918,11 @@ void controller_section(App& app) {
                   "SDL2 alongside Steam Input.");
     ImGui::Spacing();
     controller_guide_link(app);
+    if (ImGui::TextLink("Open device logs")) {
+        const auto logs = cache_directory();
+        if (plain_file(logs / "installer-devices.log")) path_action(app, logs);
+        else app.status_line = "Refresh the controller list to create device logs.";
+    }
 #endif
 }
 
@@ -1502,7 +1546,7 @@ void render_ui() {
         ImGui::SameLine(0, 18 * app.scale);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 9 * app.scale);
     }
-    ImGui::TextDisabled("Haptics installer for Elite Dangerous");
+    ImGui::TextDisabled("Haptics installer " NHOE_INSTALLER_VERSION " for Elite Dangerous");
     ImGui::Spacing();
     const auto line_height = ImGui::GetTextLineHeight();
     const auto status_height = std::clamp(ImGui::CalcTextSize(app.status_line.c_str(), nullptr, false,

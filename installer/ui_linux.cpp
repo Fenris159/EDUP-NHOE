@@ -14,6 +14,9 @@
 #include <spawn.h>
 #include <stdexcept>
 #include <thread>
+#include <linux/magic.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -243,6 +246,82 @@ void open_path(const fs::path& path) {
 
 void open_url(const char* url) {
     open_on_desktop(url, "Cannot open the guide in your browser.");
+}
+
+bool portable_installer() {
+    const auto writable = [](const fs::path& path) {
+        struct stat info{};
+        return lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
+               info.st_uid == geteuid() && info.st_nlink == 1 && access(path.c_str(), R_OK | W_OK) == 0 &&
+               access(path.parent_path().c_str(), W_OK | X_OK) == 0;
+    };
+    const auto image = running_appimage();
+    if (!image.empty()) return writable(image) && access(image.c_str(), X_OK) == 0;
+    const auto exe = executable_path();
+    const auto prefix = exe.parent_path().parent_path();
+    return prefix != "/usr" && prefix != "/usr/local" && exe == prefix / "bin/edup-nhoe-installer" &&
+           writable(exe) && writable(prefix / "share/edup-nhoe/payload.zip");
+}
+
+void restart_installer(const std::string& bytes, const std::string& version) {
+    const auto image = running_appimage();
+    const auto exe = image.empty() ? executable_path() : image;
+    if (!portable_installer())
+        throw std::runtime_error("Use a portable installer you own or update through your package manager.");
+
+    const auto previous = read(exe);
+    std::string binary, payload, old_payload;
+    if (!image.empty()) {
+        if (previous.size() < 11 || bytes.size() < 11 ||
+            previous.substr(8, 3) != "AI\x02" || bytes.substr(8, 3) != "AI\x02")
+            throw std::runtime_error("Expected a Linux AppImage.");
+    } else {
+        // Update only the executable and bundled ZIP in a user-extracted release.
+        std::unique_ptr<gchar, decltype(&g_free)> tmp(g_dir_make_tmp("edup-nhoe-XXXXXX", nullptr), g_free);
+        if (!tmp) throw std::runtime_error("Cannot stage the installer update.");
+        const fs::path root(tmp.get());
+        struct Cleanup {
+            fs::path dir;
+            ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+        } cleanup{root};
+        atomic_write(root / "release.tar.gz", bytes);
+        std::vector<std::string> unpack{"tar", "-xzf", (root / "release.tar.gz").string(),
+            "-C", root.string(), "usr/bin/edup-nhoe-installer", "usr/share/edup-nhoe/payload.zip"};
+        pid_t pid{};
+        int status{};
+        if (launch(unpack, pid)) throw std::runtime_error("Cannot start tar to unpack the Linux installer.");
+        pid_t waited;
+        do { waited = waitpid(pid, &status, 0); } while (waited == -1 && errno == EINTR);
+        if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+            throw std::runtime_error("Cannot unpack the Linux installer.");
+        binary = read(contained(root, "usr/bin/edup-nhoe-installer"));
+        payload = read(contained(root, "usr/share/edup-nhoe/payload.zip"));
+        if (verify_payload(payload).version != version)
+            throw std::runtime_error("The bundled mod does not match the installer release.");
+        old_payload = bundled_zip();
+    }
+
+    const auto zip = exe.parent_path().parent_path() / "share/edup-nhoe/payload.zip";
+    std::vector<std::string> command{exe.string()};
+    struct statfs mount{};
+    if (!image.empty() && !std::getenv("APPIMAGE_EXTRACT_AND_RUN") &&
+        statfs(environment("APPDIR").c_str(), &mount) == 0 && mount.f_type != FUSE_SUPER_MAGIC)
+        command.emplace_back("--appimage-extract-and-run");
+    if (image.empty()) atomic_write(zip, payload, false, true);
+    try {
+        atomic_write(exe, image.empty() ? binary : bytes, true, true);
+        pid_t child{};
+        if (launch(command, child)) {
+            atomic_write(exe, previous, true, true);
+            throw std::runtime_error("Cannot restart the updated installer.");
+        }
+    } catch (...) {
+        if (image.empty()) atomic_write(zip, old_payload, false, true);
+        throw;
+    }
+    SDL_Event quit{};
+    quit.type = SDL_QUIT;
+    SDL_PushEvent(&quit);
 }
 
 int run_gui() {

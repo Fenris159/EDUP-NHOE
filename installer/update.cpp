@@ -13,6 +13,17 @@
 #endif
 
 namespace nhoe {
+#ifndef _WIN32
+fs::path running_appimage() {
+    const auto image = environment("APPIMAGE");
+    const auto root = environment("APPDIR");
+    std::error_code ec;
+    if (image.is_absolute() && root.is_absolute() &&
+        fs::equivalent(root / "usr/bin/edup-nhoe-installer", executable_path(), ec)) return image;
+    return {};
+}
+#endif
+
 namespace {
 
 constexpr std::string_view api = "https://api.github.com/repos/Fenris159/EDUP-NHOE/releases?per_page=100";
@@ -276,6 +287,15 @@ std::string get(std::string address, std::size_t size, bool asset) {
     throw std::runtime_error("GitHub redirected the download too many times.");
 }
 
+std::string installer_name(std::string_view version) {
+#ifdef _WIN32
+    const char* suffix = "-win64.exe";
+#else
+    const char* suffix = running_appimage().empty() ? "-linux-x86_64.tar.gz" : "-x86_64.AppImage";
+#endif
+    return "EDUP-NHOE-Installer-" + std::string(version) + suffix;
+}
+
 std::string asset_name(std::string_view version) {
     return "EDUP-NHOE-" + std::string(version) + "-" + std::string(platform) + ".zip";
 }
@@ -286,7 +306,8 @@ std::string asset_address(std::string_view version, std::string_view name) {
 
 } // namespace
 
-std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews) {
+std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews,
+                                      bool installer) {
     const auto releases = Json::parse(response);
     if (!releases.is_array()) {
         throw std::runtime_error("GitHub returned an unexpected releases list.");
@@ -307,9 +328,10 @@ std::optional<Release> select_release(std::string_view response, std::string_vie
             if (!(floor < candidate) || (!previews && candidate.preview)) {
                 continue;
             }
-            const auto name = asset_name(version);
+            const auto name = installer ? installer_name(version) : asset_name(version);
             const auto url = asset_address(version, name);
             const auto checksum_url = url + ".sha256";
+            std::string sha256;
             bool package_found = false;
             bool checksum_found = false;
             for (const auto& asset : entry.at("assets")) {
@@ -319,12 +341,19 @@ std::optional<Release> select_release(std::string_view response, std::string_vie
                 }
                 const auto asset_url = asset.value("browser_download_url", "");
                 const auto asset_name = asset.value("name", "");
-                package_found |= asset_name == name && size <= package_limit && asset_url == url;
+                if (asset_name == name && size <= package_limit && asset_url == url) {
+                    package_found = true;
+                    if (installer && asset.contains("digest") && !asset.at("digest").is_null()) {
+                        const auto hash = asset.at("digest").get<std::string>();
+                        if (hash.substr(0, 7) != "sha256:" || !is_digest(hash.substr(7))) continue;
+                        sha256 = hash.substr(7);
+                    }
+                }
                 checksum_found |= asset_name == name + ".sha256" && size <= 4096 && asset_url == checksum_url;
             }
-            if (package_found && checksum_found) {
+            if (package_found && checksum_found && (!installer || !sha256.empty())) {
                 floor = candidate;
-                result = Release{version, name, url, checksum_url};
+                result = Release{version, name, url, checksum_url, sha256};
             }
         } catch (const std::runtime_error&) {
             // Other tags can use unrelated version conventions.
@@ -335,13 +364,14 @@ std::optional<Release> select_release(std::string_view response, std::string_vie
     return result;
 }
 
-std::optional<Release> check_updates(std::string_view baseline, bool previews) {
-    return select_release(get(std::string(api), 4 * 1024 * 1024, false), baseline, previews);
+std::optional<Release> check_updates(std::string_view baseline, bool previews, std::optional<Release>* installer) {
+    const auto response = get(std::string(api), 4 * 1024 * 1024, false);
+    if (installer) *installer = select_release(response, NHOE_INSTALLER_VERSION, previews, true);
+    return select_release(response, baseline, previews);
 }
 
-VerifiedPackage download_release(const Release& release) {
+static std::string release_checksum(const Release& release, const std::string& name) {
     parse_version(release.version);
-    const auto name = asset_name(release.version);
     const auto url = asset_address(release.version, name);
     if (release.asset != name || release.url != url || release.checksum_url != url + ".sha256") {
         throw std::runtime_error("The release package address is invalid.");
@@ -353,6 +383,22 @@ VerifiedPackage download_release(const Release& release) {
                                 checksum != expected + "  " + name + "\r\n")) {
         throw std::runtime_error("GitHub supplied an invalid package checksum.");
     }
+    return expected;
+}
+
+std::string download_installer(const Release& release) {
+    if (!(parse_version(NHOE_INSTALLER_VERSION) < parse_version(release.version)))
+        throw std::runtime_error("The installer is already current.");
+    const auto expected = release_checksum(release, installer_name(release.version));
+    if (expected != release.sha256) throw std::runtime_error("The installer checksums disagree.");
+    auto bytes = get(release.url, package_limit, true);
+    if (digest(bytes) != expected) throw std::runtime_error("The installer download failed verification.");
+    return bytes;
+}
+
+VerifiedPackage download_release(const Release& release) {
+    const auto name = asset_name(release.version);
+    const auto expected = release_checksum(release, name);
     const auto root = cache_directory();
     fs::create_directories(root);
     const auto local = contained(fs::canonical(root), name);

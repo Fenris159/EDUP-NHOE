@@ -32,6 +32,9 @@ fs::path home();
 fs::path environment(const char* name);
 fs::path config_directory();
 fs::path cache_directory();
+#ifndef _WIN32
+fs::path running_appimage();
+#endif
 std::string read(const fs::path& path, std::size_t limit = package_limit);
 std::optional<std::string> read_if_exists(const fs::path& path, std::size_t limit = package_limit);
 std::string digest(std::string_view bytes);
@@ -143,9 +146,13 @@ struct Release {
     std::string asset;
     std::string url;
     std::string checksum_url;
+    std::string sha256;
 };
-std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews);
-std::optional<Release> check_updates(std::string_view baseline, bool previews);
+std::optional<Release> select_release(std::string_view response, std::string_view baseline, bool previews,
+                                      bool installer = false);
+std::optional<Release> check_updates(std::string_view baseline, bool previews,
+                                     std::optional<Release>* installer = nullptr);
+std::string download_installer(const Release& release);
 struct VerifiedPackage {
     fs::path path;
     std::string archive_hash;

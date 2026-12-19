@@ -683,6 +683,7 @@ DWORD WINAPI Run(void*) noexcept {
     if (flight_stick) controller_log.selection = std::string(" selected=") + flight_stick->id;
     else if (controller_id == "invalid") controller_log.selection = " selected=invalid";
     std::string_view multi_di;
+    bool multi_pads = false;
     if (multi) {
       ffb_mirror_id = {};
       for (unsigned i = 0; i < routing::plan.count; ++i) {
@@ -808,7 +809,7 @@ DWORD WINAPI Run(void*) noexcept {
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
     if (wwise_sources_requested && targets.wwise_events_ready) {
       StartOnFootFeedback(config.onfoot_strength, ship_requested, config.ship_combat_strength,
-                          feedback_requested || multi, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
+                          feedback_requested, &PostAuthoredShipMotion, &CancelAuthoredShipMotion,
                           sco_requested, config.sco_strength);
       ApplyHapticsConfig(config);
       SetOnFootTriggerRouting(bindings_watcher.Routing());
@@ -918,17 +919,19 @@ DWORD WINAPI Run(void*) noexcept {
       bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
       bool ffb_connected = false;
 #ifndef ED_CROSSOVER_COMPAT
-      connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
-      if (flight_stick && !multi) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
-      ffb_connected = GameInputOutputFfbActive();
-      if (use_dinput_ffb) {
-        const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
-        ffb_connected = ffb_connected || di_active;
-        if (dinput_ffb_primary && di_active) connected = true;
-      }
       if (multi) {
-        connected = GameInputPollRoutes(gain.enabled && output_bound && haptic_focused, DInputFfbProduct())
-                    || FlightStickRoute();
+        // Device readiness comes from the last poll. All outputs consume this tick's mix below.
+        connected = multi_pads || FlightStickRoute();
+        ffb_connected = GameInputOutputFfbActive() || (use_dinput_ffb && DInputFfbActive());
+      } else {
+        connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
+        if (flight_stick) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
+        ffb_connected = GameInputOutputFfbActive();
+        if (use_dinput_ffb) {
+          const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
+          ffb_connected = ffb_connected || di_active;
+          if (dinput_ffb_primary && di_active) connected = true;
+        }
       }
 #endif
       const bool output_connected = vr_connected || connected || ffb_connected;
@@ -954,7 +957,12 @@ DWORD WINAPI Run(void*) noexcept {
                          sco_allowed && feedback_ready);
 #ifndef ED_CROSSOVER_COMPAT
       if (multi) {
-        XInputOutputMixRoutes(route_ready && haptic_focused, multi_di);
+        XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
+        GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
+        if (use_dinput_ffb) DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
+        // Resolve rumble after FFB so a newly acquired device cannot receive both outputs.
+        multi_pads = GameInputPollRoutes(gain.enabled && output_bound && haptic_focused, DInputFfbProduct());
+        GameInputRouteOutputs();
         if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
       }
 #endif

@@ -395,6 +395,26 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   return result;
 }
 
+// A changed port can identify a route only if both the plan and hardware are unambiguous.
+gi::IGameInputDevice* MovedRouteLocked(std::string_view id, bool ffb) noexcept {
+  std::uint16_t vid{}, pid{};
+  if (!ExtractControllerVidPid(id, vid, pid)) return nullptr;
+  for (unsigned i = 0; i < routing::plan.count; ++i) {
+    const std::string_view other(routing::plan.rows[i].id);
+    std::uint16_t v{}, p{};
+    if (other != id && ExtractControllerVidPid(other, v, p) && v == vid && p == pid) return nullptr;
+  }
+  gi::IGameInputDevice* match = nullptr;
+  for (const auto& entry : devices) {
+    auto* dev = entry.device;
+    if (!dev || !dev->IsConnected() || dev->GetVendorId() != vid || dev->GetProductId() != pid) continue;
+    if (ffb ? !dev->GetForceFeedbackMotorCount() : !(dev->GetSupportedRumbleMotors() & 3u)) continue;
+    if (match || routing::plan.Find(entry.id) >= 0 || routing::plan.Find(entry.ffb_id) >= 0) return nullptr;
+    match = dev;
+  }
+  return match;
+}
+
 gi::IGameInputDevice* UniqueFfbLocked() noexcept {
   ffb_matches = 0;
   ffb_vid_pid_fallback = false;
@@ -407,7 +427,13 @@ gi::IGameInputDevice* UniqueFfbLocked() noexcept {
     candidate = entry.device;
   }
   if (ffb_matches == 1) return candidate;
-  if (ffb_matches > 1 || selection == "multi") return nullptr;
+  if (ffb_matches > 1) return nullptr;
+  if (selection == "multi") {
+    candidate = MovedRouteLocked(ffb_target_id, true);
+    ffb_vid_pid_fallback = candidate != nullptr;
+    ffb_matches = candidate ? 1 : 0;
+    return candidate;
+  }
   if (ffb_vid_pid_valid) {
     unsigned vid_pid_matches = 0;
     gi::IGameInputDevice* vid_pid_candidate = nullptr;

@@ -55,8 +55,17 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/miniz_export.h" "#define MINIZ_EXPORT\n"
 target_include_directories(installer_zip PUBLIC "${miniz_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(installer_zip PUBLIC MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 
+set(version_file "${CMAKE_CURRENT_SOURCE_DIR}/../tools/package_preview.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${version_file}")
+file(STRINGS "${version_file}" version_line REGEX "^VERSION[ \t]*=")
+if(NOT version_line MATCHES "^VERSION = \"([0-9]+\\.[0-9]+\\.[0-9]+(-preview\\.[0-9]+)?)\"$")
+  message(FATAL_ERROR "Expected one installer version in tools/package_preview.py")
+endif()
+set(installer_version "${CMAKE_MATCH_1}")
+
 add_library(installer_core STATIC files.cpp payload.cpp pe.cpp vdf.cpp detect.cpp deploy.cpp
   update.cpp integrations.cpp)
+target_compile_definitions(installer_core PUBLIC NHOE_INSTALLER_VERSION="${installer_version}")
 target_include_directories(installer_core PUBLIC "../include")
 target_include_directories(installer_core SYSTEM PUBLIC "${json_headers_SOURCE_DIR}/single_include")
 target_link_libraries(installer_core PUBLIC installer_zip)
@@ -76,17 +85,19 @@ else()
 endif()
 
 set(IMGUI "${imgui_SOURCE_DIR}")
-add_executable(edup-nhoe-installer main.cpp ui.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
+add_library(installer_ui STATIC ui.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
   "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"
   "${FONT_OUTPUT}/installer_fonts.hpp")
-target_include_directories(edup-nhoe-installer PRIVATE "${IMGUI}" "${FONT_OUTPUT}")
-target_link_libraries(edup-nhoe-installer PRIVATE installer_core)
+target_include_directories(installer_ui PRIVATE "${IMGUI}" "${FONT_OUTPUT}")
+target_link_libraries(installer_ui PUBLIC installer_core)
+add_executable(edup-nhoe-installer main.cpp)
+target_link_libraries(edup-nhoe-installer PRIVATE installer_ui)
 set(INSTALLER_PAYLOAD "" CACHE FILEPATH "Platform release ZIP to bundle")
 if(WIN32)
-  target_include_directories(edup-nhoe-installer SYSTEM PRIVATE "../third_party/gameinput/4.0.306/native/include")
-  target_sources(edup-nhoe-installer PRIVATE ui_win.cpp controller_win.cpp ../src/flight_stick.cpp ../src/hotas_neo.cpp
+  target_include_directories(installer_ui SYSTEM PRIVATE "../third_party/gameinput/4.0.306/native/include")
+  target_sources(installer_ui PRIVATE ui_win.cpp controller_win.cpp ../src/flight_stick.cpp ../src/hotas_neo.cpp
     "${IMGUI}/backends/imgui_impl_win32.cpp" "${IMGUI}/backends/imgui_impl_dx11.cpp")
-  target_link_libraries(edup-nhoe-installer PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32 hid)
+  target_link_libraries(installer_ui PRIVATE d3d11 d3dcompiler dxgi dwmapi gdi32 comctl32 hid)
   set_target_properties(edup-nhoe-installer PROPERTIES WIN32_EXECUTABLE TRUE)
   if(MINGW)
     target_link_options(edup-nhoe-installer PRIVATE -static -municode)
@@ -123,11 +134,18 @@ else()
 inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_guide@)EDUP_GUIDE";
 ]=] @ONLY)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18 gio-2.0)
-  target_sources(edup-nhoe-installer PRIVATE ui_linux.cpp controller_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
+  target_sources(installer_ui PRIVATE ui_linux.cpp controller_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
     "${IMGUI}/backends/imgui_impl_sdl2.cpp" "${IMGUI}/backends/imgui_impl_sdlrenderer2.cpp")
-  target_link_libraries(edup-nhoe-installer PRIVATE PkgConfig::SDL ${CMAKE_DL_LIBS})
+  target_link_libraries(installer_ui PRIVATE PkgConfig::SDL ${CMAKE_DL_LIBS})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(edup-nhoe-installer PRIVATE -static-libgcc -static-libstdc++)
+  endif()
+endif()
+if(NOT INSTALLER_PAYLOAD)
+  add_executable(installer_update_verification ../verification/installer_updates.cpp)
+  target_link_libraries(installer_update_verification PRIVATE installer_ui)
+  if(MINGW)
+    target_link_options(installer_update_verification PRIVATE -static)
   endif()
 endif()
 install(TARGETS edup-nhoe-installer RUNTIME DESTINATION bin)

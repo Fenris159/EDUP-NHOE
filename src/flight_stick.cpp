@@ -1,10 +1,7 @@
 #include "edtrace/feedback_mix.hpp"
 #include "edtrace/flight_stick.hpp"
 #include "hotas_neo.hpp"
-#include <windows.h>
-extern "C" {
-#include <hidsdi.h>
-}
+#include "turtle_beach_report.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -150,13 +147,21 @@ std::string ReportDetails(HANDLE raw) {
   };
   reports("input", HidP_Input, caps.InputReportByteLength);
   reports("output", HidP_Output, caps.OutputReportByteLength);
-  if (caps.NumberOutputValueCaps == 1 || caps.NumberOutputValueCaps == 2) {
-    HIDP_VALUE_CAPS values[2]{};
+  result += " output_value_caps=" + std::to_string(caps.NumberOutputValueCaps) +
+            " output_button_caps=" + std::to_string(caps.NumberOutputButtonCaps);
+  HIDP_VALUE_CAPS values[8]{};
+  if (caps.NumberOutputValueCaps && caps.NumberOutputValueCaps <= std::size(values)) {
     USHORT count = std::size(values);
     if (HidP_GetValueCaps(HidP_Output, values, &count, data) == HIDP_STATUS_SUCCESS && count == caps.NumberOutputValueCaps) {
-      for (USHORT i = 0; i < count; ++i)
-        result += " output_value_id=" + std::to_string(values[i].ReportID) +
-                  " count=" + std::to_string(values[i].ReportCount);
+      for (USHORT i = 0; i < count; ++i) {
+        const auto& v = values[i];
+        result += " output_value_id=" + std::to_string(v.ReportID) +
+                  " page=" + std::to_string(v.UsagePage) +
+                  (v.IsRange ? " usage_range=" + std::to_string(v.Range.UsageMin) + "-" + std::to_string(v.Range.UsageMax)
+                             : " usage=" + std::to_string(v.NotRange.Usage)) +
+                  " bits=" + std::to_string(v.BitSize) + " count=" + std::to_string(v.ReportCount) +
+                  " logical_min=" + std::to_string(v.LogicalMin) + " logical_max=" + std::to_string(v.LogicalMax);
+      }
     }
   }
   reports("feature", HidP_Feature, caps.FeatureReportByteLength);
@@ -311,27 +316,15 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
            !(model.part == 0xb910 && caps.OutputReportByteLength == 14))
     diagnostic = {"output-length-mismatch"};
   else if (model.turtleBeach()) {
-    // Windows can initialize the input ID instead of the vendor output ID.
-    // Flightdeck's 1031-byte maximum belongs to ID 4, not the 62-byte motor array on ID 3.
     HIDP_VALUE_CAPS values[2]{};
     USHORT count = std::size(values);
-    const bool original = model.originalVelocityOne();
     const auto rc = HidP_GetValueCaps(HidP_Output, values, &count, data);
     if (rc != HIDP_STATUS_SUCCESS)
       diagnostic = {"output-value-failed", static_cast<DWORD>(rc)};
-    else if (count != caps.NumberOutputValueCaps || count > std::size(values) ||
-             (original && (count != 1 || caps.NumberOutputButtonCaps)))
+    else if (const auto id = TurtleBeachMotorReport(model, caps, values, count))
+      out = {file, caps.OutputReportByteLength, id};
+    else
       diagnostic = {"output-value-mismatch"};
-    else {
-      const auto* motor = std::find_if(values, values + count, [&](const auto& value) {
-        return !value.IsRange && value.UsagePage == 0xff && value.NotRange.Usage == 0x20 &&
-               value.BitSize == 8 && value.ReportCount == (original ? 40 : 62) &&
-               value.LogicalMin == 0 && value.LogicalMax == 255 &&
-               (value.ReportID == model.report_id || (original && value.ReportID == 1));
-      });
-      if (motor == values + count) diagnostic = {"output-value-mismatch"};
-      else out = {file, caps.OutputReportByteLength, motor->ReportID};
-    }
   } else if (const auto rc = HidP_InitializeReportForID(HidP_Output, model.report_id, data, report,
                                                        caps.OutputReportByteLength); rc != HIDP_STATUS_SUCCESS)
     diagnostic = {"output-id-failed", static_cast<DWORD>(rc)};

@@ -143,6 +143,21 @@ ShipWeaponAdmission BeginShipWeaponInput(OnFootInputKind kind, std::uint64_t obj
   }
   return {admitted,static_cast<std::uint32_t>(state >> 32),true,overlapping,true};
 }
+static int BoardingContext(std::uint32_t id) noexcept {
+  switch (id) {
+    case 222914603u: case 2237272529u: return 1; // Ship/Foot to Buggy
+    case 2915967545u: case 3429838343u: case 323703240u: case 2631541530u: return 0;
+    case 3960764619u: case 1245033695u: return 2;
+  }
+  return -1;
+}
+static bool RoutingContextRelevant(const OnFootInput& input) noexcept {
+  if (input.kind == OnFootInputKind::Post) return input.playing && BoardingContext(input.id) >= 0;
+  if (input.result != 1) return false;
+  return (input.kind == OnFootInputKind::Parameter && input.id == 570145812u) ||
+         (input.kind == OnFootInputKind::State &&
+          (input.id == odyssey::kStMainGameflow || input.id == odyssey::kStOnFootLocation));
+}
 static void Enqueue(const OnFootInput& input) noexcept {
   if (!accepting.load(std::memory_order_acquire)) {
     if (faulted.load(std::memory_order_acquire)) dropped.fetch_add(1,std::memory_order_relaxed);
@@ -156,7 +171,8 @@ static void Enqueue(const OnFootInput& input) noexcept {
   const bool telemetry_relevant = telemetry_sink.load(std::memory_order_acquire) != nullptr &&
                                   TelemetryRelevant(input);
   if (!input.ship.tracked && !ship_global && !sco_relevant && !telemetry_relevant &&
-      !onfoot_configured.load(std::memory_order_relaxed)) return;
+      !onfoot_configured.load(std::memory_order_relaxed) &&
+      !(routing::enabled.load(std::memory_order_relaxed) && RoutingContextRelevant(input))) return;
   const auto admitted = activity.load(std::memory_order_acquire);
   const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
@@ -250,11 +266,8 @@ static void ObserveContext(const OnFootInput& input) {
       else if (context == 2) next = -1;
     }
   } else if (input.kind == OnFootInputKind::Post && input.playing) {
-    switch (input.id) {
-      case 222914603u: case 2237272529u: next = 1; break; // Ship/Foot to Buggy
-      case 2915967545u: case 3429838343u: case 323703240u: case 2631541530u: next = 0; break;
-      case 3960764619u: case 1245033695u: next = 2; break;
-    }
+    const int boarding = BoardingContext(input.id);
+    if (boarding >= 0) next = boarding;
   }
   context = next;
 }

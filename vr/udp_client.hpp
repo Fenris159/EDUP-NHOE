@@ -60,7 +60,9 @@ public:
 #endif
       unsigned char bytes[kPacketSize+1]{};
       const auto count=recv(socket_,reinterpret_cast<char*>(bytes),sizeof(bytes),0);
-#ifndef _WIN32
+#ifdef _WIN32
+      if(count==SOCKET_ERROR&&WSAGetLastError()==WSAECONNRESET) return false;
+#else
       if(count<0&&errno==ECONNREFUSED) return false;
 #endif
       Message message{};

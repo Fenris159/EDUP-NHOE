@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.5
+
+- Add verified self-updates for portable Windows installers, Linux AppImages and extracted Linux tarballs. Check writability, preserve AppImage extraction mode and restore the previous files if launching the replacement fails.
+- Show the installer version in the window and log installer, mod and package versions separately. Add rotating Linux device logs and more detailed Windows HID diagnostics for Turtle Beach motor reports.
+- Synchronize multi-device force feedback with gamepads and flight sticks. Reconnect GameInput devices by vendor and product when a changed USB path has a unique match, and avoid duplicate output to devices claimed by force feedback.
+- Keep Wwise activity switching available when supplemental effects are disabled without feeding unrelated events to the on-foot engine.
+- Use GLib for Linux Xbox Bluetooth descriptor checks and send short-pulse stop reports immediately. End Windows VR polling promptly when the local endpoint refuses the connection.
+- Add regression coverage for installer selection and rollback, version logging, Turtle Beach HID reports and multi-device reconnection.
+
 ## 0.18.4
 
 - Fix false `output-id-failed` rejections on the Turtle Beach VelocityOne Flightstick in the Windows installer and in Elite. Validate the advertised motor report for the Flightstick II, Flightstick II Xbox and Flightdeck Stick as well.

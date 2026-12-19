@@ -3,7 +3,7 @@
 #include "edtrace/xbox_rumble_queue.hpp"
 
 #include <cerrno>
-#include <dlfcn.h>
+#include <glib.h>
 #include <fcntl.h>
 #include <linux/hidraw.h>
 #include <sys/ioctl.h>
@@ -74,19 +74,14 @@ bool VerifiedDescriptor(int fd, unsigned product) {
   descriptor.size = static_cast<unsigned>(size);
   if (ioctl(fd, HIDIOCGRDESC, &descriptor) < 0) return false;
 
-  // Steam Runtime 3 ships libcrypto 1.1. Newer hosts generally ship 3.
-  using Hash = unsigned char* (*)(const unsigned char*, std::size_t, unsigned char*);
-  static const auto hash = [] {
-    for (const char* name : {"libcrypto.so.3", "libcrypto.so.1.1"}) {
-      if (void* library = dlopen(name, RTLD_NOW | RTLD_LOCAL)) {
-        if (auto* symbol = dlsym(library, "SHA256")) return reinterpret_cast<Hash>(symbol);
-        dlclose(library);
-      }
-    }
-    return static_cast<Hash>(nullptr);
-  }();
   std::array<unsigned char, 32> digest{};
-  return hash && hash(descriptor.value, descriptor.size, digest.data()) &&
+  auto* hash = g_checksum_new(G_CHECKSUM_SHA256);
+  if (!hash) return false;
+  g_checksum_update(hash, descriptor.value, descriptor.size);
+  gsize length = digest.size();
+  g_checksum_get_digest(hash, digest.data(), &length);
+  g_checksum_free(hash);
+  return length == digest.size() &&
          MatchesXboxBluetoothDescriptor(product, descriptor.size, digest);
 }
 
@@ -157,7 +152,7 @@ bool LinuxXboxHid::Apply(HapticFrame frame, unsigned milliseconds, bool force) {
   const auto now = Now();
   if (!force && report == previous_ && (!report[6] || now - last_write_ < std::max<unsigned>(50u, milliseconds / 2)))
     return true;
-  if (!force && previous_[6] && now - last_write_ < (report[6] ? 50u : 8u)) return true;
+  if (!force && previous_[6] && report[6] && now - last_write_ < 50u) return true;
   for (unsigned attempt = 0; attempt < 3; ++attempt) {
     const ssize_t written = write(fd_, report.data(), report.size());
     if (written == static_cast<ssize_t>(report.size())) {

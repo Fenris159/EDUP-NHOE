@@ -1,6 +1,7 @@
 #include "edtrace/gameinput_output.hpp"
 #include "edtrace/gameinput_controller_id.hpp"
 #include <GameInput.h>
+#include "edtrace/feedback_mix.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -698,6 +699,53 @@ bool Near(float a, float b, float eps = 0.002f) {
   return std::fabs(a - b) <= eps;
 }
 
+void VerifyMultiReconnect() {
+  using namespace edtrace;
+  Device pad, twin, stick;
+  pad.vendor = twin.vendor = 0x045e;
+  pad.product = twin.product = 0x0b12;
+  pad.path = "usb#vid_045e&pid_0b12#new";
+  twin.path = "usb#vid_045e&pid_0b12#twin";
+  pad.motors = twin.motors = static_cast<gi::GameInputRumbleMotors>(3);
+  stick.vendor = 0x1209; stick.product = 0x5050;
+  stick.path = "usb#vid_1209&pid_5050#new";
+  stick.ffb_motor_count = 1;
+  stick.ffb_motor_info.supportedAxes = gi::GameInputFeedbackAxisLinearX;
+  stick.ffb_motor_info.isTriangleWaveEffectSupported = true;
+  FeedbackRoutes plan;
+  auto ffb = EncodeControllerId("giffb:", "usb#vid_1209&pid_5050#old");
+  Check(plan.Add(EncodeControllerId("win:", "usb#vid_045e&pid_0b12#old")) && plan.Add(ffb), "two saved routes");
+  routing::Configure(plan);
+  GameInputOutputConfigure("multi", L"");
+  GameInputOutputConfigureFfb(ffb, {0.4f, 22.f, 48.f});
+  Check(GameInputOutputStartControlled(Factory) == ERROR_SUCCESS, "multi-device runtime starts");
+  runtime.Emit(gi::GameInputDeviceEventConnected, pad);
+  runtime.Emit(gi::GameInputDeviceEventConnected, stick);
+  routing::Mix({0.5f,0,0,0}, {1,1,1,1}, true);
+  GameInputOutputPublishFfb(routing::For(ffb));
+  GameInputOutputPoll(true, true, 1);
+  Check(GameInputPollRoutes(true, 0), "unique moved pad reconnects");
+  GameInputRouteOutputs();
+  Check(pad.Last().lowFrequency == 0.5f, "moved pad receives rumble");
+  Check(GameInputOutputFfbActive() && stick.ffb_effects[0].state == gi::GameInputFeedbackRunning,
+        "unique moved FFB stick receives its routed frame");
+  Check(!GameInputPollRoutes(true, MAKELONG(0x045e, 0x0b12)) && Zero(pad.Last()),
+        "a new DirectInput claim stops the matching rumble route");
+  Check(GameInputPollRoutes(true, 0), "released pad reconnects");
+  GameInputRouteOutputs();
+  runtime.Emit(gi::GameInputDeviceEventConnected, twin);
+  Check(!GameInputPollRoutes(true, 0) && Zero(pad.Last()) && !twin.write_count, "ambiguous pads stop");
+  Check(plan.Add(EncodeControllerId("win:", twin.path)), "second saved pad");
+  routing::Configure(plan);
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, pad);
+  routing::Mix({0.75f,0,0,0}, {1,1,1,1}, true);
+  Check(GameInputPollRoutes(true, 0) && !GameInputRouteConnected(0) && GameInputRouteConnected(2),
+        "a remaining exact pad is never claimed by another saved row");
+  GameInputRouteOutputs();
+  Check(twin.Last().lowFrequency == 0.75f, "exact pad receives its own frame");
+  GameInputOutputStop();
+}
+
 void VerifySavedVidPidFallback() {
   using S = edtrace::GameInputSubmission;
   Device original_pad, moved_port_pad, twin_pad, dualsense, steam_virtual;
@@ -1053,7 +1101,8 @@ DWORD WINAPI Watchdog(void*) {
 int wmain(int argc, wchar_t** argv) {
   HANDLE watchdog = nullptr;
   try {
-    Check(argc == 2 || (argc == 3 && (std::wstring_view(argv[1]) == L"saved" ||
+    Check(argc == 2 || (argc == 3 && (std::wstring_view(argv[1]) == L"multi" ||
+                                      std::wstring_view(argv[1]) == L"saved" ||
                                       std::wstring_view(argv[1]) == L"saved-invalid" ||
                                       std::wstring_view(argv[1]) == L"saved-linux" ||
                                       std::wstring_view(argv[1]) == L"saved-vid-pid" ||
@@ -1067,6 +1116,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"saved") VerifySavedSelection();
     else if (argc == 3 && std::wstring_view(argv[1]) == L"saved-linux") VerifyInvalidSavedSelection("linux:746172676574", L"\"");
     else if (argc == 3 && std::wstring_view(argv[1]) == L"saved-vid-pid") VerifySavedVidPidFallback();
+    else if (argc == 3 && std::wstring_view(argv[1]) == L"multi") VerifyMultiReconnect();
     else if (argc == 3 && std::wstring_view(argv[1]) == L"ffb") VerifyFfbPrimary();
     else if (argc == 3 && std::wstring_view(argv[1]) == L"ffb-mirror") VerifyFfbMirror();
     else if (argc == 3) VerifyInvalidSavedSelection("invalid", L"");

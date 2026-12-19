@@ -494,7 +494,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   }
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }
-void XInputOutputMixRoutes(bool active, std::string_view di_id) noexcept {
+void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view di_id) noexcept {
   AcquireSRWLockShared(&mixer_lock);
   const float scale = native_main_scale.load();
   const float triggers = native_trigger_scale.load();
@@ -508,9 +508,10 @@ void XInputOutputMixRoutes(bool active, std::string_view di_id) noexcept {
   const bool valid = active && last_dispatched_valid && !EffectiveMenuMuted();
   routing::Mix(fresh ? native : HapticFrame{}, ceiling, valid);
 #ifndef ED_CROSSOVER_COMPAT
-  GameInputRouteOutputs();
+  if (!gi_id.empty()) GameInputOutputPublishFfb(routing::For(gi_id));
   if (!di_id.empty()) DInputFfbPublish(routing::For(di_id));
 #else
+  (void)gi_id;
   (void)di_id;
 #endif
   ReleaseSRWLockShared(&mixer_lock);

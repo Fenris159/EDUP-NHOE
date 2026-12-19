@@ -91,7 +91,7 @@ def main():
         for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "bindings_triggers", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "event_bridge", "ship_weapon_motion",
                      "ship_motion_playback", "gameinput_compat_policy", "ffb_mapping", "sco_haptics",
-                     "runtime_targets", "openxr_output"):
+                     "runtime_targets", "openxr_output", "turtle_beach"):
             run(name, build / (name + "_verification.exe"))
         bindings_scratch = owned / "bindings-triggers-win"
         bindings_scratch.mkdir()
@@ -132,6 +132,7 @@ def main():
         run("gameinput_saved_invalid", build / "gameinput_adapter_verification.exe", ["saved-invalid"], result=True)
         run("gameinput_saved_linux", build / "gameinput_adapter_verification.exe", ["saved-linux"], result=True)
         run("gameinput_saved_vid_pid", build / "gameinput_adapter_verification.exe", ["saved-vid-pid"], result=True)
+        run("gameinput_multi_reconnect", build / "gameinput_adapter_verification.exe", ["multi"], result=True)
         run("gameinput_ffb_primary", build / "gameinput_adapter_verification.exe", ["ffb"], result=True)
         run("gameinput_ffb_mirror", build / "gameinput_adapter_verification.exe", ["ffb-mirror"], result=True)
         run("dinput_ffb_primary", build / "dinput_ffb_verification.exe", result=True)

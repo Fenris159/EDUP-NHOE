@@ -137,7 +137,61 @@ void open_url(const char* url) {
     open_on_desktop(target.c_str(), "Cannot open the guide in your browser.");
 }
 
+bool portable_installer() {
+    const auto exe = executable_path();
+    if (!plain_file(exe) || (GetFileAttributesW(exe.c_str()) & FILE_ATTRIBUTE_READONLY)) return false;
+    const auto folder = CreateFileW(exe.parent_path().c_str(), FILE_ADD_FILE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (folder == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(folder);
+    return true;
+}
+
+void restart_installer(const std::string& bytes, const std::string&) {
+    const auto image = inspect_pe_bytes(bytes);
+    const auto exe = executable_path();
+    if (!image.x64 || image.dll || !portable_installer())
+        throw std::runtime_error("Expected a portable Windows installer.");
+    const auto hash = digest_file(exe);
+    const auto previous = exe.parent_path() / (".edup-nhoe-" + hash + ".old");
+
+    // Keep the running image available for rollback until the new process starts.
+    const bool stale = plain_file(previous) && digest_file(previous) == hash;
+    if (!MoveFileExW(exe.c_str(), previous.c_str(), stale ? MOVEFILE_REPLACE_EXISTING : 0))
+        throw std::runtime_error("Cannot move the running installer. Close other copies and use a writable folder.");
+    try {
+        atomic_write(exe, bytes);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        SetEnvironmentVariableW(L"EDUP_NHOE_PREVIOUS_SHA256", fs::path(hash).c_str());
+        const bool started = CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr,
+                                            exe.parent_path().c_str(), &startup, &process);
+        SetEnvironmentVariableW(L"EDUP_NHOE_PREVIOUS_SHA256", nullptr);
+        if (!started)
+            throw std::runtime_error("Cannot restart the updated installer.");
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        PostQuitMessage(0);
+    } catch (...) {
+        if (!MoveFileExW(previous.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING))
+            throw std::runtime_error("Restore the previous installer from " + utf8(previous));
+        throw;
+    }
+}
+
 int run_gui() {
+    const auto hash = utf8(environment("EDUP_NHOE_PREVIOUS_SHA256"));
+    if (is_digest(hash)) {
+        SetEnvironmentVariableW(L"EDUP_NHOE_PREVIOUS_SHA256", nullptr);
+        const auto previous = executable_path().parent_path() / (".edup-nhoe-" + hash + ".old");
+        try {
+            if (plain_file(previous) && digest_file(previous) == hash) {
+                for (int i = 0; i < 40 && !DeleteFileW(previous.c_str()); ++i) Sleep(50);
+            }
+        } catch (...) {}
+    }
     struct Ole {
         Ole() {
             if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {

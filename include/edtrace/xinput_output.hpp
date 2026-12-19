@@ -36,7 +36,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool gam
                          bool unique_gamepad = true, bool explicit_quiet = false) noexcept;
 // Keep the verified authored writer quiet on both original and routed slots
 // until native gain restoration completes. Other callers retain forwarding.
-void XInputOutputMixRoutes(bool active, std::string_view di_id) noexcept;
+void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view di_id) noexcept;
 void XInputOutputBeginShutdown() noexcept;
 DWORD XInputOutputServiceShutdown() noexcept;
 // Call only once gain restoration and output binding restoration succeeded.
