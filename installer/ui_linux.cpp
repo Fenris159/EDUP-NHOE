@@ -14,7 +14,6 @@
 #include <spawn.h>
 #include <stdexcept>
 #include <thread>
-#include <linux/magic.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
@@ -303,9 +302,10 @@ void restart_installer(const std::string& bytes, const std::string& version) {
 
     const auto zip = exe.parent_path().parent_path() / "share/edup-nhoe/payload.zip";
     std::vector<std::string> command{exe.string()};
+    constexpr long fuse_magic = 0x65735546; // Older Linux headers omit FUSE_SUPER_MAGIC.
     struct statfs mount{};
     if (!image.empty() && !std::getenv("APPIMAGE_EXTRACT_AND_RUN") &&
-        statfs(environment("APPDIR").c_str(), &mount) == 0 && mount.f_type != FUSE_SUPER_MAGIC)
+        statfs(environment("APPDIR").c_str(), &mount) == 0 && mount.f_type != fuse_magic)
         command.emplace_back("--appimage-extract-and-run");
     if (image.empty()) atomic_write(zip, payload, false, true);
     try {
