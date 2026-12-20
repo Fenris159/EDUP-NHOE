@@ -9,6 +9,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "edtrace/linux_ursa.hpp"
 #include <sqlite3.h>
 #include <unistd.h>
 #endif
@@ -478,6 +479,11 @@ std::optional<std::string> hid_notice() {
         std::ifstream metadata(node / "device/uevent");
         std::string line;
         while (std::getline(metadata, line)) {
+            if (const auto* stick = edtrace::LinuxUrsaModel(line.c_str());
+                stick && ::access((fs::path("/dev") / node.filename()).c_str(), W_OK) != 0 &&
+                edtrace::LinuxUrsaMotorInterface(node, *stick))
+                return std::string(stick->name) + " detected. Allow your account to write to /dev/" +
+                       node.filename().string() + " for grip vibration, then refresh.";
             if (lower(line) == "hid_id=0005:0000045e:00000b22" &&
                 ::access((fs::path("/dev") / node.filename()).c_str(), R_OK | W_OK) != 0) {
                 return "Xbox Elite Series 2 detected. Optional four-motor output needs HID access.";

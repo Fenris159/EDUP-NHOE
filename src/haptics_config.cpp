@@ -329,7 +329,8 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     if (EqualsIgnoreCase(key, "DeviceId")) {
       config.controller_device.fill('\0');
       // Keep an invalid explicit value distinct from Auto so it cannot rumble another pad.
-      const bool multi = config.routes.Parse(value);
+      const bool multi = config.routes.Parse(value) ||
+                         (IsLinuxControllerId(value) && FlightStickForId(value) && config.routes.Add(value));
       if (!multi) config.routes.count = 0;
       const auto id = multi ? std::string_view("multi") :
                       IsControllerId(value) ? value : std::string_view("invalid");

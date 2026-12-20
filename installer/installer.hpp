@@ -47,9 +47,10 @@ void atomic_write(const fs::path& path, std::string_view bytes, bool executable 
                   bool preserve_mode = false, bool owner_only = false);
 void remove_file(const fs::path& path);
 void sync_directory(const fs::path& path);
-std::string running_game();
+enum class GameCheck { FileChange, TestPulse };
+std::string running_game(GameCheck check = GameCheck::FileChange);
 bool steam_running(const fs::path& root);
-void require_game_stopped();
+void require_game_stopped(GameCheck check = GameCheck::FileChange);
 
 class Lock {
 public:

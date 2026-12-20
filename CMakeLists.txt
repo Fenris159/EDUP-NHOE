@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(edup_nhoe VERSION 0.19.1 LANGUAGES C CXX)
+project(edup_nhoe VERSION 0.19.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +11,7 @@ function(attach_provenance target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND}
       "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-DEDUP_NEXT_DEV_ENABLED=$<BOOL:${EDUP_NEXT_DEVELOPMENT_DLL}>"
       "-DBINARY_FILE=$<TARGET_FILE:${target}>"
       "-DOUTPUT_FILE=$<TARGET_FILE:${target}>.provenance.json"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_provenance.cmake"
@@ -96,7 +97,7 @@ target_link_libraries(authored_motion_output PUBLIC minhook runtime_targets)
 add_library(linux_controller_output STATIC src/linux_controller_output_win.cpp)
 trace_settings(linux_controller_output)
 target_link_libraries(linux_controller_output PUBLIC bcrypt ws2_32)
-add_library(flight_stick STATIC src/flight_stick.cpp src/hotas_neo.cpp src/seat_win.cpp src/seat.cpp)
+add_library(flight_stick STATIC src/steam_controller.cpp src/flight_stick.cpp src/hotas_neo.cpp src/seat_win.cpp src/seat.cpp)
 trace_settings(flight_stick)
 target_link_libraries(flight_stick PUBLIC hid ksuser setupapi advapi32 ole32 uuid shell32)
 add_library(gameinput_compat STATIC src/gameinput_compat.cpp src/gameinput_compat_hid.cpp)
@@ -118,6 +119,12 @@ add_custom_target(generate_edup_build_identity
 add_library(edup_build_identity INTERFACE)
 add_dependencies(edup_build_identity generate_edup_build_identity)
 target_include_directories(edup_build_identity INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(EDUP_NEXT_DEVELOPMENT_DLL "" CACHE FILEPATH "Trusted EDUP Next development output for local builds")
+if(EDUP_NEXT_DEVELOPMENT_DLL)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EDUP_NEXT_DEVELOPMENT_DLL}")
+  file(SHA256 "${EDUP_NEXT_DEVELOPMENT_DLL}" next_dev_hash)
+  target_compile_definitions(edup_build_identity INTERFACE EDUP_NEXT_DEV_SHA256="${next_dev_hash}")
+endif()
 
 function(runtime_target target directory)
   trace_settings(${target})

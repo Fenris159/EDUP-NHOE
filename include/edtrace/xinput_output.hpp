@@ -43,6 +43,10 @@ DWORD XInputOutputServiceShutdown() noexcept;
 void XInputOutputEndShutdown() noexcept;
 XInputOutputStats XInputOutputGetStats() noexcept;
 HapticFrame XInputOutputLastMix() noexcept;
+#ifndef ED_CROSSOVER_COMPAT
+class SteamControllerOutput;
+void XInputOutputRefreshSteam(SteamControllerOutput* pad) noexcept;
+#endif
 MotorBackend XInputOutputNativeBackend() noexcept;
 // Supplemental output is mixed per motor with the latest authored frame.
 // ready=false removes only supplemental output. Global route cancellation

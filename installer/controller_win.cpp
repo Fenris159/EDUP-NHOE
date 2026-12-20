@@ -3,6 +3,7 @@
 #endif
 
 #include "controller.hpp"
+#include "edtrace/steam_controller.hpp"
 #include "edtrace/dinput_ffb.hpp"
 #include "edtrace/ffb_mapping.hpp"
 #include "edtrace/gameinput_controller_id.hpp"
@@ -72,7 +73,7 @@ void log_devices(std::string_view action, std::string_view id = {}, unsigned mot
         const auto* stick = edtrace::FlightStickForId(id);
         if (!id.empty()) {
             line += " device=";
-            line += stick ? stick->id : id == "auto" ? "auto" : edtrace::IsDirectInputFfbId(id) ?
+            line += edtrace::SteamMotorMask(id) ? std::string(id) : stick ? stick->id : id == "auto" ? "auto" : edtrace::IsDirectInputFfbId(id) ?
                 "directinput-ffb" : edtrace::IsGameInputFfbId(id) ? "gameinput-ffb" : "gamepad";
             std::uint16_t vid{}, pid{};
             if (edtrace::ExtractControllerVidPid(id, vid, pid)) {
@@ -485,6 +486,9 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
     } catch (...) {
         gi_failure = std::current_exception();
     }
+    std::string steam;
+    edtrace::AppendSteamControllers(result,steam);
+    if (!steam.empty()) log_devices("scan"+steam,{},0,false,versions);
     auto di_devices = enumerate_dinput_ffb();
     for (auto& choice : di_devices) {
         result.push_back(std::move(choice));
@@ -507,7 +511,12 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
 }
 
 static ControllerTestResult send_test(const fs::path& package, std::string_view checksum, std::string_view id, int motor, float gain) {
-    require_game_stopped();
+    require_game_stopped(GameCheck::TestPulse);
+    if (edtrace::SteamMotorMask(id)) {
+        const auto motors = edtrace::TestSteamController(id,motor,gain);
+        if (!motors) throw std::runtime_error("Steam Controller unavailable or HID output rejected. Check the connection and refresh.");
+        return {std::string(id),motors};
+    }
     if (const auto* model = edtrace::FlightStickForId(id)) {
         if (!edtrace::FlightStickTest(*model,motor,gain))
             throw std::runtime_error(model->neo() ? "NEO test failed. Check the TFHT driver and green PC mode LED, then close the Thrustmaster control panel and refresh."

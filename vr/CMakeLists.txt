@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(edup_nhoe_vr VERSION 0.19.1 LANGUAGES C CXX)
+project(edup_nhoe_vr VERSION 0.19.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -10,6 +10,7 @@ function(attach_vr_provenance target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND}
       "-DSOURCE_DIR=${ED_ROOT}"
+      "-DEDUP_NEXT_DEV_ENABLED=$<BOOL:${EDUP_NEXT_DEVELOPMENT_DLL}>"
       "-DBINARY_FILE=$<TARGET_FILE:${target}>"
       "-DOUTPUT_FILE=$<TARGET_FILE:${target}>.provenance.json"
       -P "${ED_ROOT}/cmake/write_provenance.cmake"
@@ -109,9 +110,10 @@ else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.14)
-  target_sources(ed_vr_haptics PRIVATE "${ED_ROOT}/src/sdl_controller.cpp" "${ED_ROOT}/src/linux_xbox_hid.cpp" "${ED_ROOT}/src/linux_controller_output.cpp" "${ED_ROOT}/src/seat.cpp" "${ED_ROOT}/src/seat_linux.cpp")
+  target_sources(ed_vr_haptics PRIVATE "${ED_ROOT}/src/sdl_controller.cpp" "${ED_ROOT}/src/linux_xbox_hid.cpp" "${ED_ROOT}/src/linux_ursa.cpp" "${ED_ROOT}/src/steam_controller.cpp" "${ED_ROOT}/src/linux_controller_output.cpp" "${ED_ROOT}/src/seat.cpp" "${ED_ROOT}/src/seat_linux.cpp")
   target_include_directories(ed_vr_haptics SYSTEM PRIVATE ${SDL_INCLUDE_DIRS})
-  target_link_libraries(ed_vr_haptics PRIVATE openvr_api PkgConfig::GLIB ${CMAKE_DL_LIBS})
+  find_package(Threads REQUIRED)
+  target_link_libraries(ed_vr_haptics PRIVATE Threads::Threads openvr_api PkgConfig::GLIB ${CMAKE_DL_LIBS})
   set_target_properties(ed_vr_haptics PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
   configure_file("${OPENVR_ROOT}/bin/linux64/libopenvr_api.so" libopenvr_api.so COPYONLY)
 endif()

@@ -2,6 +2,7 @@
 #ifndef ED_CROSSOVER_COMPAT
 #include "edtrace/seat.hpp"
 #include "edtrace/linux_controller_output.hpp"
+#include "edtrace/steam_controller.hpp"
 #endif
 #include "edtrace/restoration_runtime.hpp"
 #include "edtrace/control.hpp"
@@ -80,6 +81,7 @@ std::atomic<bool> trigger_bindings_loaded{false};
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
 #ifndef ED_CROSSOVER_COMPAT
 bool edup_next = false;
+std::atomic<unsigned> steam_motors{0};
 #endif
 #ifdef ED_VR_HAPTICS_MIRROR
 bool VrSessionFocused() noexcept {
@@ -154,7 +156,8 @@ bool IsEdupNext(const std::wstring& directory, HMODULE named, HMODULE system, Mo
   trust.dwStateAction = WTD_STATEACTION_VERIFY;
   GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
   bool recognized = false;
-  if (WinVerifyTrust(nullptr, &policy, &trust) == ERROR_SUCCESS) {
+  const auto status = WinVerifyTrust(nullptr, &policy, &trust);
+  if (status == ERROR_SUCCESS) {
     auto* data = WTHelperProvDataFromStateData(trust.hWVTStateData);
     auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
     auto* leaf = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
@@ -164,6 +167,10 @@ bool IsEdupNext(const std::wstring& directory, HMODULE named, HMODULE system, Mo
         CertGetNameStringW(leaf->pCert, CERT_NAME_ATTR_TYPE, 0, organization, publisher, std::size(publisher)) ==
             std::size(L"CharacterEcho LLC") && _wcsicmp(publisher, L"CharacterEcho LLC") == 0;
   }
+#ifdef EDUP_NEXT_DEV_SHA256
+  if (status == TRUST_E_NOSIGNATURE && GetProcAddress(local, "edo_XInputReady"))
+    recognized = Hash(Path(local)) == EDUP_NEXT_DEV_SHA256;
+#endif
   trust.dwStateAction = WTD_STATEACTION_CLOSE;
   WinVerifyTrust(nullptr, &policy, &trust);
   return recognized;
@@ -290,6 +297,8 @@ void SaveStatus() noexcept {
     } else if (routing.ffb_primary && routing.ffb_active) {
       active_output = "gameinput-ffb";
 #ifndef ED_CROSSOVER_COMPAT
+    } else if (steam_motors.load()) {
+      active_output = "steam-hid";
     } else if (const auto* stick_route = FlightStickRoute()) {
       active_output = stick_route;
     } else if (di_ffb.primary && di_ffb.active) {
@@ -448,6 +457,8 @@ struct ControllerRoutingLog {
   std::string previous;
   std::string selection;
   bool seat_connected = false;
+  bool steam_selected = false;
+  unsigned steam_errors[FeedbackRoutes::capacity]{}, steam_masks[FeedbackRoutes::capacity]{};
   unsigned outputs = 0;
   std::uint64_t active_since = 0, last_sample = 0;
 };
@@ -498,6 +509,12 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       route = "multi";
       reason = routing::paused ? "paused" : routing::context == 0 ? "ship" :
                routing::context == 1 ? "srv" : routing::context == 2 ? "on-foot" : "unknown-context";
+    } else if (log.steam_selected) {
+      const unsigned mask = snapshot.linux_output ? snapshot.linux_motors : log.steam_masks[0];
+      const unsigned error = snapshot.linux_output ? snapshot.linux_backend_error : log.steam_errors[0];
+      route = mask ? "steam-hid" : "inactive";
+      reason = mask ? "saved-controller-present" : error == 4 ? "steam-write-failed" : "steam-unavailable";
+      devices += " steam_motor_mask=" + std::to_string(mask) + " steam_error=" + std::to_string(error);
     } else if (snapshot.linux_output && snapshot.linux_motors) {
       route = snapshot.linux_direct_hid ? "linux-hid-four-motor" :
           snapshot.linux_motors == 15 ? "linux-sdl-four-motor" : "linux-sdl-two-motor";
@@ -583,14 +600,16 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       for (unsigned i = 0; i < routing::plan.count; ++i) {
         const auto& row = routing::plan.rows[i];
         const auto* model = FlightStickForId(row.id);
-        const char* kind = model ? model->id : IsLinuxControllerId(row.id) ? "linux-pad" : IsGameInputRumbleId(row.id) ? "gamepad" :
+        const char* kind = SteamMotorMask(row.id) ? row.id : model ? model->id : IsLinuxControllerId(row.id) ? "linux-pad" : IsGameInputRumbleId(row.id) ? "gamepad" :
                            IsDirectInputFfbId(row.id) ? "directinput-ffb" : "gameinput-ffb";
         entry += " output={row=" + std::to_string(i+1) + " type=" + kind;
         if (IsLinuxControllerId(row.id)) {
           const auto status = LinuxRouteStatus(i);
           entry += " motor_mask=" + std::to_string(status.motors) + " error=" + std::to_string(status.error) +
                    " direct_hid=" + std::to_string(status.direct_hid) + " timed_out=" + std::to_string(status.timed_out);
-        } else if (IsGameInputRumbleId(row.id)) entry += " connected=" + std::to_string(GameInputRouteConnected(i));
+        } else if (SteamMotorMask(row.id))
+          entry += " motor_mask=" + std::to_string(log.steam_masks[i]) + " error=" + std::to_string(log.steam_errors[i]);
+        else if (IsGameInputRumbleId(row.id)) entry += " connected=" + std::to_string(GameInputRouteConnected(i));
         else if (IsGameInputFfbId(row.id))
           entry += " active=" + std::to_string(snapshot.ffb_active) + " error=" + std::to_string(snapshot.ffb_error);
         else if (IsDirectInputFfbId(row.id))
@@ -651,6 +670,7 @@ DWORD WINAPI Run(void*) noexcept {
   ControllerRoutingLog controller_log;
 #ifndef ED_CROSSOVER_COMPAT
   seat::Output seat_output;
+  std::array<SteamControllerOutput,FeedbackRoutes::capacity> steam;
 #endif
   try {
     std::array<wchar_t, 32768> temporary{};
@@ -723,7 +743,7 @@ DWORD WINAPI Run(void*) noexcept {
       return changed;
     };
     sync_trigger_routing(config.trigger_handedness, true);
-    const std::string_view controller_id(config.controller_device.data());
+    const std::string controller_id(config.controller_device.data());
     std::string_view ffb_mirror_id(config.ffb_mirror_device.data());
 #ifdef ED_CROSSOVER_COMPAT
     constexpr bool multi = false;
@@ -756,6 +776,8 @@ DWORD WINAPI Run(void*) noexcept {
     if (flight_stick) controller_log.selection = std::string(" selected=") + flight_stick->id;
     else if (controller_id == "invalid") controller_log.selection = " selected=invalid";
     std::string_view multi_di;
+    controller_log.steam_selected = SteamMotorMask(controller_id) != 0;
+    if (controller_log.steam_selected) controller_log.selection = " selected=" + std::string(controller_id);
     bool multi_pads = false;
     bool single_gi_connected = false, single_di_connected = false;
     if (multi) {
@@ -764,14 +786,14 @@ DWORD WINAPI Run(void*) noexcept {
         const std::string_view id(routing::plan.rows[i].id);
         if (IsGameInputFfbId(id)) ffb_mirror_id = id;
         if (IsDirectInputFfbId(id)) multi_di = id;
-        if (const auto* stick = FlightStickForId(id)) flight_stick = stick;
+        if (const auto* stick = FlightStickForId(id); stick && !IsLinuxControllerId(id)) flight_stick = stick;
       }
     }
     const auto reload_motor_tuning = [&]() {
       routing::track_motors = false;
       routing::pad_levels = {};
       routing::pad_main = routing::pad_triggers = 1;
-      if (!multi && (controller_id == "auto" || IsGameInputRumbleId(controller_id) || IsLinuxControllerId(controller_id))) {
+      if (!multi && (controller_id == "auto" || SteamMotorMask(controller_id) || IsGameInputRumbleId(controller_id) || IsLinuxControllerId(controller_id))) {
         const auto section = L"Gamepad." + std::wstring(controller_id.begin(), controller_id.end());
         load_levels(routing::pad_levels, section, 4);
         const float strength = read_ini_percent(section, L"Strength", 100) * .01f;
@@ -781,7 +803,10 @@ DWORD WINAPI Run(void*) noexcept {
       if (multi) {
         for (unsigned i = 0; i < routing::plan.count; ++i) {
           const std::string_view id(routing::plan.rows[i].id);
-          if (IsGameInputRumbleId(id) || IsLinuxControllerId(id))
+          if (const auto* stick = FlightStickForId(id); stick && IsLinuxControllerId(id)) {
+            const std::string_view section(stick->section);
+            load_levels(routing::route_levels[i], std::wstring(section.begin(), section.end()), 1);
+          } else if (SteamMotorMask(id) || IsGameInputRumbleId(id) || IsLinuxControllerId(id))
             load_levels(routing::route_levels[i], L"Gamepad." + std::wstring(id.begin(), id.end()), 4);
         }
       }
@@ -1100,7 +1125,7 @@ DWORD WINAPI Run(void*) noexcept {
       if (multi) {
         XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
         if (linux_multi) {
-          multi_pads = PollLinuxRoutes(directory,seat_focused && !routing::paused);
+          multi_pads = PollLinuxRoutes(directory,seat_focused && !routing::paused,config);
         } else {
           GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
           if (use_dinput_ffb) DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
@@ -1111,6 +1136,24 @@ DWORD WINAPI Run(void*) noexcept {
       } else {
         single_gi_connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
         if (use_dinput_ffb) single_di_connected = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
+      }
+      if (!linux_multi && (multi || (controller_log.steam_selected && !IsLinuxControllerId(controller_id)))) {
+        for (unsigned i=0; i<(multi ? routing::plan.count : 1u); ++i) {
+          const auto id = multi ? std::string_view(routing::plan.rows[i].id) : controller_id;
+          if (!SteamMotorMask(id)) continue;
+          const auto mask = steam[i].Select(id);
+          controller_log.steam_masks[i] = mask;
+          controller_log.steam_errors[i] = steam[i].Error();
+          const bool active = mask && seat_focused && route_ready && !routing::paused;
+          if (multi) {
+            multi_pads |= mask != 0;
+            if (mask) steam[i].Apply(routing::PadOutput(routing::For(id),mask,routing::route_levels[i]), active ? 100 : 0);
+          } else {
+            single_gi_connected = mask != 0;
+            steam_motors = mask;
+            XInputOutputRefreshSteam(active ? &steam[i] : nullptr);
+          }
+        }
       }
       if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
       if (routing::trace.enabled) LogFeedback(controller_log,seat_profile,seat_ready,now);
@@ -1276,6 +1319,8 @@ DWORD WINAPI Run(void*) noexcept {
   GameInputOutputStop();
 #ifndef ED_CROSSOVER_COMPAT
   DInputFfbStop();
+  XInputOutputRefreshSteam(nullptr);
+  steam_motors = 0;
   FlightStickStop();
   StopLinuxRoutes();
   StopLinuxSeat();

@@ -4,6 +4,7 @@
 
 #include "edtrace/linux_controller_output.hpp"
 #include "edtrace/feedback_mix.hpp"
+#include "edtrace/flight_stick.hpp"
 #include "edtrace/mac_haptics.hpp"
 
 namespace edtrace {
@@ -81,6 +82,9 @@ struct LinuxRoute {
   std::uint64_t retry = 0;
   unsigned attempts = 0;
   bool running = false;
+  ComfortLimiter limiter;
+  std::uint64_t last_mix = 0;
+  float grip = 0;
 };
 LinuxRoute routes[FeedbackRoutes::capacity];
 
@@ -259,7 +263,7 @@ LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept { return c
 void PublishLinuxControllerOutput(HapticFrame frame) noexcept { controller.Publish(frame); }
 void StopLinuxControllerOutput() noexcept { controller.Stop(); }
 
-bool PollLinuxRoutes(const std::wstring& directory, bool active) {
+bool PollLinuxRoutes(const std::wstring& directory, bool active, const HapticsConfig& config) {
   const auto now = GetTickCount64();
   bool connected = false;
   for (unsigned i=0; i<routing::plan.count; ++i) {
@@ -274,7 +278,21 @@ bool PollLinuxRoutes(const std::wstring& directory, bool active) {
     }
     if (!route.running) continue;
     // Poll replies immediately, so stage this tick's mix before answering the companion.
-    if (route.status.motors)
+    if (const auto* stick = FlightStickForId(id)) {
+      const auto& profile = config.sticks[stick - kFlightStickModels];
+      if (active && route.status.motors && profile.enabled) {
+        const auto elapsed = static_cast<float>(now - route.last_mix);
+        const HapticFrame translated{0, TranslateStickMotor(profile.grip, routing::For(id), route.grip, elapsed)};
+        route.limiter.SetConfig(config.comfort);
+        route.grip = config.comfort.apply_to_native ? route.limiter.Apply({}, translated, now).high : translated.high;
+        route.last_mix = now;
+      } else {
+        route.grip = 0;
+        route.last_mix = 0;
+        route.limiter = {};
+      }
+      route.output.Publish({route.grip * routing::route_levels[i].gain(routing::context, 0)});
+    } else if (route.status.motors)
       route.output.Publish(routing::PadOutput(routing::For(id),route.status.motors,routing::route_levels[i]));
     route.status = route.output.Poll(active);
     if (route.status.timed_out) {

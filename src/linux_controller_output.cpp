@@ -2,7 +2,9 @@
 #include "edtrace/controller_choice.hpp"
 #include "edtrace/mac_haptics.hpp"
 #include "edtrace/sdl_controller.hpp"
+#include "edtrace/linux_ursa.hpp"
 #include "edtrace/seat.hpp"
+#include "edtrace/steam_controller.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -11,6 +13,7 @@
 #include <charconv>
 #include <chrono>
 #include <thread>
+#include <type_traits>
 
 namespace edtrace {
 namespace {
@@ -40,12 +43,12 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
   // polling alive. The Windows owner restarts a companion that stops polling.
   while (Milliseconds() - last_frame < 10000) {
     const auto now = Milliseconds();
-    if (now >= next_scan) {
-      motors = output.Select(selection);
-      if (output.DeviceEpoch() != last_epoch || !motors) {
-        output_failed = false;
-        last_epoch = output.DeviceEpoch();
-      }
+    if (now >= next_scan || output.DeviceEpoch() != last_epoch) {
+      output.Select(selection);
+      const auto epoch = output.DeviceEpoch();
+      motors = output.MotorMask();
+      if (epoch != last_epoch || !motors) output_failed = false;
+      last_epoch = epoch;
       next_scan = now + (motors ? 250 : retry);
     }
     macbridge::Message request{};
@@ -55,6 +58,9 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
     request.controllers = motors ? 1 : 0;
     request.motors = motors;
     request.error = !backend && !motors ? 2u : output_failed && motors ? 1u : 0u;
+    if constexpr (std::is_same_v<Device,SteamControllerOutput>) {
+      request.error = output.Error();
+    }
     request.device_epoch = output.DeviceEpoch();
     request.generation = output.DirectHid() ? kLinuxDirectHid : 0;
     const auto encoded = macbridge::Encode(request);
@@ -133,6 +139,14 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
   if (is_seat) {
     seat::Output seat_output;
     return Serve(channel.fd, selection, token, seat_output, true, 2000);
+  }
+  if (SteamMotorMask(selection)) {
+    SteamControllerOutput pad;
+    return Serve(channel.fd,selection,token,pad,true,100);
+  }
+  if (FlightStickForId(selection)) {
+    LinuxUrsaOutput stick;
+    return Serve(channel.fd, selection, token, stick, true, 500);
   }
   const bool backend = StartSdlControllerBackend();
   struct Quit {

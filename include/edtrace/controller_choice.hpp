@@ -38,13 +38,28 @@ inline bool ControllerHasPrefix(std::string_view id, std::string_view prefix) no
 
 inline const FlightStickModel* FlightStickForId(std::string_view id) noexcept {
   if (ControllerEqualsIgnoreCase(id, kWinwingAll.id)) return &kWinwingAll;
+  const bool native_linux = ControllerHasPrefix(id, kLinuxControllerPrefix);
+  if (native_linux) id.remove_prefix(kLinuxControllerPrefix.size());
   for (const auto& model : kFlightStickModels)
-    if (ControllerEqualsIgnoreCase(id, model.id)) return &model;
+    if ((!native_linux || model.ursaMinorStick()) && ControllerEqualsIgnoreCase(id, model.id)) return &model;
   return nullptr;
 }
 
+inline std::string_view SteamEndpoint(std::string_view id) noexcept {
+  if (ControllerHasPrefix(id, kLinuxControllerPrefix)) id.remove_prefix(kLinuxControllerPrefix.size());
+  if (!ControllerHasPrefix(id, "steam:") || id.size() != 28 || (id[6] != '2' && id[6] != '4') ||
+      id.substr(7, 3) != "130" || id[10] < '2' || id[10] > '5' || id[11] != ':') return {};
+  for (char c : id.substr(12))
+    if (!(c >= '0' && c <= '9') && !(ControllerLower(c) >= 'a' && ControllerLower(c) <= 'f')) return {};
+  return id.substr(7);
+}
+inline unsigned SteamMotorMask(std::string_view id) noexcept {
+  const auto endpoint = SteamEndpoint(id);
+  return endpoint.empty() ? 0 : id[id.size() - endpoint.size() - 1] == '4' ? 15 : 3;
+}
+
 inline bool IsControllerId(std::string_view id) noexcept {
-  if (ControllerEqualsIgnoreCase(id, "auto") || FlightStickForId(id)) return true;
+  if (ControllerEqualsIgnoreCase(id, "auto") || FlightStickForId(id) || SteamMotorMask(id)) return true;
   if (id.size() >= kControllerIdCapacity) return false;
   const auto colon = id.find(':');
   if (colon == id.npos) return false;

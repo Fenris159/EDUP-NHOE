@@ -776,10 +776,11 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     if (options.controller_device) {
         edtrace::FeedbackRoutes routes;
         const auto& id = *options.controller_device;
-        if (edtrace::FlightStickForId(id) || routes.Parse(id)) {
+        if (edtrace::SteamMotorMask(id) || edtrace::FlightStickForId(id) || routes.Parse(id)) {
             const bool viper = options.viper_group || edtrace::ControllerEqualsIgnoreCase(id, edtrace::kViperThrottleId) ||
                                routes.Find(edtrace::kViperThrottleId) >= 0;
-            const std::string minimum = routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id)
+            const bool native_hid = routes.count ? routes.NeedsNativeHid() : edtrace::FeedbackRoutes::NeedsNativeHid(id);
+            const std::string minimum = native_hid ? "0.19.2" : edtrace::IsLinuxControllerId(routes.count ? routes.rows[0].id : id)
                 ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
             if (parse_version(payload.version) < parse_version(minimum))
                 throw std::runtime_error("Select version " + minimum + " or newer to install this controller configuration.");

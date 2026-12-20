@@ -12,6 +12,7 @@ struct FlightStickModel {
   constexpr bool turtleBeach() const { return vendor == 0x10f5; }
   constexpr bool originalVelocityOne() const { return turtleBeach() && product == 0x7055; }
   constexpr bool winwing() const { return vendor == 0x4098; }
+  constexpr bool ursaMinorStick() const { return winwing() && product >= 0xbc27 && product <= 0xbc2c; }
   constexpr bool viperThrottle() const { return part == 0xb965; }
   constexpr bool pxn() const { return vendor == 0x11ff || vendor == 0x0079; }
   constexpr bool matches(unsigned vid, unsigned pid) const {

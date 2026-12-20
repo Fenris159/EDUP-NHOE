@@ -12,8 +12,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.19.1"
-MAC_COMPANION_VERSION = "0.19.1"
+VERSION = "0.19.2"
+MAC_COMPANION_VERSION = "0.19.2"
 PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 GAME_SHA256 = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"
 SDK = ROOT / "third_party/gameinput/4.0.306"
@@ -204,6 +204,8 @@ def check_release_inputs(windows, linux, gamepad, native_mac, allow_dirty=False)
         if not prov_path.is_file():
             raise ValueError(f"Missing link provenance stamp ({prov_path}); rebuild {binary.name} from {head}")
         prov = json.loads(prov_path.read_text())
+        if prov.get("edup_next_dev"):
+            raise ValueError(f"Development-only EDUP Next trust enabled for {binary}. Rebuild without EDUP_NEXT_DEVELOPMENT_DLL.")
         if prov.get("source_commit") != head:
             raise ValueError(f"Build provenance commit mismatch for {binary} ({prov.get('source_commit')} != {head})")
         if not allow_dirty and prov.get("source_dirty") is not False:

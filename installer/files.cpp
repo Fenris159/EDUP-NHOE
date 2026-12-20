@@ -122,12 +122,6 @@ bool linked(const fs::path& path) {
 #endif
 }
 
-bool recognized_game_process(std::string name) {
-    name = lower(name);
-    return name == "elitedangerous64.exe" || name == "edlaunch.exe" ||
-           name == "ed-vr-haptics" || name == "ed-vr-haptics.exe" || name == "min-ed-launcher";
-}
-
 #ifndef _WIN32
 bool running_pid(const fs::path& path) {
     std::ifstream stream(path);
@@ -493,7 +487,12 @@ Lock::~Lock() {
 #endif
 }
 
-std::string running_game() {
+std::string running_game(GameCheck check) {
+    const auto recognized_game_process = [check](std::string name) {
+        name = lower(name);
+        return name == "elitedangerous64.exe" || name == "ed-vr-haptics" || name == "ed-vr-haptics.exe" ||
+               (check == GameCheck::FileChange && (name == "edlaunch.exe" || name == "min-ed-launcher"));
+    };
 #ifdef _WIN32
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
@@ -532,8 +531,8 @@ bool steam_running(const fs::path& root) {
 #endif
 }
 
-void require_game_stopped() {
-    const auto process = running_game();
+void require_game_stopped(GameCheck check) {
+    const auto process = running_game(check);
     if (!process.empty()) {
         throw std::runtime_error("Close " + process + " and try again.");
     }

@@ -567,6 +567,11 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
         if (mode == Tune::Pad) {
             for (const char* key : {"Strength","MainMotors","TriggerMotors"}) {
                 Dial f{"Gamepad."+id,key,readable(key),100};
+                if (edtrace::SteamMotorMask(id)) {
+                    if (f.key == "MainMotors") f.label = "Grip rumble";
+                    if (f.key == "TriggerMotors") f.label = edtrace::SteamMotorMask(id) == 15
+                        ? "Trigger cues on trackpads" : "Trigger cues on grips";
+                }
                 f.missing_default = 100;
                 fields.push_back(std::move(f));
             }
@@ -611,6 +616,10 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
                     continue;
                 }
                 if (section == "Controller" || hardware != (mode == Tune::Hardware)) continue;
+#ifndef _WIN32
+                if (hardware && std::none_of(std::begin(edtrace::kFlightStickModels), std::end(edtrace::kFlightStickModels),
+                        [&](const auto& model) { return model.ursaMinorStick() && section == model.section; })) continue;
+#endif
                 const auto split = line.find('=');
                 const auto key = line.substr(0,split);
                 if (key == "MirrorDeviceId") continue;
@@ -637,10 +646,11 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
         }
     }
     if (mode != Tune::Seat) {
+        const auto* route_stick = mode == Tune::Route ? edtrace::FlightStickForId(id) : nullptr;
         for (const auto& model : edtrace::kFlightStickModels)
-            if (mode == Tune::Hardware || (mode == Tune::Route && id == model.id))
+            if (mode == Tune::Hardware || route_stick == &model)
                 t.motors[model.section].count = model.single() ? 1 : 2;
-        if (mode == Tune::Pad || (mode == Tune::Route && (edtrace::IsGameInputRumbleId(id) || edtrace::IsLinuxControllerId(id))))
+        if (mode == Tune::Pad || (mode == Tune::Route && !route_stick && (edtrace::SteamMotorMask(id) || edtrace::IsGameInputRumbleId(id) || edtrace::IsLinuxControllerId(id))))
             t.motors["Gamepad."+id].count = 4;
         std::vector<TuningSetting> settings;
         if (mode != Tune::Route)
@@ -746,7 +756,10 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     auto& t = app.tuning;
     const bool seat = t.mode == Tune::Seat;
     const bool throttle = stick && stick->winwing() && (!stick->single() || stick->viperThrottle());
-    const auto id = stick ? std::string(stick->id) : t.id;
+    auto id = stick ? std::string(stick->id) : t.id;
+#ifndef _WIN32
+    if (stick && stick->ursaMinorStick()) id.insert(0, edtrace::kLinuxControllerPrefix);
+#endif
     const auto& p = app.seat;
     const auto zones = seat_zones(p);
     const float s = app.scale;
@@ -762,12 +775,13 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     unsigned mask = 0;
     int matches = 0;
     for (const auto& c : app.controllers) {
-        if (c.id == id || (id == "auto" && (edtrace::IsGameInputRumbleId(c.id) || edtrace::IsLinuxControllerId(c.id)))) {
+        if (c.id == id || (id == "auto" && !edtrace::FlightStickForId(c.id) && !edtrace::SteamMotorMask(c.id) && (edtrace::IsGameInputRumbleId(c.id) || edtrace::IsLinuxControllerId(c.id)))) {
             mask = c.motors;
             ++matches;
         }
     }
-    if (matches != 1 || !mask) mask = 15;
+    const unsigned steam = edtrace::SteamMotorMask(id);
+    if (matches != 1 || !mask) mask = steam ? steam : 15;
     const auto pos = ImGui::GetCursorScreenPos();
     auto* draw = ImGui::GetWindowDrawList();
     const auto at = [&](float x,float y) { return ImVec2{pos.x+x*s,pos.y+y*s}; };
@@ -793,6 +807,17 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         box(78,9,56,76,14);
         box(66,20,12,25,4);
         draw->AddLine(at(85,61),at(125,61),edge,s*2);
+    } else if (steam) {
+        const ImVec2 shell[]{at(10,43),at(27,13),at(185,13),at(202,43),at(199,130),
+            at(185,152),at(163,150),at(134,110),at(78,110),at(49,150),at(27,152),at(13,130)};
+        draw->AddPolyline(shell,12,edge,ImDrawFlags_Closed,s*2);
+        for (float x : {43.f,169.f}) {
+            box(x-21,56,42,40,9);
+            draw->AddCircle(at(x<106 ? 79 : 133,42),13*s,edge,24,2*s);
+        }
+        draw->AddLine(at(29,33),at(49,33),edge,5*s);
+        draw->AddLine(at(39,23),at(39,43),edge,5*s);
+        for (auto pt : {at(173,24),at(173,42),at(164,33),at(182,33)}) draw->AddCircleFilled(pt,3*s,edge);
     } else {
         box(32,9,48,39,12);
         box(132,9,48,39,12);
@@ -809,6 +834,7 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         if (seat) return zones[m]=='P' ? "Seat pan" : zones[m]=='B' ? "Back" : zones[m]=='A' ? "Both zones" : "Off";
         if (throttle) return edit.count == 1 ? "Throttle" : m ? "Right throttle" : "Left throttle";
         if (stick) return !stick->single() && m==0 ? "Base" : "Grip";
+        if (steam && m>=2) return m==2 ? "Left trackpad" : "Right trackpad";
         constexpr const char* names[]{"Left grip","Right grip","Left trigger","Right trigger"};
         return names[m];
     };
@@ -837,6 +863,7 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         } else {
             x = i<2 ? (i ? 169 : 43) : (i==3 ? 156 : 56);
             y = i<2 ? 117 : 28;
+            if (steam) { x = i%2 ? 169 : 43; y = i<2 ? 124 : 76; }
             zone = !(mask & (1u<<i)) ? 0 : i<2 ? 1 : 2;
         }
         const auto center = at(x,y);
@@ -905,7 +932,7 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
                 test.gain = std::max(1, (t.fields[0].value*level+50)/100);
                 if (test.model >= edtrace::seat::ShakeKit) test.hz = t.fields[1].value;
                 app.run("Testing motor…",[test,m]() -> Finish {
-                    require_game_stopped();
+                    require_game_stopped(GameCheck::TestPulse);
                     if (!edtrace::seat::Output{}.Test(test,m,seat_digest))
                         throw std::runtime_error("Seat unavailable. Check the connection and refresh.");
                     return [](App& a) { a.status_line="Seat pulse sent."; };
@@ -1557,7 +1584,7 @@ void seat_section(App& app) {
                 ImGui::SameLine();
                 if (ImGui::Button("Test")) {
                     app.run("Sending a short seat pulse…", [profile=p,i]() -> Finish {
-                        require_game_stopped();
+                        require_game_stopped(GameCheck::TestPulse);
                         if (!Output{}.Test(profile,i,seat_digest))
                             throw std::runtime_error("Seat output unavailable. Close competing apps, check power and refresh.");
                         return [](App& a) { a.status_line = "Test pulse sent. Check where you felt it before saving."; };
@@ -1573,20 +1600,29 @@ void seat_section(App& app) {
 
 void controller_section(App& app) {
     heading("Controller output");
-#ifdef _WIN32
-    if (ImGui::GetContentRegionAvail().x > 380*app.scale) ImGui::SameLine();
-    ImGui::BeginDisabled(app.job.valid());
-    if (ImGui::Button("Hardware profiles"))
-        open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",app.controller_id);
-    ImGui::EndDisabled();
+    const auto* profile = &app.controller_id;
+#ifndef _WIN32
+    if (!edtrace::IsLinuxControllerId(*profile) || !edtrace::FlightStickForId(*profile)) {
+        profile = nullptr;
+        for (const auto& c : app.controllers)
+            if (edtrace::FlightStickForId(c.id)) { profile = &c.id; break; }
+    }
 #endif
+    if (profile) {
+        if (ImGui::GetContentRegionAvail().x > 380*app.scale) ImGui::SameLine();
+        ImGui::BeginDisabled(app.job.valid());
+        if (ImGui::Button("Hardware profiles"))
+            open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",*profile);
+        ImGui::EndDisabled();
+    }
     auto refresh = [&] {
         app.controllers_scanned = true;
         app.detailed_logging = detailed_device_logging();
         app.run("Detecting connected game controllers…",
                 [file = app.package, hash = app.package_hash, versions = app.device_versions()]() -> Finish {
             auto found = controllers(file, hash, versions);
-            return [found = std::move(found)](App& a) mutable {
+            return [found = std::move(found), notice = hid_notice()](App& a) mutable {
+                a.hid = notice;
                 a.controllers = std::move(found);
                 if (a.controllers.empty()) {
                     a.status_line = "Connect a controller with vibration support, then choose Refresh.";
@@ -1668,6 +1704,7 @@ void controller_section(App& app) {
     const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 90 * app.scale);
     if (ImGui::Button("Refresh")) refresh();
+    if (app.hid) muted_wrapped(*app.hid);
     if (ImGui::Checkbox("Detailed device logging (24 hours)", &app.detailed_logging)) {
         auto diagnostics = find_diagnostics(app.target);
 #ifndef _WIN32
@@ -1729,6 +1766,8 @@ void controller_section(App& app) {
         if (ImGui::Button("Select all compatible")) {
             for (const auto& c : app.controllers)
                 if (edtrace::FlightStickForId(c.id)) routes.Add(c.id);
+            for (const auto& c : app.controllers)
+                if (edtrace::SteamMotorMask(c.id) == 3) routes.Add(c.id);
             for (const auto& c : app.controllers) routes.Add(c.id);
         }
         ImGui::SameLine();
@@ -1806,10 +1845,13 @@ void controller_section(App& app) {
         if (!routes.count) muted_wrapped("Select devices to set their vibration levels.");
         if (!app.effects) {
             ImGui::BeginDisabled(!routes.count);
+            const bool linux_pads_only = routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id) &&
+                std::none_of(routes.rows, routes.rows + routes.count, [](const auto& row) { return edtrace::FlightStickForId(row.id); });
             if (ImGui::Button("Flight / walking")) {
                 for (unsigned i = 0; i < routes.count; ++i) {
                     auto& row = routes.rows[i];
-                    const bool pad = edtrace::IsLinuxControllerId(row.id) ? i != 0 : edtrace::IsGameInputRumbleId(row.id);
+                    const bool pad = linux_pads_only ? i != 0 : !edtrace::FlightStickForId(row.id) &&
+                        (edtrace::SteamMotorMask(row.id) || edtrace::IsLinuxControllerId(row.id) || edtrace::IsGameInputRumbleId(row.id));
                     row.gain[0] = pad ? 0 : 100;
                     row.gain[1] = row.gain[2] = pad ? 100 : 0;
                 }
@@ -1818,7 +1860,7 @@ void controller_section(App& app) {
             if (ImGui::Button("All activities"))
                 for (unsigned i = 0; i < routes.count; ++i) std::fill_n(routes.rows[i].gain, 3, 100);
             ImGui::EndDisabled();
-            if ((routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id)) ||
+            if (linux_pads_only ||
                 (!routes.count && !app.controllers.empty() && edtrace::IsLinuxControllerId(app.controllers.front().id)))
                 muted_wrapped("Flight / walking assigns the first selected device to flight and the others to SRV and on-foot play.");
             else muted_wrapped("Flight / walking waits for Elite to report your activity. Pads handle SRV and on-foot play.");
@@ -1841,7 +1883,10 @@ void controller_section(App& app) {
         }
         if (ImGui::GetItemRectMax().x + ImGui::GetFrameHeightWithSpacing() < ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x)
             ImGui::SameLine();
-        const bool invalid_id = app.controller_id == "invalid";
+        bool invalid_id = app.controller_id == "invalid";
+#ifndef _WIN32
+        invalid_id |= app.controller_id != "auto" && !edtrace::IsLinuxControllerId(app.controller_id);
+#endif
         ImGui::BeginDisabled(invalid_id);
         if (gear("Tune selected output")) {
             const auto& id = app.controller_id;
@@ -1857,7 +1902,8 @@ void controller_section(App& app) {
         });
         const bool can_test = available || (app.controller_id == "auto" && has_rumble);
 #else
-        const bool can_test = available || (app.controller_id == "auto" && app.controllers.size() == 1);
+        const bool can_test = available || (app.controller_id == "auto" &&
+            std::count_if(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return !edtrace::FlightStickForId(c.id) && !edtrace::SteamMotorMask(c.id); }) == 1);
 #endif
 #ifdef _WIN32
         if (const auto* model = edtrace::FlightStickForId(app.controller_id)) {
@@ -1870,12 +1916,18 @@ void controller_section(App& app) {
         ImGui::EndDisabled();
         if (ImGui::GetContentRegionAvail().x >= 415 * app.scale) ImGui::SameLine();
     }
+    if (!app.multi && edtrace::SteamMotorMask(app.controller_id))
+        muted_wrapped(edtrace::SteamMotorMask(app.controller_id)==15
+            ? "Trigger cues pulse the trackpads. Choose Native HID for grip rumble only."
+            : "Grip rumble only. For a controller paired to Steam Frame instead of this PC, try Automatic.");
     const bool viper = app.multi ? app.routes.Find(edtrace::kViperThrottleId) >= 0 :
         app.controller_id == edtrace::kViperThrottleId || (app.controller_id == edtrace::kWinwingAll.id &&
         std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return c.id == edtrace::kViperThrottleId; }));
-    const bool linux_routes = app.multi && app.routes.count && edtrace::IsLinuxControllerId(app.routes.rows[0].id);
-    const std::string minimum = linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
-    const bool needs_upgrade = (app.multi || edtrace::FlightStickForId(app.controller_id)) &&
+    const bool linux_routes = app.multi ? app.routes.count && edtrace::IsLinuxControllerId(app.routes.rows[0].id)
+                                        : edtrace::IsLinuxControllerId(app.controller_id);
+    const bool native_hid = app.multi ? app.routes.NeedsNativeHid() : edtrace::FeedbackRoutes::NeedsNativeHid(app.controller_id);
+    const std::string minimum = native_hid ? "0.19.2" : linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
+    const bool needs_upgrade = (native_hid || app.multi || edtrace::FlightStickForId(app.controller_id)) &&
         (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
                          (app.multi ? !app.routes.count : app.controller_id != "auto" && !available));

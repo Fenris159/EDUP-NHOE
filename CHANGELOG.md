@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.2
+
+- Add native Steam Controller (2026) grip rumble and optional trigger cues on the trackpads for Windows and Linux/Proton, with per-activity tuning, receiver slot detection and multi-device routing.
+- Forward single-device Steam Controller pulses as they arrive on Windows. Check wireless slots during discovery and sustained idle, and retry transient Linux motor writes, including stops.
+- Add Linux/Proton support for all six left and right WINWING URSA MINOR 32, Fighter and Space sticks. Improve Windows HID output validation for WINWING and PXN devices ([#9](https://github.com/Fenris159/EDUP-NHOE/issues/9)).
+- Allow controller and seat tests with the launcher open. Keep file changes locked while it runs and queue new device selections when the installed mod needs updating.
+- Allow local development builds to trust a specifically configured EDUP Next DLL by its SHA-256 digest. Release packaging rejects binaries built with this development setting. Public builds retain publisher verification.
+
 ## 0.19.1
 
 - **Haptic seat & multi-device timing parity:**

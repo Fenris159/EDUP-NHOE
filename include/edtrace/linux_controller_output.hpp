@@ -16,7 +16,8 @@ struct LinuxControllerStatus {
   bool timed_out = false, direct_hid = false, polled = false;
 };
 LinuxControllerStatus PollLinuxSeat(bool wanted) noexcept;
-bool PollLinuxRoutes(const std::wstring& directory, bool active);
+struct HapticsConfig;
+bool PollLinuxRoutes(const std::wstring& directory, bool active, const HapticsConfig& config);
 LinuxControllerStatus LinuxRouteStatus(unsigned index) noexcept;
 void StopLinuxRoutes() noexcept;
 LinuxControllerStatus PollLinuxControllerOutput(bool active) noexcept;

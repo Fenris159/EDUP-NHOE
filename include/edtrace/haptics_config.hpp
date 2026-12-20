@@ -208,7 +208,7 @@ struct HapticsConfig {
       if (model.winwing() && !model.single()) {
         profiles[i].base = {{1, 0.3f, 1, 0}, 15};
         profiles[i].grip = {{0.3f, 1, 0, 1}, 10};
-      } else if (model.winwing() && model.product >= 0xbc27 && model.product <= 0xbc2c) {
+      } else if (model.ursaMinorStick()) {
         const bool left = model.product % 2 != 0;
         profiles[i].grip.weights = {0.8f, 1, left ? 1.0f : 0.0f, left ? 0.0f : 1.0f};
       }

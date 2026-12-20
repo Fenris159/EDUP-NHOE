@@ -183,15 +183,20 @@ Identity HostIdentity(int index) {
   return error ? Identity{} : SysfsIdentity(device);
 }
 
-std::string Id(unsigned vendor, unsigned product, std::string_view identity) {
+std::string Id(unsigned vendor, unsigned product, std::string_view identity, bool legacy_address) {
   if (identity.empty()) return {};
-  if (identity.rfind("address:", 0) == 0) return EncodeControllerId(kLinuxControllerPrefix, identity);
+  // Keep Valve IDs visible to the native/SDL duplicate guard, but resolve old address-only selections.
+  const bool steam = vendor == 0x28de && (product == 0x11ff || (product >= 0x1302 && product <= 0x1305));
+  if ((!steam || legacy_address) && identity.rfind("address:", 0) == 0)
+    return EncodeControllerId(kLinuxControllerPrefix, identity);
   return EncodeControllerId(kLinuxControllerPrefix,
     std::to_string(vendor) + "/" + std::to_string(product) + "/" + std::string(identity));
 }
 
 bool CouldMatchSerial(std::string_view id, unsigned vendor, unsigned product) {
   return id.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0 ||
+    id.rfind(EncodeControllerId(kLinuxControllerPrefix,
+        std::to_string(vendor) + "/" + std::to_string(product) + "/address:"), 0) == 0 ||
     id.rfind(EncodeControllerId(kLinuxControllerPrefix,
         std::to_string(vendor) + "/" + std::to_string(product) + "/serial:"), 0) == 0;
 }
@@ -201,12 +206,14 @@ void Enumerate(std::string_view wanted, Visit visit) {
   if (!Sdl().Available()) return;
   Sdl().Update();
   const int count = Sdl().Count();
+  const bool legacy_address = wanted.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0;
   for (int i = 0; i < count; ++i) {
     if (!Sdl().Mapped(i)) continue;
     const auto vendor = Sdl().DeviceVendor(i), product = Sdl().DeviceProduct(i);
+    if (vendor == 0x4098 && product >= 0xbc27 && product <= 0xbc2c) continue;
     const auto kernel = HostIdentity(i);
-    auto id = Id(vendor, product, kernel.primary);
-    const auto previous = Id(vendor, product, kernel.previous);
+    auto id = Id(vendor, product, kernel.primary, legacy_address);
+    const auto previous = Id(vendor, product, kernel.previous, legacy_address);
     const auto instance = Sdl().Instance(i);
     if (wanted.empty() && !id.empty()) {
       visit(i, instance, Pad(nullptr, Sdl().Close), id);
@@ -220,13 +227,12 @@ void Enumerate(std::string_view wanted, Visit visit) {
       // Old selections could use SDL's serial in place of the sysfs identity.
       // With current SDL, known nonmatching addresses never need opening.
       if (!CouldMatchSerial(wanted, vendor, product) ||
-          (kernel.primary.rfind("address:", 0) == 0 &&
-           wanted.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0)) continue;
+          (kernel.primary.rfind("address:", 0) == 0 && legacy_address)) continue;
     }
     Pad pad(Sdl().Open(i), Sdl().Close);
     if (!pad) continue;
     const char* serial = Sdl().Serial(pad.get());
-    const auto legacy = serial ? Id(Sdl().Vendor(pad.get()), Sdl().Product(pad.get()), SerialIdentity(serial)) : "";
+    const auto legacy = serial ? Id(Sdl().Vendor(pad.get()), Sdl().Product(pad.get()), SerialIdentity(serial), legacy_address) : "";
     if (id.empty()) id = legacy;
     if (!id.empty() && (wanted.empty() || wanted == id || wanted == legacy))
       visit(i, instance, std::move(pad), id);

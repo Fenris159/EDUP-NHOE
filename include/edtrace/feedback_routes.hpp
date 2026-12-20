@@ -16,6 +16,13 @@ struct FeedbackRoutes {
   FeedbackRoute rows[capacity]{};
   unsigned count = 0;
 
+  static bool NeedsNativeHid(std::string_view id) {
+    return SteamMotorMask(id) || (IsLinuxControllerId(id) && FlightStickForId(id));
+  }
+  bool NeedsNativeHid() const {
+    for (unsigned i = 0; i < count; ++i) if (NeedsNativeHid(rows[i].id)) return true;
+    return false;
+  }
   int Find(std::string_view id) const {
     for (unsigned i = 0; i < count; ++i) if (ControllerEqualsIgnoreCase(id, rows[i].id)) return static_cast<int>(i);
     return -1;
@@ -24,10 +31,23 @@ struct FeedbackRoutes {
     if (count == capacity || id.size() >= kControllerIdCapacity || Find(id) >= 0) return false;
     const auto* stick = FlightStickForId(id);
     const bool linux_pad = IsLinuxControllerId(id);
-    if ((!stick && !linux_pad && !IsGameInputRumbleId(id) && !IsFfbControllerId(id)) || stick == &kWinwingAll) return false;
+    if ((!stick && !linux_pad && !SteamMotorMask(id) && !IsGameInputRumbleId(id) && !IsFfbControllerId(id)) || stick == &kWinwingAll) return false;
     if (count && IsLinuxControllerId(rows[0].id) != linux_pad) return false;
     for (unsigned i = 0; i < count; ++i) {
       std::string_view other(rows[i].id);
+      if (SteamMotorMask(id) || SteamMotorMask(other)) {
+        const auto peer = SteamMotorMask(id) ? other : id;
+        if (SteamMotorMask(peer) && ControllerEqualsIgnoreCase(SteamEndpoint(id), SteamEndpoint(other))) return false;
+        if (IsLinuxControllerId(peer) && !SteamMotorMask(peer)) {
+          for (auto pid : {0x11ff,0x1302,0x1303,0x1304,0x1305}) {
+            const auto prefix = EncodeControllerId(kLinuxControllerPrefix, std::to_string(0x28de)+"/"+std::to_string(pid)+"/");
+            if (ControllerHasPrefix(peer,prefix)) return false;
+          }
+        }
+        std::uint16_t vendor{}, product{};
+        if (ExtractControllerVidPid(peer, vendor, product) && vendor == 0x28de &&
+            (product == 0x11ff || (product >= 0x1302 && product <= 0x1305))) return false;
+      }
       if ((IsDirectInputFfbId(id) && IsDirectInputFfbId(other)) ||
           (IsGameInputFfbId(id) && IsGameInputFfbId(other))) return false;
       if (!stick && !FlightStickForId(other) && ControllerEqualsIgnoreCase(id.substr(id.find(':')+1), other.substr(other.find(':')+1))) return false;

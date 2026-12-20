@@ -14,15 +14,18 @@ Use a single controller, or [combine multiple controllers](#fly-with-a-stick-and
 | --- | --- | --- |
 | **Xbox Elite Series 2** | Windows and Linux/Proton | [Four separate motors](docs/FOUR-MOTOR-RESTORATION.md) for grips and triggers. All four motors responded separately in a diagnostic test. |
 | **Xbox Series X\|S and Xbox One S controllers** | Windows and Linux/Proton | Grip rumble and independent triggers where available. Bluetooth support is expected on Proton with a matching xpadneo profile. |
+| **Steam Controller (2026)** | Windows and Linux/Proton | Experimental native grip rumble and optional trackpad pulses for trigger cues when connected directly to the PC. |
 | **[GameSir Nova Lite 2](https://gamesir.com/support/manuals/gamesir-nova-lite-2-controller)** | PC | A player reported working vibration with NHOE. |
 | **Other GameInput and XInput gamepads** | Windows and Linux/Proton | XInput provides two-motor rumble. GameInput can also drive exposed trigger motors. |
 | **Xbox-compatible gamepads** | [macOS/CrossOver](docs/INSTALL-MAC.txt) | Two-motor XInput fallback. Four-motor feedback is expected when the Core Haptics companion detects all four actuators. |
 | **Valve Index, Vive and Oculus Touch controllers** | SteamVR on Windows and Linux/Proton | Expect per-hand vibration. Oculus Touch can also use the native Meta runtime on Windows. |
 | **OpenXR controllers, including Touch Pro** | [OpenXR on Windows and Linux](docs/OPENXR.txt) | Expect per-hand vibration, with separate triggers when Elite exposes the Touch Pro profile and trigger outputs. |
 
-### Windows flight controls
+### Flight controls
 
-**Expected support in 0.19.1** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+Windows supports the profiles below. Linux/Proton also supports the left and right **URSA MINOR 32, Fighter and Space** sticks.
+
+**Expected support in 0.19.2** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
 
 | Hardware | Models with profiles | Before testing |
 | --- | --- | --- |

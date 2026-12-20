@@ -88,6 +88,32 @@ StickScan current;
 std::future<StickScan> pending_scan;
 bool discard_scan = false;
 
+NTSTATUS ValidateReport(const FlightStickModel& model, HIDP_REPORT_TYPE type,
+                        const HIDP_CAPS& caps, PHIDP_PREPARSED_DATA data) {
+  const bool input = type == HidP_Input;
+  const USHORT bytes = input ? caps.InputReportByteLength : caps.OutputReportByteLength;
+  char report[max_report_size]{};
+  const auto rc = HidP_InitializeReportForID(type, model.report_id, data, report, bytes);
+  // Some drivers initialize only the controls ID even when the command array is advertised.
+  if (rc != HIDP_STATUS_REPORT_DOES_NOT_EXIST || (!model.winwing() && !model.pxn())) return rc;
+  const USHORT expected = input ? caps.NumberInputValueCaps : caps.NumberOutputValueCaps;
+  if (!expected || (!input && (caps.NumberOutputButtonCaps || (model.part != 0xb910 && expected != 1)))) return rc;
+  std::vector<HIDP_VALUE_CAPS> values(expected);
+  USHORT count = expected;
+  if (HidP_GetValueCaps(type, values.data(), &count, data) != HIDP_STATUS_SUCCESS || count != expected) return rc;
+  bool found = false;
+  for (const auto& value : values) {
+    if (value.ReportID != model.report_id) continue;
+    if (found || value.BitSize != 8 || value.ReportCount >= bytes) return rc;
+    // The ViperAce reply shares the input buffer with longer joystick reports.
+    // On the 32 throttle the LCD can set a larger output maximum than the motor array.
+    if (input ? value.ReportCount < 10 :
+        value.ReportCount + 1 != bytes && !(model.part == 0xb910 && value.ReportCount == 13)) return rc;
+    found = true;
+  }
+  return found ? HIDP_STATUS_SUCCESS : rc;
+}
+
 bool ViperDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const char*& detail) {
   wchar_t path[1024]{};
   UINT length = 1024;
@@ -101,14 +127,13 @@ bool ViperDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const
   attr.Size = sizeof(attr);
   PHIDP_PREPARSED_DATA data = nullptr;
   HIDP_CAPS caps{};
-  char report[max_report_size]{};
   const bool supported = can_query && HidD_GetAttributes(file, &attr) &&
       attr.VendorID == model.vendor && attr.ProductID == product &&
       HidD_GetPreparsedData(file, &data) && HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS &&
       MatchesUsage(model, caps.UsagePage, caps.Usage) && caps.OutputReportByteLength == model.report_size &&
-      caps.InputReportByteLength >= 11 && caps.InputReportByteLength <= sizeof(report) &&
-      HidP_InitializeReportForID(HidP_Output, model.report_id, data, report, caps.OutputReportByteLength) == HIDP_STATUS_SUCCESS &&
-      HidP_InitializeReportForID(HidP_Input, model.report_id, data, report, caps.InputReportByteLength) == HIDP_STATUS_SUCCESS;
+      caps.InputReportByteLength >= 11 && caps.InputReportByteLength <= max_report_size &&
+      ValidateReport(model, HidP_Output, caps, data) == HIDP_STATUS_SUCCESS &&
+      ValidateReport(model, HidP_Input, caps, data) == HIDP_STATUS_SUCCESS;
   if (data) HidD_FreePreparsedData(data);
   bool replied = false;
   const bool detected = supported && QueryThrottle(file, model, caps.InputReportByteLength, replied);
@@ -308,7 +333,6 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   attr.Size = sizeof(attr);
   PHIDP_PREPARSED_DATA data = nullptr;
   HIDP_CAPS caps{};
-  char report[max_report_size]{};
   Output out;
   if (!HidD_GetAttributes(file, &attr))
     diagnostic = {"attributes-failed", GetLastError()};
@@ -334,8 +358,7 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
       out = {file, caps.OutputReportByteLength, id};
     else
       diagnostic = {"output-value-mismatch"};
-  } else if (const auto rc = HidP_InitializeReportForID(HidP_Output, model.report_id, data, report,
-                                                       caps.OutputReportByteLength); rc != HIDP_STATUS_SUCCESS)
+  } else if (const auto rc = ValidateReport(model, HidP_Output, caps, data); rc != HIDP_STATUS_SUCCESS)
     diagnostic = {"output-id-failed", static_cast<DWORD>(rc)};
   else
     out = {file, caps.OutputReportByteLength, model.report_id};
@@ -393,15 +416,6 @@ bool WriteMotors(Output out, const FlightStickModel& model, BYTE base, BYTE grip
   report[2] = 2;
   report[3] = grip;
   return WriteReport(file, report, model.report_size) && first;
-}
-
-float Translate(const MotorProfile& motor, HapticFrame frame, float previous, float elapsed) noexcept {
-  const auto& w = motor.weights;
-  const float target = motor.gain * std::max({frame.low * w.low, frame.high * w.high,
-                                             frame.left * w.left, frame.right * w.right});
-  if (!(target > 0)) return 0;
-  const float alpha = motor.smoothing_ms > 0 ? 1 - std::exp(-elapsed / motor.smoothing_ms) : 1;
-  return std::min(motor.maximum, std::max(motor.minimum, previous + alpha * (target - previous)));
 }
 
 struct StickState {
@@ -637,8 +651,8 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     auto& levels = state.levels;
     const bool running = HapticNonzero(levels);
     state.limiter.SetConfig(config.comfort);
-    const HapticFrame translated{model.single() ? 0.0f : Translate(profile.base, source, levels.low, elapsed),
-                                 Translate(profile.grip, source, levels.high, elapsed)};
+    const HapticFrame translated{model.single() ? 0.0f : TranslateStickMotor(profile.base, source, levels.low, elapsed),
+                                 TranslateStickMotor(profile.grip, source, levels.high, elapsed)};
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
     if (running || HapticNonzero(levels)) {

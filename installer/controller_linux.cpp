@@ -1,5 +1,7 @@
 #include "controller.hpp"
+#include "edtrace/steam_controller.hpp"
 #include "edtrace/sdl_controller.hpp"
+#include "edtrace/linux_ursa.hpp"
 #include <SDL.h>
 #include <chrono>
 #include <ctime>
@@ -53,20 +55,40 @@ static void log_devices(const std::string& action, std::string_view versions) no
 
 std::vector<edtrace::ControllerChoice> controllers(const fs::path&, std::string_view, std::string_view versions) {
     auto result = edtrace::SdlControllers();
-    auto summary = "scan controllers=" + std::to_string(result.size());
+    std::string diagnostics;
+    edtrace::AppendSteamControllers(result, diagnostics);
+    edtrace::AppendLinuxUrsaSticks(result, diagnostics);
+    auto summary = "scan controllers=" + std::to_string(result.size()) + diagnostics;
     if (detailed_device_logging()) for (const auto& pad : result)
         summary += " output={name=" + pad.name + " motor_mask=" + std::to_string(pad.motors) + "}";
     log_devices(summary, versions);
     return result;
 }
 ControllerTestResult test_controller(const fs::path&, std::string_view, std::string_view id, std::string_view versions, int motor, float gain) try {
-    require_game_stopped();
+    require_game_stopped(GameCheck::TestPulse);
+    if (edtrace::SteamMotorMask(id)) {
+        const auto motors = edtrace::TestSteamController(id,motor,gain);
+        if (!motors) throw std::runtime_error("Steam Controller unavailable or HID output rejected. Check the connection and refresh.");
+        log_devices("test-sent id=" + std::string(id) + " motor_mask=" + std::to_string(motors), versions);
+        return {std::string(id),motors};
+    }
     std::string target(id);
     if (id == "auto") {
         const auto found = edtrace::SdlControllers();
         if (found.empty()) throw std::runtime_error("No connected controller found. Refresh the list.");
         if (found.size() != 1) throw std::runtime_error("Multiple controllers found. Select one from the list to test vibration.");
         target = found.front().id;
+    }
+    if (edtrace::IsLinuxControllerId(target) && edtrace::FlightStickForId(target)) {
+        edtrace::LinuxUrsaOutput stick;
+        if (!stick.Select(target)) throw std::runtime_error("Check the WINWING connection and USB hidraw write access.");
+        if (motor > 0) throw std::runtime_error("This stick has one grip motor.");
+        if (!stick.Apply({edtrace::HapticUnit(gain) * (110.f / 255.f)}, 240))
+            throw std::runtime_error("The WINWING grip rejected the vibration test.");
+        SDL_Delay(240);
+        if (!stick.Apply({}, 0)) throw std::runtime_error("Could not stop the WINWING vibration test.");
+        log_devices("test-sent id=" + target + " motor_mask=1", versions);
+        return {std::move(target), 1};
     }
     edtrace::SdlOutput output;
     if (!output.Select(target)) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");

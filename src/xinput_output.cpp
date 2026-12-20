@@ -6,6 +6,7 @@
 #ifndef ED_CROSSOVER_COMPAT
 #include "edtrace/dinput_ffb.hpp"
 #include "edtrace/flight_stick.hpp"
+#include "edtrace/steam_controller.hpp"
 #endif
 #include "edtrace/authored_triggers.hpp"
 #include "MinHook.h"
@@ -203,6 +204,15 @@ DWORD ServiceShutdown() noexcept {
   SetLastError(outgoing); return result;
 }
 
+#ifndef ED_CROSSOVER_COMPAT
+// Protected by mixer_lock. Push changes immediately and refresh sustained effects on the control tick.
+SteamControllerOutput* steam_pad = nullptr;
+void PublishSteam(HapticFrame frame) {
+  if (steam_pad) steam_pad->Apply(routing::PadOutput(frame, steam_pad->MotorMask(), routing::pad_levels,
+                                                   routing::pad_main, routing::pad_triggers), 100);
+}
+#endif
+
 DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
   const DWORD incoming = GetLastError();
   if (selected_request_known) {
@@ -233,7 +243,7 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
       }
       if (!routing::enabled.load()) GameInputOutputPublishFfb(frame);
 #ifndef ED_CROSSOVER_COMPAT
-      if (!routing::enabled.load()) { DInputFfbPublish(frame); FlightStickPublish(frame); }
+      if (!routing::enabled.load()) { DInputFfbPublish(frame); FlightStickPublish(frame); PublishSteam(frame); }
 #endif
     }
     // Independent outputs consume the unattenuated frame. GameInputOutputSubmit
@@ -566,11 +576,23 @@ XInputOutputStats XInputOutputGetStats() noexcept {
   return {error.load(), installed.load(std::memory_order_acquire), ready.load(std::memory_order_acquire), calls.load(), wwise_calls.load(),
           runtime_calls.load(), runtime_nonzero_calls.load(), runtime_last_result.load()};
 }
-HapticFrame XInputOutputLastMix() noexcept {
-  AcquireSRWLockShared(&mixer_lock);
-  HapticFrame frame = last_dispatched_valid && ready.load() ?
+static HapticFrame LastMixLocked() noexcept {
+  return last_dispatched_valid && ready.load() ?
       HapticFrame{last_dispatched_main.wLeftMotorSpeed/65535.f, last_dispatched_main.wRightMotorSpeed/65535.f,
                   last_dispatched_left,last_dispatched_right} : HapticFrame{};
+}
+#ifndef ED_CROSSOVER_COMPAT
+void XInputOutputRefreshSteam(SteamControllerOutput* pad) noexcept {
+  AcquireSRWLockExclusive(&mixer_lock);
+  if (steam_pad && !pad) steam_pad->Apply({}, 0);
+  steam_pad = pad;
+  if (pad) PublishSteam(LastMixLocked());
+  ReleaseSRWLockExclusive(&mixer_lock);
+}
+#endif
+HapticFrame XInputOutputLastMix() noexcept {
+  AcquireSRWLockShared(&mixer_lock);
+  auto frame = LastMixLocked();
   ReleaseSRWLockShared(&mixer_lock);
   if (!routing::enabled.load(std::memory_order_relaxed) &&
       (routing::pad_main != 1 || routing::pad_triggers != 1 || routing::track_motors)) {

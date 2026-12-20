@@ -93,7 +93,7 @@ constexpr char tuning_defaults[] = R"INI(@tuning_defaults@)INI";
 ]=] @ONLY)
 
 set(IMGUI "${imgui_SOURCE_DIR}")
-add_library(installer_ui STATIC ui.cpp ../src/seat.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
+add_library(installer_ui STATIC ui.cpp ../src/steam_controller.cpp ../src/seat.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
   "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"
   "${FONT_OUTPUT}/installer_fonts.hpp")
 target_include_directories(installer_ui PRIVATE "${IMGUI}" "${FONT_OUTPUT}")
@@ -142,9 +142,11 @@ else()
 inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_guide@)EDUP_GUIDE";
 ]=] @ONLY)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18 gio-2.0)
+  target_sources(installer_core PRIVATE ../src/linux_ursa.cpp)
   target_sources(installer_ui PRIVATE ui_linux.cpp controller_linux.cpp ../src/seat_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
     "${IMGUI}/backends/imgui_impl_sdl2.cpp" "${IMGUI}/backends/imgui_impl_sdlrenderer2.cpp")
-  target_link_libraries(installer_ui PRIVATE PkgConfig::SDL ${CMAKE_DL_LIBS})
+  find_package(Threads REQUIRED)
+  target_link_libraries(installer_ui PRIVATE Threads::Threads PkgConfig::SDL ${CMAKE_DL_LIBS})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(edup-nhoe-installer PRIVATE -static-libgcc -static-libstdc++)
   endif()
