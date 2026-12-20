@@ -700,7 +700,7 @@ bool RegisterDynamicShipCueName(const char* name, std::uint32_t id) noexcept {
     // Parse phase tokens separately from the ChargedModule[Activation] stem:
     // Cooldown/Discharge first (since "Discharge" contains "Charge"), then
     // explicit Active tokens, then Charging tokens, defaulting to Active.
-    std::uint8_t phase = kManifestPhaseActive;
+    std::uint8_t phase = is_end_suffix ? 0 : kManifestPhaseActive;
     if (ContainsICase(phase_sv, "Cooldown") || ContainsICase(phase_sv, "Cool_Down") ||
         ContainsICase(phase_sv, "Discharge") || ContainsICase(phase_sv, "Decharge") ||
         ContainsICase(phase_sv, "WindDown") || ContainsICase(phase_sv, "Wind_Down") ||
@@ -748,6 +748,8 @@ bool ShipWeaponHaptics::Observes(OnFootInputKind kind, std::uint32_t id) noexcep
       return FindResolvedCue(id, cue) && cue.role == CueRole::Start &&
              Pattern(cue.family).duration_ms == 0;
     }
+    case OnFootInputKind::State:
+      return id == odyssey::kStPlayerVesselShutdown;
     default:
       return false;
   }
@@ -813,6 +815,19 @@ void ShipWeaponHaptics::Register(std::uint64_t object, Actor* existing) noexcept
 }
 
 void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool overlapping) noexcept {
+  if (input.kind == OnFootInputKind::State) {
+    if (!overlapping && input.result == 1 && input.id == odyssey::kStPlayerVesselShutdown &&
+        input.state == odyssey::kStShutDown) {
+      if (cancel_motion_) cancel_motion_(0);
+      for (auto& actor : actors_) {
+        actor.voice = {};
+        actor.motions = {};
+        actor.owned_motion = false;
+        actor.motion_quiet_until = 0;
+      }
+    }
+    return;
+  }
   if (input.kind == OnFootInputKind::Parameter && input.id == kSpaceshipSizeSelf &&
       input.object == std::numeric_limits<std::uint64_t>::max()) {
     if (!overlapping && input.result == 1 && std::isfinite(input.value)) {
@@ -938,7 +953,11 @@ void ShipWeaponHaptics::Accept(const OnFootInput& input, bool permitted, bool ov
   ResolvedCue cue{};
   if (!FindResolvedCue(input.id, cue)) return;
   if (cue.role == CueRole::Stop) {
-    if (voice.active && voice.group_id == cue.group_id) voice = {};
+    if (voice.active && (voice.group_id == cue.group_id ||
+        (cue.family == ShipWeaponFamily::ManifestNeutraliser &&
+         voice.family == ShipWeaponFamily::ManifestNeutraliser && cue.phase == 0))) {
+      voice = {};
+    }
     return;
   }
   if (!active_ || !permitted || !actor->attached) return;

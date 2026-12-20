@@ -149,19 +149,22 @@ public:
     for(unsigned i=0;i<2;++i) {
       if(!available_[i]) continue;
       const auto& p=pulses[i];
+      if(p.amplitude<=0&&!emitting_[i]) continue;
       const auto err=vr::VRInput()->TriggerHapticVibrationAction(actions_[i],0,edtrace::vrbridge::kPulseSeconds,
         p.frequency_hz>0?p.frequency_hz:80,p.amplitude,hands_[i]);
-      if(err==vr::VRInputError_None) continue;
+      if(err==vr::VRInputError_None) { emitting_[i]=p.amplitude>0; continue; }
       if(err==vr::VRInputError_IPCError||err==vr::VRInputError_InvalidHandle||
          err==vr::VRInputError_NoSteam||err==vr::VRInputError_MismatchedActionManifest) {
         fatal=err;
       } else {
         available_[i]=false;
+        emitting_[i]=false;
       }
     }
     Check(fatal);
   }
 private:
+  bool emitting_[2]{};
   static void Check(vr::EVRInputError error) {
     if(error!=vr::VRInputError_None) throw std::runtime_error("SteamVR output error "+std::to_string(static_cast<int>(error)));
   }
@@ -240,6 +243,7 @@ int main(int argc,char** argv) {
         // Standby adapters emit nothing, including zeros. Otherwise an
         // unselected API could cancel the currently selected runtime's output.
         if(!dry&&owned) vr->Submit(hands);
+        else if(!dry&&was_owned&&vr) vr->Submit({});
         was_owned=owned;
         if(tick-report>=std::chrono::seconds(5)) {
           std::cout<<"replies="<<received<<" missed="<<missed<<" armed="<<ready<<" selected="<<owned
@@ -255,6 +259,7 @@ int main(int argc,char** argv) {
       }
     }
     if(vr&&was_owned) { try { vr->Submit({}); } catch(...) {} }
+    try { edtrace::vrbridge::Message bye{}; client.Poll(nonce,++sequence,false,bye); } catch(...) {}
     std::cout<<"Stopped. replies="<<received<<" missed="<<missed<<'\n'; return 0;
   } catch(const std::exception& error) {
     std::cerr<<"VR bridge stopped: "<<error.what()<<'\n'; return 1;

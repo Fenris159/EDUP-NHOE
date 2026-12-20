@@ -88,7 +88,7 @@ def main():
             runs.append({"name": name, "returncode": process.returncode})
             print("PASS", name, flush=True)
 
-        for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "bindings_triggers", "vr_haptics", "mac_haptics", "mac_controller_check",
+        for name in ("natural_gain", "motor_ownership_policy", "comfort_limiter", "bindings_triggers", "seat_and_routing", "vr_haptics", "mac_haptics", "mac_controller_check",
                      "native_motion_metadata", "onfoot_haptics", "event_bridge", "ship_weapon_motion",
                      "ship_motion_playback", "gameinput_compat_policy", "ffb_mapping", "sco_haptics",
                      "runtime_targets", "openxr_output", "turtle_beach"):

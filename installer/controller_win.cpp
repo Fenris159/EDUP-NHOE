@@ -29,7 +29,7 @@ bool detailed_device_logging() {
     return !ec && edtrace::DetailedDeviceLogging((temp / "EDRumbleRestoration").native());
 }
 
-bool set_detailed_device_logging(bool enabled) {
+bool set_detailed_device_logging(bool enabled, const fs::path&) {
     std::error_code ec;
     const auto temp = fs::temp_directory_path(ec);
     if (ec) return false;
@@ -506,10 +506,10 @@ std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std:
     return result;
 }
 
-static ControllerTestResult send_test(const fs::path& package, std::string_view checksum, std::string_view id) {
+static ControllerTestResult send_test(const fs::path& package, std::string_view checksum, std::string_view id, int motor, float gain) {
     require_game_stopped();
     if (const auto* model = edtrace::FlightStickForId(id)) {
-        if (!edtrace::FlightStickTest(*model))
+        if (!edtrace::FlightStickTest(*model,motor,gain))
             throw std::runtime_error(model->neo() ? "NEO test failed. Check the TFHT driver and green PC mode LED, then close the Thrustmaster control panel and refresh."
                 : model->winwing() ? "WINWING test failed. Disable SimAppPro vibration, check the USB connection and refresh."
                 : model->pxn() ? "PXN test failed. Check the vibration switch and USB connection, then refresh."
@@ -580,8 +580,10 @@ static ControllerTestResult send_test(const fs::path& package, std::string_view 
             result = {target->choice.id, edtrace::kControllerMotorFfb};
             return;
         }
-        const gi::GameInputRumbleParams pulse{0.45f, 0.45f, target->choice.motors & 4u ? 0.6f : 0.f,
-            target->choice.motors & 8u ? 0.6f : 0.f};
+        if (motor >= 0 && !(target->choice.motors & (1u << motor))) throw std::runtime_error("This motor is unavailable.");
+        const auto level = [&](int i) { return (motor < 0 || motor == i) && (target->choice.motors & (1u << i))
+            ? gain * (i < 2 ? .45f : .6f) : 0.f; };
+        const gi::GameInputRumbleParams pulse{level(0),level(1),level(2),level(3)};
         target->device->SetRumbleState(&pulse);
         Sleep(450);
         const gi::GameInputRumbleParams stop{};
@@ -592,9 +594,9 @@ static ControllerTestResult send_test(const fs::path& package, std::string_view 
     return result;
 }
 
-ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id, std::string_view versions) {
+ControllerTestResult test_controller(const fs::path& package, std::string_view checksum, std::string_view id, std::string_view versions, int motor, float gain) {
     try {
-        auto result = send_test(package, checksum, id);
+        auto result = send_test(package, checksum, id, motor, gain);
         log_devices("test-sent", result.id, result.motors, false, versions);
         return result;
     } catch (...) {

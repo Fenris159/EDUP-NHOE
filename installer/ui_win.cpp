@@ -166,7 +166,8 @@ void restart_installer(const std::string& bytes, const std::string&) {
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
         SetEnvironmentVariableW(L"EDUP_NHOE_PREVIOUS_SHA256", fs::path(hash).c_str());
-        const bool started = CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr,
+        std::wstring command = L"\"" + exe.wstring() + L"\"";
+        const bool started = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
                                             exe.parent_path().c_str(), &startup, &process);
         SetEnvironmentVariableW(L"EDUP_NHOE_PREVIOUS_SHA256", nullptr);
         if (!started)

@@ -182,6 +182,11 @@ struct InstallStatus {
     std::string saved_chain_dll;
     std::vector<std::string> detected_chain_dlls;
 };
+struct TuningSetting {
+    std::string section, key, value;
+};
+void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings);
+void save_tuning(const fs::path& game, const std::vector<TuningSetting>& settings);
 std::optional<std::string> saved_controller(const fs::path& game);
 std::string saved_seat(const fs::path& game);
 void save_seat(const fs::path& game, std::string_view profile);

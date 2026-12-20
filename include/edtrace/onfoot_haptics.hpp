@@ -58,6 +58,14 @@ class OnFootHaptics {
   TelemetryEvent ClassifyPostForTelemetry(const OnFootInput& input) noexcept;
   HapticFrame Sample(std::uint64_t milliseconds, HapticFrame* categories = nullptr, SeatEffects* seat = nullptr) noexcept;
   void Reset() noexcept;
+  std::uint64_t SrvThrustersUntil() const noexcept {
+    return std::max({srv_vertical_until_, srv_pitch_until_, srv_roll_until_});
+  }
+  std::uint64_t ActiveSrvThrustersUntil() const noexcept {
+    return srv_wheels_on_ground_known_ && srv_wheels_on_ground_ > 0.5f
+        ? srv_vertical_until_
+        : SrvThrustersUntil();
+  }
   OnFootHapticsStats Stats() const noexcept { return stats_; }
  private:
   enum class Aspect : std::uint8_t {
@@ -186,6 +194,7 @@ class OnFootHaptics {
     HapticFrame cutoff_value{};
     float azimuth = 0.0f;
     float gain = 1.0f;
+    std::uint64_t fade_ms = 0;
   };
   Actor* Find(std::uint64_t object) noexcept;
   void ClearOwner(std::uint64_t object, bool keep_ship_loops = false) noexcept;
@@ -221,6 +230,8 @@ class OnFootHaptics {
   bool StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t fade_ms = 0) noexcept;
   void SyncVitalsHeartbeat(std::uint64_t object, std::uint64_t now, bool effects_permitted) noexcept;
+  void ResetSrvThrusters(bool clear_wheels) noexcept;
+  void ExpireSrvThrusters(std::uint64_t now) noexcept;
   void UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_id, float raw_value,
                           std::uint64_t now, bool effects_permitted) noexcept;
   void HandleGlobalParameter(const OnFootInput& input, bool effects_permitted) noexcept;
@@ -270,7 +281,7 @@ class OnFootHaptics {
   float srv_wheels_on_ground_ = 0.0f;
   bool srv_wheels_on_ground_known_ = false;
   bool srv_thruster_active_ = false;
-  std::uint64_t srv_thruster_last_ms_ = 0;
+  std::uint64_t srv_vertical_until_ = 0, srv_pitch_until_ = 0, srv_roll_until_ = 0;
   bool rig_deploy_bar_seen_ = false;
   std::uint64_t last_rig_deploy_bar_ms_ = 0;
   bool telemetry_rig_deploy_bar_seen_ = false;

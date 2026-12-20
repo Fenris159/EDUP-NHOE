@@ -36,6 +36,11 @@ bool ValidObject(std::uint64_t object) noexcept {
   return object && object != std::numeric_limits<std::uint64_t>::max();
 }
 
+std::uint64_t Deadline(std::uint64_t now, std::uint64_t duration) noexcept {
+  const auto limit = std::numeric_limits<std::uint64_t>::max();
+  return now > limit - duration ? limit : now + duration;
+}
+
 float ClampUnit(float value) noexcept {
   return !std::isfinite(value) || value <= 0.0f ? 0.0f : value >= 1.0f ? 1.0f : value;
 }
@@ -194,14 +199,24 @@ HapticFrame ScaleShipShieldImpact(HapticFrame base, float ship_size, bool shield
 
 }  // namespace
 
+void OnFootHaptics::ResetSrvThrusters(bool clear_wheels) noexcept {
+  srv_trigger_thruster_ = 0.0f;
+  srv_pitch_thruster_ = 0.0f;
+  srv_roll_thruster_ = 0.0f;
+  srv_thruster_active_ = false;
+  srv_vertical_until_ = srv_pitch_until_ = srv_roll_until_ = 0;
+  if (clear_wheels) {
+    srv_wheels_on_ground_ = 0.0f;
+    srv_wheels_on_ground_known_ = false;
+  }
+}
+
 void OnFootHaptics::SetActive(bool active) noexcept {
   if (!active) {
     pulses_ = {}; held_ = {}; jetpacks_ = {}; loops_ = {}; cue_seen_ = {};
     vital_low_health_ = false; vital_low_oxygen_ = false;
     vital_bleeding_out_ = false; vital_health_alarm_ = false;
-    srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
-    srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
-    srv_thruster_active_ = false; srv_thruster_last_ms_ = 0;
+    ResetSrvThrusters(true);
     rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
     manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
     for (auto& actor : actors_) actor.locomotion_known = false;
@@ -225,12 +240,10 @@ void OnFootHaptics::Reset() noexcept {
   caustic_strength_ = 0.5f; cz_capture_progress_ = 0.0f; oxygen_prop_ = 0.5f;
   scooping_rate_ = 0.5f; codex_scan_progress_ = 0.0f;
   manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
-  rtpc_percent_scale_[kScaleManifestScan] = false;
+  rtpc_percent_scale_.fill(false);
   ship_size_ = 0.0f; ship_shield_known_ = false; ship_shield_percent_scale_ = false;
   ship_shield_strength_ = 1.0f; drone_task_progress_ = 0.0f; motherlode_scan_prop_ = 0.0f;
-  srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
-  srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
-  srv_thruster_active_ = false; srv_thruster_last_ms_ = 0;
+  ResetSrvThrusters(true);
   rig_deploy_bar_seen_ = false; last_rig_deploy_bar_ms_ = 0;
   ClearTelemetryTransientState(true);
   telemetry_rig_spawned_ms_ = 0; telemetry_rig_spawned_seen_ = false;
@@ -286,15 +299,7 @@ void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexc
                            value.kind == LoopKind::ScorpionBayAutoRotate || value.kind == LoopKind::ScorpionBayLift;
     if (value.object == object && (!keep_ship_loops || !ship_loop)) {
       if (value.kind == LoopKind::SrvThrusters) {
-        srv_trigger_thruster_ = 0.0f;
-        srv_pitch_thruster_ = 0.0f;
-        srv_roll_thruster_ = 0.0f;
-        srv_thruster_active_ = false;
-        srv_thruster_last_ms_ = 0;
-        if (!keep_ship_loops) {
-          srv_wheels_on_ground_ = 0.0f;
-          srv_wheels_on_ground_known_ = false;
-        }
+        ResetSrvThrusters(!keep_ship_loops);
       }
       value = {};
     }
@@ -302,6 +307,7 @@ void OnFootHaptics::ClearOwner(std::uint64_t object, bool keep_ship_loops) noexc
 }
 
 void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {
+  StopLoopByKind(LoopKind::CausticBurn, now, 100);
   StopLoopByKind(LoopKind::ShipShieldBeam, now, 60);
   StopLoopByKind(LoopKind::ShipShieldMultiBeam, now, 60);
   StopLoopByKind(LoopKind::FuelScoop, now, 100);
@@ -322,13 +328,7 @@ void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {
   }
   StopLoopByKind(LoopKind::MiningRigDeployCharge, now, 60);
   StopLoopByKind(LoopKind::MiningRigMechanism, now, 80);
-  srv_trigger_thruster_ = 0.0f;
-  srv_pitch_thruster_ = 0.0f;
-  srv_roll_thruster_ = 0.0f;
-  srv_wheels_on_ground_ = 0.0f;
-  srv_wheels_on_ground_known_ = false;
-  srv_thruster_active_ = false;
-  srv_thruster_last_ms_ = 0;
+  ResetSrvThrusters(true);
   rig_deploy_bar_seen_ = false;
   ClearTelemetryTransientState(PlayerDockedInOrbitalBay());
 }
@@ -395,11 +395,11 @@ HapticFrame OnFootHaptics::JetpackValue(const Jetpack& jetpack, std::uint64_t no
 void OnFootHaptics::StartJetpack(std::uint64_t object, std::uint64_t now) noexcept {
   for (auto& value : jetpacks_) if (value.object == object) {
     if (!value.stopping && now < value.deadline) { ++stats_.duplicate_cues; return; }
-    value = {object, now, now + 10000, 0, false, {}}; return;
+    value = {object, now, Deadline(now, 10000), 0, false, {}}; return;
   }
   for (auto& value : jetpacks_) if (!value.object || now >= value.deadline ||
       (value.stopping && now >= value.cutoff && now - value.cutoff >= 100)) {
-    value = {object, now, now + 10000, 0, false, {}}; return;
+    value = {object, now, Deadline(now, 10000), 0, false, {}}; return;
   }
   ++stats_.rejected;
 }
@@ -408,14 +408,16 @@ void OnFootHaptics::StopJetpack(std::uint64_t object, std::uint64_t now) noexcep
   for (auto& value : jetpacks_) if (value.object == object && !value.stopping) {
     const auto frame = JetpackValue(value, now);
     if (!HapticNonzero(frame)) { value = {}; return; }
-    value.stopping = true; value.cutoff = now; value.cutoff_value = frame; return;
+    value.stopping = true; value.cutoff = now; value.cutoff_value = frame;
+    value.deadline = std::max(value.deadline, Deadline(now, 100));
+    return;
   }
 }
 
 HapticFrame OnFootHaptics::LoopValue(const Loop& loop, std::uint64_t now) noexcept {
   if (loop.kind == LoopKind::None || now < loop.start || now >= loop.deadline) return {};
   if (loop.stopping) {
-    const std::uint64_t fade = LoopFadeMs(loop.kind);
+    const std::uint64_t fade = loop.fade_ms ? loop.fade_ms : LoopFadeMs(loop.kind);
     if (now < loop.cutoff || now - loop.cutoff >= fade) return {};
     return HapticScale(loop.cutoff_value, static_cast<float>(fade - (now - loop.cutoff)) / static_cast<float>(fade));
   }
@@ -689,15 +691,17 @@ void OnFootHaptics::StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t
   for (auto& value : loops_) {
     if (value.object == object && value.kind == kind) {
       if (!value.stopping && now < value.deadline) {
-        value.deadline = now + watchdog_ms; value.azimuth = az; value.gain = g; return;
+        if (kind == LoopKind::ScorpionBayAutoRotate) value.start = now;
+        value.deadline = Deadline(now, watchdog_ms); value.azimuth = az; value.gain = g; return;
       }
-      value = {object, now, now + watchdog_ms, 0, kind, false, {}, az, g}; return;
+      value = {object, now, Deadline(now, watchdog_ms), 0, kind, false, {}, az, g, 0}; return;
     }
   }
   for (auto& value : loops_) {
+    const std::uint64_t slot_fade = value.fade_ms ? value.fade_ms : LoopFadeMs(value.kind);
     if (value.kind == LoopKind::None || now >= value.deadline ||
-        (value.stopping && now >= value.cutoff && now - value.cutoff >= 280)) {
-      value = {object, now, now + watchdog_ms, 0, kind, false, {}, az, g}; return;
+        (value.stopping && now >= value.cutoff && now - value.cutoff >= slot_fade)) {
+      value = {object, now, Deadline(now, watchdog_ms), 0, kind, false, {}, az, g, 0}; return;
     }
   }
   ++stats_.rejected;
@@ -706,7 +710,7 @@ void OnFootHaptics::StartLoop(std::uint64_t object, LoopKind kind, std::uint64_t
 void OnFootHaptics::RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept {
   for (auto& value : loops_) {
     if (value.object == object && value.kind == kind && !value.stopping && now < value.deadline) {
-      value.deadline = now + watchdog_ms; return;
+      value.deadline = Deadline(now, watchdog_ms); return;
     }
   }
 }
@@ -714,7 +718,7 @@ void OnFootHaptics::RenewLoop(std::uint64_t object, LoopKind kind, std::uint64_t
 void OnFootHaptics::RenewLoopByKind(LoopKind kind, std::uint64_t now, std::uint64_t watchdog_ms) noexcept {
   for (auto& value : loops_) {
     if (value.kind == kind && !value.stopping && now < value.deadline) {
-      value.deadline = now + watchdog_ms;
+      value.deadline = Deadline(now, watchdog_ms);
     }
   }
 }
@@ -725,7 +729,10 @@ bool OnFootHaptics::StopLoop(std::uint64_t object, LoopKind kind, std::uint64_t 
       if (!fade_ms) { value = {}; return true; }
       const auto frame = LoopValue(value, now);
       if (!HapticNonzero(frame)) { value = {}; return true; }
-      value.stopping = true; value.cutoff = now; value.cutoff_value = frame; return true;
+      value.stopping = true; value.cutoff = now; value.cutoff_value = frame;
+      value.fade_ms = fade_ms;
+      value.deadline = std::max(value.deadline, Deadline(now, fade_ms));
+      return true;
     }
   }
   return false;
@@ -738,6 +745,8 @@ void OnFootHaptics::StopLoopByKind(LoopKind kind, std::uint64_t now, std::uint64
       const auto frame = LoopValue(value, now);
       if (!HapticNonzero(frame)) { value = {}; continue; }
       value.stopping = true; value.cutoff = now; value.cutoff_value = frame;
+      value.fade_ms = fade_ms;
+      value.deadline = std::max(value.deadline, Deadline(now, fade_ms));
     }
   }
 }
@@ -751,18 +760,24 @@ void OnFootHaptics::SyncVitalsHeartbeat(std::uint64_t object, std::uint64_t now,
   }
 }
 
+void OnFootHaptics::ExpireSrvThrusters(std::uint64_t now) noexcept {
+  if (now >= srv_vertical_until_) {
+    srv_trigger_thruster_ = 0;
+    srv_thruster_active_ = false;
+  }
+  if (now >= srv_pitch_until_) srv_pitch_thruster_ = 0;
+  if (now >= srv_roll_until_) srv_roll_thruster_ = 0;
+}
+
 void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_id, float raw_value,
                                        std::uint64_t now, bool effects_permitted) noexcept {
   if (!active_ || !effects_permitted || PlayerDockedInShip()) {
     StopLoopByKind(LoopKind::SrvThrusters, now, 110);
-    srv_trigger_thruster_ = 0.0f;
-    srv_pitch_thruster_ = 0.0f;
-    srv_roll_thruster_ = 0.0f;
-    srv_thruster_active_ = false;
-    srv_thruster_last_ms_ = 0;
+    ResetSrvThrusters(false);
     return;
   }
 
+  ExpireSrvThrusters(now);
   const std::uint64_t owner = ValidObject(object) ? object : 0;
   if (rtpc_id == odyssey::kRtpcSrvWheelsOnGround) {
     const float next_wheels = std::isfinite(raw_value) && raw_value > 0.0f ? raw_value : 0.0f;
@@ -785,9 +800,17 @@ void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_
     for (const auto& value : loops_) {
       if (value.kind == LoopKind::SrvThrusters && !value.stopping && now < value.deadline) return;
     }
-    if (srv_thruster_last_ms_ != 0 && now >= srv_thruster_last_ms_ && now - srv_thruster_last_ms_ < 1200) {
-      const std::uint64_t remaining = (srv_thruster_last_ms_ + 1200) - now;
-      StartLoop(owner, LoopKind::SrvThrusters, now, remaining);
+    const auto until = next_grounded ? srv_vertical_until_ : SrvThrustersUntil();
+    if (until > now) {
+      bool updated = false;
+      for (auto& value : loops_) {
+        if (value.kind == LoopKind::SrvThrusters) {
+          value = {owner, now, until, 0, LoopKind::SrvThrusters, false, {}, 0.0f, 1.0f, 0};
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) StartLoop(owner, LoopKind::SrvThrusters, now, until - now);
     }
     return;
   }
@@ -795,9 +818,16 @@ void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_
   float next_trig = srv_trigger_thruster_;
   float next_pitch = srv_pitch_thruster_;
   float next_roll = srv_roll_thruster_;
-  if (rtpc_id == odyssey::kRtpcSrvTriggerThruster) next_trig = NormalizeSrvTriggerThruster(raw_value);
-  else if (rtpc_id == odyssey::kRtpcSrvPitchThruster) next_pitch = NormalizeSrvAttitudeThruster(raw_value);
-  else if (rtpc_id == odyssey::kRtpcSrvRollThruster) next_roll = NormalizeSrvAttitudeThruster(raw_value);
+  if (rtpc_id == odyssey::kRtpcSrvTriggerThruster) {
+    next_trig = NormalizeSrvTriggerThruster(raw_value);
+    srv_vertical_until_ = next_trig ? Deadline(now, 1200) : 0;
+  } else if (rtpc_id == odyssey::kRtpcSrvPitchThruster) {
+    next_pitch = NormalizeSrvAttitudeThruster(raw_value);
+    srv_pitch_until_ = next_pitch ? Deadline(now, 1200) : 0;
+  } else if (rtpc_id == odyssey::kRtpcSrvRollThruster) {
+    next_roll = NormalizeSrvAttitudeThruster(raw_value);
+    srv_roll_until_ = next_roll ? Deadline(now, 1200) : 0;
+  }
 
   const bool grounded = srv_wheels_on_ground_known_ && srv_wheels_on_ground_ > 0.5f;
   const bool vert_on = next_trig > 0.0f;
@@ -810,13 +840,12 @@ void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_
     srv_pitch_thruster_ = next_pitch;
     srv_roll_thruster_ = next_roll;
     srv_thruster_active_ = false;
-    srv_thruster_last_ms_ = raw_att_on ? now : 0;
     return;
   }
   srv_trigger_thruster_ = next_trig;
   srv_pitch_thruster_ = next_pitch;
   srv_roll_thruster_ = next_roll;
-  srv_thruster_last_ms_ = now;
+  const auto until = grounded ? srv_vertical_until_ : SrvThrustersUntil();
   if (vert_on && !srv_thruster_active_) {
     if (Cue(now, 47, 150)) {
       PulseFor(owner, now, 85, {.32f, .20f, .08f, .08f}, 10, 20, Aspect::SrvThrusters);
@@ -829,16 +858,16 @@ void OnFootHaptics::UpdateSrvThrusters(std::uint64_t object, std::uint32_t rtpc_
     if (value.kind == LoopKind::SrvThrusters) {
       if (!value.stopping && now < value.deadline) {
         if (owner) value.object = owner;
-        value.deadline = now + 1200;
+        value.deadline = until;
         updated = true;
         break;
       }
-      value = {owner, now, now + 1200, 0, LoopKind::SrvThrusters, false, {}, 0.0f, 1.0f};
+      value = {owner, now, until, 0, LoopKind::SrvThrusters, false, {}, 0.0f, 1.0f, 0};
       updated = true;
       break;
     }
   }
-  if (!updated) StartLoop(owner, LoopKind::SrvThrusters, now, 1200);
+  if (!updated && until > now) StartLoop(owner, LoopKind::SrvThrusters, now, until - now);
 }
 
 void OnFootHaptics::PulseAt(std::uint64_t object, std::uint64_t now, std::uint64_t start, std::uint64_t duration,
@@ -850,7 +879,7 @@ void OnFootHaptics::PulseAt(std::uint64_t object, std::uint64_t now, std::uint64
     if (value.end <= now) { slot = &value; break; }
     if (value.end < slot->end) slot = &value;
   }
-  *slot = {object, start, start + duration, peak, attack, plateau, aspect, trigger_slot};
+  *slot = {object, start, Deadline(start, duration), peak, attack, plateau, aspect, trigger_slot};
 }
 
 void OnFootHaptics::PulseFor(std::uint64_t object, std::uint64_t now, std::uint64_t duration, HapticFrame peak,
@@ -864,7 +893,7 @@ void OnFootHaptics::DoubleTapFor(std::uint64_t object, std::uint64_t now, Haptic
                                  std::uint64_t plateau, Aspect aspect,
                                  TriggerSlot trigger_slot) noexcept {
   PulseAt(object, now, now, first_ms, first, 0, plateau, aspect, trigger_slot);
-  PulseAt(object, now, now + first_ms + gap_ms, second_ms, second, 0, plateau, aspect, trigger_slot);
+  PulseAt(object, now, Deadline(Deadline(now, first_ms), gap_ms), second_ms, second, 0, plateau, aspect, trigger_slot);
 }
 
 OnFootHaptics::Aspect OnFootHaptics::LoopAspect(LoopKind kind) noexcept {
@@ -1012,7 +1041,8 @@ void OnFootHaptics::HandleGlobalParameter(const OnFootInput& input, bool effects
     if (codex_scan_progress_ > 0.0f) RenewLoopByKind(LoopKind::CodexScan, now, 12000);
   } else if (input.id == odyssey::kRtpcManifestScanProgress) {
     manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
-    if (input.value >= 0.0f) RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
+    if (manifest_scan_progress_ > 0.0f || (manifest_scan_out_of_range_ && input.value >= 0.0f))
+      RenewLoopByKind(LoopKind::ManifestScan, now, 30000);
   } else if (input.id == odyssey::kRtpcCzCaptureProgress) {
     cz_capture_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleCzCapture]);
   } else if (input.id == odyssey::kRtpcCausticStrength) {
@@ -1062,6 +1092,7 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
     if (input.state == odyssey::kStNotOnFoot) {
       vital_low_health_ = false; vital_low_oxygen_ = false;
       vital_bleeding_out_ = false; vital_health_alarm_ = false;
+      held_ = {}; jetpacks_ = {};
       for (auto& actor : actors_) {
         actor.locomotion_known = false;
         actor.locomotion = 0.0f;
@@ -1074,10 +1105,22 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
         if (loop.kind == LoopKind::Turbolift || loop.kind == LoopKind::LowVitalsHeartbeat ||
             loop.kind == LoopKind::CzCapturing || loop.kind == LoopKind::CzContested ||
             loop.kind == LoopKind::ShieldRecharge ||
-            loop.kind == LoopKind::DataTransfer || loop.kind == LoopKind::AnalyserScan)
+            loop.kind == LoopKind::DataTransfer || loop.kind == LoopKind::AnalyserScan ||
+            loop.kind == LoopKind::EBreach || loop.kind == LoopKind::LauncherLockon ||
+            loop.kind == LoopKind::ArcCutter || loop.kind == LoopKind::EnergyLink ||
+            loop.kind == LoopKind::GeneticSample)
           loop = {};
       }
-    } else if (input.state == odyssey::kStSocialSpace || input.state == odyssey::kStHangar) {
+    } else if (input.state != 0) {
+      StopLoopByKind(LoopKind::CausticBurn, input.milliseconds, 100);
+      StopLoopByKind(LoopKind::FuelScoop, input.milliseconds, 100);
+      StopLoopByKind(LoopKind::FsdSupercharge, input.milliseconds, 100);
+      StopLoopByKind(LoopKind::CodexScan, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::LimpetAttach, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::LimpetHatchBreaker, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::MotherlodeScan, input.milliseconds, 80);
+      StopLoopByKind(LoopKind::ShipShieldBeam, input.milliseconds, 60);
+      StopLoopByKind(LoopKind::ShipShieldMultiBeam, input.milliseconds, 60);
       StopLoopByKind(LoopKind::SrvThrusters, input.milliseconds, 110);
       StopLoopByKind(LoopKind::ScorpionWheelsStow, input.milliseconds, 90);
       StopLoopByKind(LoopKind::ScorpionWheelsDeploy, input.milliseconds, 90);
@@ -1087,9 +1130,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::MiningRigMechanism, input.milliseconds, 80);
       StopLoopByKind(LoopKind::ManifestScan, input.milliseconds, 80);
       manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
-      srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
-      srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
-      srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ResetSrvThrusters(true);
+      rig_deploy_bar_seen_ = false;
       ClearTelemetryTransientState(true);
     }
     return;
@@ -1110,9 +1152,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       }
       vital_low_health_ = false; vital_low_oxygen_ = false;
       vital_bleeding_out_ = false; vital_health_alarm_ = false;
-      srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
-      srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
-      srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ResetSrvThrusters(true);
+      rig_deploy_bar_seen_ = false;
       manifest_scan_progress_ = 0.0f; manifest_scan_out_of_range_ = false;
       ClearTelemetryTransientState(true);
       if (entering_death && active_ && effects_permitted && Cue(input.milliseconds, 24, 250)) {
@@ -1143,9 +1184,8 @@ void OnFootHaptics::HandleState(const OnFootInput& input, bool effects_permitted
       StopLoopByKind(LoopKind::ScorpionBayLift, input.milliseconds, 90);
       StopLoopByKind(LoopKind::MiningRigDeployCharge, input.milliseconds, 60);
       StopLoopByKind(LoopKind::MiningRigMechanism, input.milliseconds, 80);
-      srv_trigger_thruster_ = 0.0f; srv_pitch_thruster_ = 0.0f; srv_roll_thruster_ = 0.0f;
-      srv_wheels_on_ground_ = 0.0f; srv_wheels_on_ground_known_ = false;
-      srv_thruster_active_ = false; srv_thruster_last_ms_ = 0; rig_deploy_bar_seen_ = false;
+      ResetSrvThrusters(true);
+      rig_deploy_bar_seen_ = false;
       ClearTelemetryTransientState(true);
     }
     if (entering_shutdown && active_ && effects_permitted) {
@@ -1383,6 +1423,7 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
 
   // Supercruise exit / hyperspace jump cleans up space supercruise & limpet loops.
   if (input.id == odyssey::kEvHyperdriveJump || input.id == odyssey::kEvSupercruiseManualExit) {
+    if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
     StopLoopByKind(LoopKind::FuelScoop, now, 120);
     StopLoopByKind(LoopKind::FsdSupercharge, now, 140);
     StopLoopByKind(LoopKind::ManifestScan, now, 80);
@@ -1499,8 +1540,9 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       StopLoopByKind(LoopKind::FuelScoop, now, 120);
       ++stats_.accepted; return true;
     case odyssey::kEvFuelTankFull:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::FuelScoop, now);
-      if (input.playing && active_ && !explicitly_non_player && !docked_in_ship && Cue(now, 36, 120)) {
+      if (active_ && !docked_in_ship && Cue(now, 36, 120)) {
         PulseFor(input.object, now, 120, {.12f, .18f, .08f, .08f}, 0, 25, Aspect::FuelScooping);
         ++stats_.accepted;
       }
@@ -1526,8 +1568,9 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
       StopLoopByKind(LoopKind::CodexScan, now, 80);
       ++stats_.accepted; return true;
     case odyssey::kEvCodexScanSuccess:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::CodexScan, now);
-      if (input.playing && active_ && !explicitly_non_player && !docked_in_ship && Cue(now, 37, 80)) {
+      if (active_ && !docked_in_ship && Cue(now, 37, 80)) {
         PulseFor(input.object, now, 140, {.12f, .20f, .10f, .10f}, 0, 25, Aspect::CompositionScanner);
         ++stats_.accepted;
       }
@@ -1596,9 +1639,10 @@ bool OnFootHaptics::HandleSpaceOrGlobalPost(const OnFootInput& input, Actor* act
     // Interdiction Resolution (SupercruiseAudioSelf)
     case odyssey::kEvInterdictionCapture:
     case odyssey::kEvInterdictionFail:
+      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::FuelScoop, now, 80);
       StopLoopByKind(LoopKind::FsdSupercharge, now, 80);
-      if (!input.playing || !active_ || explicitly_non_player || docked_in_ship) { ++stats_.rejected; return true; }
+      if (!active_ || docked_in_ship) { ++stats_.rejected; return true; }
       if (Cue(now, 38, 150)) { PulseFor(input.object, now, 380, {.70f, .56f, .26f, .26f}, 15, 50, Aspect::Interdiction); ++stats_.accepted; }
       return true;
     case odyssey::kEvInterdictionSuccess:
@@ -2037,8 +2081,9 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       if (Cue(now, 20)) { PulseFor(input.object, now, 85, {.08f, .16f, 0, .22f}, 0, 20, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     case odyssey::kEvFieldSamplerScanSuccess:
+      if (!input.playing || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::GeneticSample, now);
-      if (!input.playing || !active_ || (!tool_local && !fp_or_hud)) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 6)) { PulseFor(input.object, now, 200, {.14f, .22f, .10f, .14f}, 15, 35, Aspect::GeneticSampler, TriggerSlot::OnFootPrimary); ++stats_.accepted; }
       return true;
     default:
@@ -2051,8 +2096,9 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
       StartLoop(input.object, LoopKind::LauncherLockon, now, 8000); ++stats_.accepted; return true;
     case odyssey::kEvLockonAcquire:
+      if (!input.playing || !onfoot_ui) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::LauncherLockon, now);
-      if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 5)) { PulseFor(input.object, now, 80, {.08f, .16f, .24f, 0}, 0, 20, Aspect::Weapons, TriggerSlot::OnFootAds); ++stats_.accepted; }
       return true;
     case odyssey::kEvDataTransferStart:
@@ -2068,15 +2114,17 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       if (actor) actor->data_out_of_range = true;
       StartLoop(input.object, LoopKind::DataTransfer, now, 12000); ++stats_.accepted; return true;
     case odyssey::kEvDataTransferSucceeded:
+      if (!input.playing || !onfoot_ui) { ++stats_.rejected; return true; }
       if (actor) actor->data_out_of_range = false;
       StopLoopByKind(LoopKind::DataTransfer, now);
-      if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 6)) { PulseFor(input.object, now, 120, {.08f, .16f, .10f, 0}, 0, 20, Aspect::ProfileAnalyser, TriggerSlot::OnFootReload); ++stats_.accepted; }
       return true;
     case odyssey::kEvDataTransferFailed:
+      if (!input.playing || !onfoot_ui) { ++stats_.rejected; return true; }
       if (actor) actor->data_out_of_range = false;
       StopLoopByKind(LoopKind::DataTransfer, now);
-      if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 6, 80)) {
         DoubleTapFor(input.object, now, {.14f, .18f, 0, 0}, 55, 45, {.10f, .14f, 0, 0}, 70, 15, Aspect::ProfileAnalyser);
         ++stats_.accepted;
@@ -2099,28 +2147,31 @@ bool OnFootHaptics::HandlePlayerFpOrHudPost(const OnFootInput& input, Actor* act
       }
       StartLoop(input.object, LoopKind::CzContested, now, 30000); ++stats_.accepted; return true;
     case odyssey::kEvCzCaptured: case odyssey::kEvCzWon:
+      if (!input.playing || !onfoot_ui) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::CzCapturing, now);
       StopLoopByKind(LoopKind::CzContested, now);
-      if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 22)) { PulseFor(input.object, now, 160, {.14f, .22f, .08f, .08f}, 15, 30, Aspect::ConflictZones); ++stats_.accepted; }
       return true;
     case odyssey::kEvCzLost:
+      if (!input.playing || !onfoot_ui) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::CzCapturing, now);
       StopLoopByKind(LoopKind::CzContested, now);
-      if (!input.playing || !active_ || !onfoot_ui) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 22, 100)) {
         DoubleTapFor(input.object, now, {.18f, .14f, 0, 0}, 65, 50, {.12f, .08f, 0, 0}, 85, 15, Aspect::ConflictZones);
         ++stats_.accepted;
       }
       return true;
     case odyssey::kEvAuthLevel1: case odyssey::kEvAuthLevel2: case odyssey::kEvAuthLevel3:
+      if (!input.playing || (!fp_or_hud && !onfoot_ui)) { ++stats_.rejected; return true; }
       StopLoopByKind(LoopKind::AnalyserScan, now);
       for (auto& candidate : actors_) {
         candidate.analyser_analysis_in_progress = false;
         candidate.analyser_steal_in_progress = false;
         candidate.analyser_progress = 0.0f;
       }
-      if (!input.playing || !active_ || (!fp_or_hud && !onfoot_ui)) { ++stats_.rejected; return true; }
+      if (!active_) { ++stats_.rejected; return true; }
       if (Cue(now, 6)) { PulseFor(input.object, now, 110, {.08f, .18f, .10f, .10f}, 0, 20, Aspect::ProfileAnalyser); ++stats_.accepted; }
       return true;
     // HUD popup banners (ui_firstFootFallIdent, Alert_ObjectiveComplete) stay intentionally silent.
@@ -2436,7 +2487,8 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
     } else if (input.id == odyssey::kRtpcManifestScanProgress) {
       if (!explicitly_non_player) {
         manifest_scan_progress_ = NormalizeLatchedUnitOrPercent(input.value, rtpc_percent_scale_[kScaleManifestScan]);
-        if (input.value >= 0.0f) RenewLoopByKind(LoopKind::ManifestScan, input.milliseconds, 30000);
+        if (manifest_scan_progress_ > 0.0f || (manifest_scan_out_of_range_ && input.value >= 0.0f))
+          RenewLoopByKind(LoopKind::ManifestScan, input.milliseconds, 30000);
       }
     } else if (input.id == odyssey::kRtpcProgressDroneTask) {
       if (!explicitly_non_player) {
@@ -2474,7 +2526,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
       if (fp_or_hud) {
         player_health_level_ = actor->health_level;
         if (actor->health_level > 0.0f && actor->health_level < 0.25f) vital_low_health_ = true;
-        else if (actor->health_level >= 0.30f) vital_low_health_ = false;
+        else if (actor->health_level >= 0.30f) { vital_low_health_ = false; vital_health_alarm_ = false; }
         SyncVitalsHeartbeat(input.object, input.milliseconds, effects_permitted);
       }
     } else if (input.id == odyssey::kSwBleedingOut) {
@@ -2571,6 +2623,7 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
           player_health_level_ = 0.12f;
         } else if (input.state == odyssey::kSwHealthOk) {
           vital_low_health_ = false;
+          vital_health_alarm_ = false;
           player_health_level_ = 1.0f;
         }
         SyncVitalsHeartbeat(input.object, input.milliseconds, effects_permitted);
@@ -2743,6 +2796,8 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
 
 HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, SeatEffects* seat) noexcept {
   if (!active_) return {};
+  // The loop deadline retires the final axis. Only expire individual axes while others are live.
+  if (now < ActiveSrvThrustersUntil()) ExpireSrvThrusters(now);
   HapticFrame result{};
   const auto add = [&](Aspect aspect, HapticFrame frame) {
     result = HapticMaximum(result, frame);
@@ -2782,7 +2837,7 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
         if (pulse.aspect == Aspect::ScarabTurret || pulse.aspect == Aspect::ScorpionTurret ||
             pulse.aspect == Aspect::ScorpionMissile)
           seat->turret = std::max(seat->turret, HapticUnit(level * 2.5f));
-        if (pulse.aspect == Aspect::SrvThrusters)
+        if (pulse.aspect == Aspect::SrvThrusters || pulse.aspect == Aspect::RhinoMiningRig)
           seat->srv = std::max(seat->srv, level);
         if (pulse.aspect == Aspect::LimpetContact)
           seat->equipment = std::max(seat->equipment, level);
@@ -2808,31 +2863,27 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
   }
   const float jetpack_eff = EffectiveScale(Aspect::Jetpack);
   for (auto& jetpack : jetpacks_) if (jetpack.object) {
-    if (now >= jetpack.deadline) { jetpack = {}; ++stats_.expired_holds; continue; }
     if (jetpack.stopping && now >= jetpack.cutoff && now - jetpack.cutoff >= 100) { jetpack = {}; continue; }
+    if (now >= jetpack.deadline) { jetpack = {}; ++stats_.expired_holds; continue; }
     if (jetpack_eff > 0.0f) add(Aspect::Jetpack, ScaleGain(JetpackValue(jetpack, now), jetpack_eff));
   }
   for (auto& loop : loops_) if (loop.kind != LoopKind::None) {
+    const std::uint64_t fade = loop.fade_ms ? loop.fade_ms : LoopFadeMs(loop.kind);
+    if (loop.stopping && now >= loop.cutoff && now - loop.cutoff >= fade) { loop = {}; continue; }
     if (now >= loop.deadline) {
       if (loop.kind == LoopKind::SrvThrusters) {
-        srv_trigger_thruster_ = 0.0f;
-        srv_pitch_thruster_ = 0.0f;
-        srv_roll_thruster_ = 0.0f;
-        srv_thruster_active_ = false;
-        srv_thruster_last_ms_ = 0;
+        ResetSrvThrusters(false);
       }
       loop = {}; ++stats_.expired_holds; continue;
     }
-    const std::uint64_t fade = LoopFadeMs(loop.kind);
-    if (loop.stopping && now >= loop.cutoff && now - loop.cutoff >= fade) { loop = {}; continue; }
     const auto aspect = LoopAspect(loop.kind);
     const float eff = EffectiveScale(aspect);
-    const bool motion = seat && loop.start >= seat->since && (aspect == Aspect::SrvThrusters || aspect == Aspect::FsdSupercharge ||
+    const bool motion = seat && loop.start >= seat->since && (aspect == Aspect::SrvThrusters || aspect == Aspect::RhinoMiningRig || aspect == Aspect::FsdSupercharge ||
                                  aspect == Aspect::ShipShieldImpacts);
     if (eff > 0.0f || motion) {
       const auto value = LoopValue(loop, now);
       if (motion) {
-        auto& level = aspect == Aspect::SrvThrusters ? seat->srv :
+        auto& level = (aspect == Aspect::SrvThrusters || aspect == Aspect::RhinoMiningRig) ? seat->srv :
                       aspect == Aspect::FsdSupercharge ? seat->engine : seat->impacts;
         level = std::max(level, HapticUnit(std::max(value.low, value.high)));
       }

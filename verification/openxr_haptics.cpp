@@ -53,7 +53,8 @@ std::vector<Output> output;
 unsigned creates=0,attaches=0,syncs=0,polls=0,stops=0,releases=0;
 bool reject_attach=false,reject_sync=false,own_output=true,outputs_bound=true;
 bool reject_augmented_suggestion=false;
-bool zero_frame=false;
+bool zero_frame=false,read_contended=false;
+XrResult end_frame_override=XR_SUCCESS;
 edtrace::HapticFrame source_frame{.25f,.5f,1,.75f};
 std::array<XrPath,2> active_profiles{{999,999}};
 std::array<bool,4> endpoint_bound{{true,true,true,true}};
@@ -76,7 +77,9 @@ BOOL WINAPI Read(DWORD backend,BOOL ready,edtrace::VrBridgeFrame* frame) {
 #else
   Check(backend==4,"OpenXR uses only its output route");
 #endif
-  *frame={}; frame->generation=7;
+  *frame={};
+  if(read_contended) return FALSE;
+  frame->generation=7;
   SetLastError(0xdeadbeef);
   if(!ready) { ++releases; return FALSE; }
   if(!own_output) return FALSE;
@@ -102,7 +105,9 @@ XrResult XRAPI_CALL EndSession(XrSession) { SetLastError(0x55667788); return XR_
 XrResult XRAPI_CALL EndFrame(XrSession handle,const XrFrameEndInfo* info) {
   frame_incoming_error=GetLastError();
   Check(info==expected_frame,"render submission pointer preserved");
-  SetLastError(0x98765432); return runtime_sessions.count(handle)?XR_SUCCESS:XR_ERROR_HANDLE_INVALID;
+  SetLastError(0x98765432);
+  if(!runtime_sessions.count(handle)) return XR_ERROR_HANDLE_INVALID;
+  return end_frame_override;
 }
 XrResult XRAPI_CALL PollEvent(XrInstance,XrEventDataBuffer* data) {
   ++polls;
@@ -493,9 +498,35 @@ int main(int argc,char** argv) {
   Frame(request,instance,session); Frame(request,instance,session);
   Check(stops==previous+2,"authored zero stops prior effects once");
   zero_frame=false; Frame(request,instance,session); const auto expired_stops=stops;
+  // Transient bridge lock contention (generation==0) preserves active emitting state so a later zero still stops.
+  read_contended=true; Frame(request,instance,session); read_contended=false;
+  zero_frame=true; Frame(request,instance,session);
+  Check(stops==expired_stops+2,"transient bridge lock contention preserves emitting state for subsequent stop");
+  zero_frame=false; Frame(request,instance,session);
+  // XR_FRAME_DISCARDED (XR_SUCCEEDED) preserves session sync and continues submitting haptics.
+  const auto before_discard=output.size();
+  end_frame_override=XR_FRAME_DISCARDED;
+  {
+    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO,nullptr,1,XR_ENVIRONMENT_BLEND_MODE_OPAQUE,0,nullptr};
+    expected_frame=&info;
+    Check(Function<PFN_xrEndFrame>(request,instance,"xrEndFrame")(session,&info)==XR_FRAME_DISCARDED,"XR_FRAME_DISCARDED passes through");
+  }
+  end_frame_override=XR_SUCCESS;
+  Check(output.size()==before_discard+2,"XR_FRAME_DISCARDED preserves sync and continues haptic submission");
+  // XR_FAILED stops active haptics and releases ownership cleanly.
+  const auto stops_before_fail=stops, releases_before_fail=releases;
+  end_frame_override=XR_ERROR_RUNTIME_FAILURE;
+  {
+    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO,nullptr,1,XR_ENVIRONMENT_BLEND_MODE_OPAQUE,0,nullptr};
+    expected_frame=&info;
+    Check(Function<PFN_xrEndFrame>(request,instance,"xrEndFrame")(session,&info)==XR_ERROR_RUNTIME_FAILURE,"XR_FAILED passes through");
+  }
+  end_frame_override=XR_SUCCESS;
+  Check(stops==stops_before_fail+2&&releases==releases_before_fail+1,"XR_FAILED stops active haptics and releases route");
+  SyncSets(request,instance,session); Frame(request,instance,session); const auto expired_stops2=stops;
   EDOpenXRSetFixtureTime(1060);
   Focus(request,instance,session,XR_SESSION_STATE_VISIBLE);
-  Check(stops==expired_stops,"expired pulses never issue late stops against a new route");
+  Check(stops==expired_stops2,"expired pulses never issue late stops against a new route");
   Focus(request,instance,session,XR_SESSION_STATE_FOCUSED); SyncSets(request,instance,session);
   outputs_bound=false; SyncSets(request,instance,session); const auto unbound=output.size(); Frame(request,instance,session);
   Check(output.size()==unbound,"no route acquired when own outputs are unbound");

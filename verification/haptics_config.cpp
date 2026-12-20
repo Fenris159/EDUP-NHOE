@@ -311,7 +311,7 @@ void TestFullParsingEdgeCasesAndBoms() {
       "Enabled=1\r\nStrength=45\r\n"
       "FuelScooping=80\r\nFsdSupercharge=130\r\nSurfaceScannerDSS=90\r\nSystemScannerFSS=70\r\n"
       "CompositionScanner=85\r\nManifestScanner=115\r\nLimpets=95\r\nHatchBreakerAlarm=180\r\nInterdiction=150\r\n"
-      "CausticAndThargoid=110\r\nEscapePod=125\r\n"
+      "CausticAndThargoid=110\r\nEscapePod=125\r\nFlightDynamics=145\r\n"
       "[SRV]\r\n"
       "Enabled=0\r\nStrength=35\r\nScarabTurret=125\r\nScorpionTurret=110\r\nScorpionMissile=140\r\n"
       "SrvThrusters=95\r\nSrvCargoScoop=130\r\nSrvShields=75\r\nScorpionBoarding=135\r\nRhinoMiningRig=160\r\n"
@@ -378,7 +378,21 @@ void TestFullParsingEdgeCasesAndBoms() {
   Check(Near(cfg.onfoot_scales.composition_scanner, 0.85f) && Near(cfg.onfoot_scales.manifest_scanner, 1.15f) &&
         Near(cfg.onfoot_scales.limpets, 0.95f), "Space codex/manifest/limpets");
   Check(Near(cfg.onfoot_scales.hatch_breaker_alarm, 1.80f) && Near(cfg.onfoot_scales.interdiction, 1.50f), "Space hatch/interdiction");
-  Check(Near(cfg.onfoot_scales.caustic_and_thargoid, 1.10f) && Near(cfg.onfoot_scales.escape_pod, 1.25f), "Space caustic/escape");
+  Check(Near(cfg.onfoot_scales.caustic_and_thargoid, 1.10f) && Near(cfg.onfoot_scales.escape_pod, 1.25f) &&
+        Near(cfg.onfoot_scales.flight_dynamics, 1.45f), "Space caustic/escape/flight_dynamics");
+  {
+    const auto fd_default = edtrace::ParseHapticsConfigIni(nullptr, 0);
+    Check(Near(fd_default.onfoot_scales.flight_dynamics, 1.0f), "FlightDynamics defaults to 100%");
+    const char* fd_neg = "[Space]\nFlightDynamics=-10\n";
+    const char* fd_hi = "[Space]\nFlightDynamics=300\n";
+    const char* fd_bad = "[Space]\nFlightDynamics=abc\n";
+    Check(Near(edtrace::ParseHapticsConfigIni(fd_neg, std::strlen(fd_neg)).onfoot_scales.flight_dynamics, 0.0f),
+          "FlightDynamics negative clamps to 0");
+    Check(Near(edtrace::ParseHapticsConfigIni(fd_hi, std::strlen(fd_hi)).onfoot_scales.flight_dynamics, 2.0f),
+          "FlightDynamics >200 clamps to 200%");
+    Check(Near(edtrace::ParseHapticsConfigIni(fd_bad, std::strlen(fd_bad)).onfoot_scales.flight_dynamics, 1.0f),
+          "FlightDynamics invalid preserves default 100%");
+  }
 
   Check(!cfg.srv_enabled && Near(cfg.srv_strength, 0.35f), "SRV independent disabled master");
   Check(Near(cfg.onfoot_scales.scarab_turret, 1.25f) && Near(cfg.onfoot_scales.scorpion_turret, 1.10f) &&
@@ -442,6 +456,9 @@ void TestShippedTemplateFile(const char* path) {
   Check(data.find("ManifestScanner=100\r\n") != std::string::npos &&
         Near(cfg.onfoot_scales.manifest_scanner, 1.0f),
         "shipped INI sets [Space] ManifestScanner=100 with CRLF");
+  Check(data.find("FlightDynamics=100\r\n") != std::string::npos &&
+        Near(cfg.onfoot_scales.flight_dynamics, 1.0f),
+        "shipped INI sets [Space] FlightDynamics=100 with CRLF");
   Check(data.find("[Telemetry]\r\nPublishEvents=0\r\n") != std::string::npos &&
             !cfg.telemetry_publish_events,
         "shipped INI sets [Telemetry] PublishEvents=0 with CRLF");

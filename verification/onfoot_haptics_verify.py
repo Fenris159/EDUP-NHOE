@@ -89,6 +89,11 @@ def main():
             "manifest_scan_out_of_range_ignored": ("if (manifest_scan_out_of_range_) {", "if (false) {"),
             "analyser_no_target_rumbles": ("if (actor->analyser_analysis_in_progress || actor->analyser_steal_in_progress ||\n          actor->analyser_progress > 0.001f) {", "if (true) {"),
             "oxygen_recharge_keeps_low_o2_heartbeat": ("case odyssey::kEvOxygenRechargingStart:\n      // Passive suit oxygen refill after restoring energy/pressurizing stays silent;\n      // also clear any active low-oxygen heartbeat once oxygen is actively refilling.\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }\n      vital_low_oxygen_ = false;\n      SyncVitalsHeartbeat(input.object, now, true);", "case odyssey::kEvOxygenRechargingStart:\n      if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }"),
+            "manifest_scan_zero_inrange_renews": ("if (manifest_scan_progress_ > 0.0f || (manifest_scan_out_of_range_ && input.value >= 0.0f))", "if (input.value >= 0.0f)"),
+            "health_level_keeps_alarm_latched": ("else if (actor->health_level >= 0.30f) { vital_low_health_ = false; vital_health_alarm_ = false; }", "else if (actor->health_level >= 0.30f) { vital_low_health_ = false; }"),
+            "docking_leaves_caustic_active": ("void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {\n  StopLoopByKind(LoopKind::CausticBurn, now, 100);", "void OnFootHaptics::ClearDockedLoops(std::uint64_t now) noexcept {\n  /* copied fault: keep caustic active on dock */"),
+            "stoploop_clips_at_watchdog": ("value.deadline = std::max(value.deadline, Deadline(now, fade_ms));", "/* copied fault: leave old watchdog deadline */"),
+            "hyperdrive_jump_ignores_playing_guard": ("if (input.id == odyssey::kEvHyperdriveJump || input.id == odyssey::kEvSupercruiseManualExit) {\n    if (!input.playing || explicitly_non_player) { ++stats_.rejected; return true; }", "if (input.id == odyssey::kEvHyperdriveJump || input.id == odyssey::kEvSupercruiseManualExit) {"),
         }
         for name, (old, new) in mutants.items():
             assert old in original, name

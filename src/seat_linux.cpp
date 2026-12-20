@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -77,8 +78,16 @@ struct Audio {
     operation_unref(op);
     return done;
   }
+  bool Available() const {
+    return lib && mainloop_new && mainloop_free && mainloop_get_api && mainloop_iterate &&
+           context_new && context_connect && context_get_state && context_disconnect &&
+           context_unref && context_get_server_info && context_get_sink_info_list &&
+           operation_get_state && operation_unref &&
+           stream_new && stream_connect_playback && stream_get_state && stream_write &&
+           stream_writable_size && stream_disconnect && stream_unref;
+  }
   bool Scan() {
-    if (!lib || !(loop = mainloop_new()) || !(context = context_new(mainloop_get_api(loop),"EDUP-NHOE seats")) ||
+    if (!Available() || !(loop = mainloop_new()) || !(context = context_new(mainloop_get_api(loop),"EDUP-NHOE seats")) ||
         context_connect(context,nullptr,PA_CONTEXT_NOAUTOSPAWN,nullptr) < 0 ||
         !Wait([&]{ return context_get_state(context) == PA_CONTEXT_READY; })) return false;
     if (!Complete(context_get_server_info(context, [](pa_context*,const pa_server_info* info,void* data) {
@@ -120,6 +129,29 @@ struct Audio {
     return stream_write(stream,samples,frames*channels*sizeof(float),nullptr,0,PA_SEEK_RELATIVE) >= 0 && Pump();
   }
 };
+bool WriteAll(int fd, const char* data, std::size_t size, int timeout_ms = 50) {
+  const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+  std::size_t offset = 0;
+  while (offset < size) {
+    const auto sent = write(fd, data + offset, size - offset);
+    if (sent > 0) {
+      offset += static_cast<std::size_t>(sent);
+      continue;
+    }
+    if (sent < 0 && errno == EINTR) continue;
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      const auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+      if (remain <= 0) return false;
+      pollfd pfd{fd, POLLOUT, 0};
+      const int ready = poll(&pfd, 1, static_cast<int>(remain));
+      if (ready < 0 && errno == EINTR) continue;
+      if (ready <= 0 || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
 }
 
 std::vector<Device> Devices(int model, Digest) {
@@ -136,8 +168,7 @@ struct Output::Native {
   ~Native() {
     if (fd >= 0) {
       constexpr char zero[] = "M00\rM10\rM20\rM30\rM40\rM50\rM60\rM70\r";
-      const auto sent = write(fd,zero,sizeof(zero)-1);
-      (void)sent;
+      (void)WriteAll(fd, zero, sizeof(zero) - 1, 100);
       close(fd);
     }
   }
@@ -157,7 +188,7 @@ struct Output::Native {
       tty.c_cflag |= CLOCAL|CREAD;
       cfsetspeed(&tty,B115200);
       std::fill_n(previous,8,-1);
-      return !tcsetattr(fd,TCSANOW,&tty) && write(fd,"A0\r",3)==3 && Render(p,{});
+      return !tcsetattr(fd,TCSANOW,&tty) && WriteAll(fd, "A0\r", 3) && Render(p, {});
     }
     return false;
   }
@@ -166,7 +197,7 @@ struct Output::Native {
     pollfd port{fd,0,0};
     if (poll(&port,1,0) > 0 && (port.revents & (POLLHUP|POLLERR|POLLNVAL))) return false;
     const auto cmd = PadCommands(levels,previous);
-    return cmd.empty() || write(fd,cmd.data(),cmd.size()) == static_cast<ssize_t>(cmd.size());
+    return cmd.empty() || WriteAll(fd, cmd.data(), cmd.size());
   }
 };
 
@@ -193,7 +224,7 @@ bool Output::Test(const Profile& p,int channel,Digest) {
   const auto start = Clock::now();
   while (Clock::now()-start < std::chrono::milliseconds(350)) {
     Levels levels{};
-    if (Clock::now()-start < std::chrono::milliseconds(220)) levels[channel] = std::min(p.gain,15)*.01f;
+    if (Clock::now()-start < std::chrono::milliseconds(220)) levels[channel] = p.gain*.01f;
     if (!output.Render(p,levels)) return false;
     usleep(10000);
   }

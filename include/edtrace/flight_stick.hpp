@@ -3,7 +3,7 @@
 
 namespace edtrace {
 std::array<bool, std::size(kFlightStickModels)> FlightStickAvailability();
-bool FlightStickTest(const FlightStickModel& model);
+bool FlightStickTest(const FlightStickModel& model, int motor = -1, float gain = 1);
 void FlightStickPublish(HapticFrame frame) noexcept;
 bool FlightStickPoll(const FlightStickModel& model, bool enabled, const HapticsConfig& config, std::uint32_t di_product);
 std::string FlightStickDiagnostics();

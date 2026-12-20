@@ -84,6 +84,14 @@ else()
   target_compile_options(installer_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+set(tuning_ini "${CMAKE_CURRENT_SOURCE_DIR}/../config/nhoe.ini")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${tuning_ini}")
+file(STRINGS "${tuning_ini}" tuning_lines REGEX "^([[]|[A-Za-z0-9]+=)")
+list(JOIN tuning_lines "\n" tuning_defaults)
+file(CONFIGURE OUTPUT tuning_defaults.hpp CONTENT [=[
+constexpr char tuning_defaults[] = R"INI(@tuning_defaults@)INI";
+]=] @ONLY)
+
 set(IMGUI "${imgui_SOURCE_DIR}")
 add_library(installer_ui STATIC ui.cpp ../src/seat.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
   "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"

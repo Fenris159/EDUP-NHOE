@@ -9,6 +9,8 @@ std::string Profile::Encode() const {
   out << model << ' ' << gain << ' ' << hz << ' ' << ship << ' ' << srv << ' '
       << landing << ' ' << damage << ' ' << zones << ' ' << id;
   for (int value : strength) out << ' ' << value;
+  if (motors.activity != MotorLevels{}.activity)
+    for (const auto& row : motors.activity) for (int level : row) out << ' ' << level;
   return out.str();
 }
 Profile Profile::Parse(const std::string& text) {
@@ -21,7 +23,11 @@ Profile Profile::Parse(const std::string& text) {
     return {};
   if (in >> std::ws && !in.eof()) {
     for (int& value : p.strength) if (!(in >> value) || value < 0 || value > 100) return {};
-    if (in >> extra) return {};
+    if (in >> std::ws && !in.eof()) {
+      for (auto& row : p.motors.activity)
+        for (auto& level : row) if (!(in >> level) || level < 0 || level > 100) return {};
+      if (in >> extra) return {};
+    }
   }
   return p;
 }
@@ -39,27 +45,31 @@ HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
   } else if (mode == 2) {
     if (landing) pan = level(6,e.landing);
     if (damage && e.hit > 0) {
-      unsigned backs[8]{}, count = 0;
+      const bool pan_only = zones.find_first_of("BA") == zones.npos;
+      unsigned targets[8]{}, count = 0;
       for (unsigned i=0; i<zones.size(); ++i)
-        if (zones[i] == 'B' || zones[i] == 'A') backs[count++] = i;
+        if ((pan_only ? zones[i] == 'P' : zones[i] == 'B' || zones[i] == 'A') && motors.activity[2][i]) targets[count++] = i;
       if (count) {
         const auto seed = static_cast<std::uint32_t>(e.hit_start) * 2654435769u;
-        index = backs[(seed >> 16) % count] / 8.0f;
+        index = targets[(seed >> 16) % count] / 8.0f;
         hit = level(7,e.hit);
       }
     }
   }
-  return {pan,back,hit,index};
+  if (pan == 0 && back == 0 && hit == 0) return {};
+  // Only on-foot hits need the fourth relay channel for a motor index.
+  return {pan,back,hit,hit > 0 ? index : mode == 1 ? .25f : mode == 2 ? .5f : 0.f};
 }
 
 Levels Profile::Channels(HapticFrame mix) const {
   Levels levels{};
+  const int mode = mix.left > 0 || mix.right == .5f ? 2 : mix.right == .25f ? 1 : 0;
   for (unsigned i=0; i<zones.size(); ++i) {
     const char z = zones[i];
     if (z == 'X') continue;
     float value = z == 'P' ? mix.low : z == 'B' ? mix.high : std::max(mix.low,mix.high);
-    if (z != 'P' && i == mix.right*8) value = std::max(value, mix.left);
-    levels[i] = HapticUnit(value)*gain*.01f;
+    if (mix.left > 0 && i == static_cast<unsigned>(std::lround(mix.right*8))) value = std::max(value, mix.left);
+    levels[i] = HapticUnit(value)*gain*.01f*motors.gain(mode,i);
   }
   return levels;
 }
@@ -67,7 +77,8 @@ Levels Profile::Channels(HapticFrame mix) const {
 std::string PadCommands(const Levels& levels, int (&previous)[8]) {
   std::string cmd;
   for (int i=0; i<8; ++i) {
-    const int value = std::lround(levels[i]*100);
+    // Keep an already running motor on through the last fractional percent of its fade.
+    const int value = std::max(previous[i] > 0 && levels[i] > 0 ? 1L : 0L, std::lround(levels[i]*100));
     if (previous[i] == value) continue;
     cmd += "M"+std::to_string(i)+std::to_string(value)+"\r";
     previous[i] = value;

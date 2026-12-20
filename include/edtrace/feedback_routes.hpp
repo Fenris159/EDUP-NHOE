@@ -23,7 +23,9 @@ struct FeedbackRoutes {
   bool Add(std::string_view id) {
     if (count == capacity || id.size() >= kControllerIdCapacity || Find(id) >= 0) return false;
     const auto* stick = FlightStickForId(id);
-    if ((!stick && !IsGameInputRumbleId(id) && !IsFfbControllerId(id)) || stick == &kWinwingAll) return false;
+    const bool linux_pad = IsLinuxControllerId(id);
+    if ((!stick && !linux_pad && !IsGameInputRumbleId(id) && !IsFfbControllerId(id)) || stick == &kWinwingAll) return false;
+    if (count && IsLinuxControllerId(rows[0].id) != linux_pad) return false;
     for (unsigned i = 0; i < count; ++i) {
       std::string_view other(rows[i].id);
       if ((IsDirectInputFfbId(id) && IsDirectInputFfbId(other)) ||
@@ -46,16 +48,16 @@ struct FeedbackRoutes {
       const auto pos = text.find('|');
       auto item = text.substr(0,pos);
       const auto comma = item.find(',');
-      if (comma == item.npos || item.back() == ',' || !Add(item.substr(0,comma))) return false;
+      if (comma == item.npos || item.back() == ',' || !Add(item.substr(0,comma))) { count = 0; return false; }
       item.remove_prefix(comma+1);
       for (auto& v : rows[count-1].gain) {
         auto stop = item.find(',');
         if (stop == item.npos) stop = item.size();
         auto value = std::from_chars(item.data(),item.data()+stop,v);
-        if (value.ec != std::errc{} || value.ptr != item.data()+stop || v < 0 || v > 100) return false;
+        if (value.ec != std::errc{} || value.ptr != item.data()+stop || v < 0 || v > 100) { count = 0; return false; }
         item.remove_prefix(stop + (stop < item.size()));
       }
-      if (!item.empty()) return false;
+      if (!item.empty()) { count = 0; return false; }
       if (pos == text.npos) return true;
       text.remove_prefix(pos+1);
     }

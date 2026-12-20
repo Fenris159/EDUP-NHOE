@@ -4,6 +4,7 @@
 #include "edtrace/mac_haptics.hpp"
 #endif
 #include "edtrace/xinput_output.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/motor_headroom.hpp"
 #include "edtrace/onfoot_runtime.hpp"
 #ifdef ED_CROSSOVER_COMPAT
@@ -520,6 +521,35 @@ int wmain(int argc, wchar_t** argv) {
     Check(snapshot.left == 22000 && snapshot.right == 18000,
           "closing ShipYard/OutFitting restores ongoing native rumble");
     Check(wwise(1,&zero) == 0,"authored stop after travel pulse");
+    // Deterministic 150 ms authored_ms source lease expiry when native Wwise stop is lost.
+    {
+      static std::uint64_t authored_now_ms = 20000;
+      edtrace::XInputOutputSetAuthoredClockForTest([]() noexcept -> std::uint64_t { return authored_now_ms; });
+      Check(wwise(1, &hangar_loop) == 0, "authored frame recorded on deterministic clock"); read(&snapshot);
+      Check(snapshot.left == 22000 && snapshot.right == 18000, "authored frame active prior to 150 ms lease");
+      authored_now_ms = 20100;
+      edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+      Check(snapshot.left == 22000 && snapshot.right == 18000, "authored frame remains active at 100 ms");
+      authored_now_ms = 20155;
+      edtrace::XInputOutputSetOnFootFrame({}, true); read(&snapshot);
+      Check(snapshot.left == 0 && snapshot.right == 0, "lost Wwise stop expires cleanly at 150 ms authored lease");
+      edtrace::XInputOutputSetAuthoredClockForTest(nullptr);
+    }
+    // Single-pad MainMotors=0 on 2-motor XInput fallback stays silent on simultaneous main+trigger
+    // (no 50% trigger fallback leak) and XInputOutputLastMix reflects pad attenuation.
+    {
+      edtrace::routing::pad_main = 0.0f;
+      edtrace::routing::pad_triggers = 1.0f;
+      edtrace::XInputOutputSetOnFootFrame({0.60f, 0.40f, 0.80f, 0.90f}, true); read(&snapshot);
+      const auto mix_muted = edtrace::XInputOutputLastMix();
+      Check(snapshot.left == 0 && snapshot.right == 0 &&
+            mix_muted.low == 0.0f && mix_muted.high == 0.0f &&
+            mix_muted.left > 0.70f && mix_muted.right > 0.80f,
+            "single-pad MainMotors=0 silences 2-motor grips without trigger fallback spike and updates LastMix");
+      edtrace::routing::pad_main = 1.0f;
+      edtrace::routing::pad_triggers = 1.0f;
+      edtrace::XInputOutputSetOnFootFrame({}, false);
+    }
     edtrace::StartOnFootFeedback(.5f,true,.5f,true,nullptr,nullptr,true,.5f);
     // Verify native Wwise SCO works directly with OnFoot and ShipCombat disabled!
     edtrace::TickOnFootFeedback(false,890,{},false,true);
@@ -683,6 +713,11 @@ int wmain(int argc, wchar_t** argv) {
   Check(set(0, nullptr) == ERROR_INVALID_PARAMETER && GetLastError() == 0x55aa0000, "null request forwarded unchanged");
   Check(set(0, reinterpret_cast<XINPUT_VIBRATION*>(1)) == ERROR_NOACCESS && GetLastError() == 0x55aa0001, "unreadable request forwarded unchanged");
   edtrace::XInputOutputSetReady(true, false);
+  if (verified) {
+    reset();
+    Check(wwise(1, &pulse) == 0, "disconnected nonzero Wwise call accepted quietly while gain is active"); read(&snapshot);
+    Check(snapshot.set_calls == 0, "disconnected nonzero +96 dB Wwise call never leaks to physical slot 1");
+  }
   Check(wwise(1, &zero) == 0, "disconnected target call remains native"); read(&snapshot);
   Check(snapshot.index == 1, "disconnect disables remapping without changing detection");
   edtrace::XInputOutputSetReady(false, true);

@@ -42,6 +42,7 @@ DWORD XInputOutputServiceShutdown() noexcept;
 // Call only once gain restoration and output binding restoration succeeded.
 void XInputOutputEndShutdown() noexcept;
 XInputOutputStats XInputOutputGetStats() noexcept;
+HapticFrame XInputOutputLastMix() noexcept;
 MotorBackend XInputOutputNativeBackend() noexcept;
 // Supplemental output is mixed per motor with the latest authored frame.
 // ready=false removes only supplemental output. Global route cancellation
@@ -59,7 +60,8 @@ void XInputOutputSetCameraMuteQuery(CameraMuteMaskQuery query) noexcept;
 void XInputOutputSetStationMenuMute(bool muted) noexcept;
 // Reports whether camera/menu muting is currently active in the mixer.
 bool XInputOutputCameraMuted() noexcept;
-// Verification-only monotonic clock override for deterministic comfort-taper tests.
+// Verification-only monotonic clock overrides for deterministic tests.
 using ComfortClock = std::uint64_t (*)() noexcept;
 void XInputOutputSetComfortClockForTest(ComfortClock clock) noexcept;
+void XInputOutputSetAuthoredClockForTest(ComfortClock clock) noexcept;
 }

@@ -103,6 +103,7 @@ struct OnFootCategoryScales {
   // [Space]
   float fuel_scooping = 1.0f;
   float fsd_supercharge = 1.0f;
+  float flight_dynamics = 1.0f;
   float surface_scanner_dss = 1.0f;
   float system_scanner_fss = 1.0f;
   float composition_scanner = 1.0f;

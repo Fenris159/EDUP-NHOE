@@ -200,12 +200,25 @@ def build(directory, work, tool, runtime):
         path.with_name(path.name + ".sha256").write_text(f"{checksum(path)}  {path.name}\n")
 
 
-def pinned_download(path, url, expected):
+def pinned_download(path, url, expected, executable=False):
     if not path.exists():
-        command("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-                "--output", str(path), url)
+        part = path.with_name(path.name + ".part")
+        try:
+            command("curl", "--fail", "--silent", "--show-error", "--location",
+                    "--proto", "=https", "--proto-redir", "=https",
+                    "--output", str(part), url)
+            if checksum(part) != expected:
+                raise ValueError(f"Pinned download changed: {path.name}")
+            if executable:
+                part.chmod(0o755)
+            part.replace(path)
+        except Exception:
+            part.unlink(missing_ok=True)
+            raise
     if checksum(path) != expected:
         raise ValueError(f"Pinned download changed: {path.name}")
+    if executable:
+        path.chmod(0o755)
     return path
 
 
@@ -219,12 +232,10 @@ def main():
     work = options.build.resolve()
     work.mkdir(parents=True, exist_ok=True)
     tool = options.appimagetool or pinned_download(work / "appimagetool.AppImage",
-                                                   APPIMAGE_TOOL, APPIMAGE_TOOL_SHA256)
+                                                   APPIMAGE_TOOL, APPIMAGE_TOOL_SHA256, executable=True)
     runtime = options.appimage_runtime or pinned_download(work / "runtime-x86_64",
                                                           APPIMAGE_RUNTIME, APPIMAGE_RUNTIME_SHA256)
-    tool = tool.resolve()
-    tool.chmod(0o755)
-    build(options.directory.resolve(), work, tool, runtime.resolve())
+    build(options.directory.resolve(), work, tool.resolve(), runtime.resolve())
 
 
 if __name__ == "__main__":

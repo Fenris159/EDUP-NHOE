@@ -47,8 +47,27 @@ ShipWeaponHaptics ship_engine, seat_weapons;
 ScoHaptics sco_engine, seat_sco;
 float strength = 0, ship_strength = 0, sco_strength = 0;
 bool use_config_masters = false;
+bool space_controller_enabled = false;
+float flight_dynamics_scale = 1.0f;
+float dynamics_gain = 0, boost_gain = 0, travel_gain = 0, impact_gain = 0;
 ShipMotionPost post_ship_motion = nullptr;
 ShipMotionCancel cancel_ship_motion = nullptr;
+struct MotionState {
+  std::uint64_t impact = 0, boost = 0, detonation = 0, suspension = 0;
+  std::uint64_t jump = 0, drop = 0, last_exit = 0, last_travel = 0;
+  std::uint64_t boost_window_until = 0;
+  bool boost_engines_seen = false;
+  std::uint64_t dynamics = 0;
+  float change = 0, previous[5]{};
+  unsigned seen = 0, percent_scale = 0;
+  std::uint64_t grip_until = 0, last_stop = 0;
+  NativeMotionCategory paired = NativeMotionCategory::Other;
+  bool had_grip = false;
+  std::uint64_t since = 0, wheel_owner = 0;
+  float blast = 0;
+  int wheels = -1;
+};
+MotionState motion{};
 
 ShipCallbackState& ShipCalls(std::uint64_t object) noexcept {
   return ship_calls[(object ^ (object >> 12) ^ (object >> 24) ^ (object >> 36)) % ship_calls.size()];
@@ -158,6 +177,11 @@ static int VehicleImpact(const OnFootInput& input) noexcept {
     // Cockpit impacts and collisions, including the scoped motion events.
     case 1851848329u: case 4090524289u: case 3007528978u: case 998620921u:
     case 4145254907u: case 1899271952u: case 4081466u: case 3876454066u: return 0;
+    // Hull and physics emitters can also belong to another ship.
+    case 685855539u: case 1419391917u: case 4086201380u:
+    case 2040158284u: case 2315646605u: case 2632285979u: case 3655933990u:
+    case 3597983935u: case 3199816812u: case 2879602485u: case 671569890u:
+      return engine.LocalShipEmitter(input.object) ? 0 : -1;
     // SRV physics, glass, metal and wheel collision motion.
     case 597193552u: case 1071413036u: case 580460731u: case 3634833907u:
     case 4083192092u: case 3867266485u: case 4221643043u: return 1;
@@ -178,14 +202,15 @@ static void Enqueue(const OnFootInput& input) noexcept {
   }
   const bool sco_relevant = sco_configured.load(std::memory_order_relaxed) &&
                             ScoHaptics::Observes(input.kind, input.id);
-  const bool ship_global = ship_configured.load(std::memory_order_relaxed) &&
-                           input.object == UINT64_MAX &&
+  const bool ship_global = (ship_configured.load(std::memory_order_relaxed) ||
+                            routing::seat_enabled.load(std::memory_order_relaxed)) &&
+                           (input.object == UINT64_MAX || input.kind == OnFootInputKind::State) &&
                            ShipWeaponHaptics::Observes(input.kind, input.id);
   const bool telemetry_relevant = telemetry_sink.load(std::memory_order_acquire) != nullptr &&
                                   TelemetryRelevant(input);
   if (!input.ship.tracked && !ship_global && !sco_relevant && !telemetry_relevant &&
       !onfoot_configured.load(std::memory_order_relaxed) &&
-      !(routing::enabled.load(std::memory_order_relaxed) && RoutingContextRelevant(input))) return;
+      !((routing::track_motors || routing::enabled.load(std::memory_order_relaxed)) && RoutingContextRelevant(input))) return;
   const auto admitted = activity.load(std::memory_order_acquire);
   const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
@@ -254,6 +279,13 @@ void SetOnFootTriggerRouting(const TriggerRouting& routing) noexcept {
 }
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   use_config_masters = true;
+  space_controller_enabled = config.space_enabled && config.space_strength > 0.0f;
+  flight_dynamics_scale = config.onfoot_scales.flight_dynamics;
+  dynamics_gain = config.EffectiveOnFootScales().space_group_scale * flight_dynamics_scale;
+  const auto main = config.native.EffectiveMainScale();
+  boost_gain = space_controller_enabled ? main * config.native.Category(NativeMotionCategory::ShipEnginesAndModules) : 0.0f;
+  travel_gain = space_controller_enabled ? main * config.native.Category(NativeMotionCategory::FsdAndSupercruise) : 0.0f;
+  impact_gain = space_controller_enabled ? main * config.native.Category(NativeMotionCategory::ShipImpacts) : 0.0f;
   engine.SetScales(config.EffectiveOnFootScales());
   ship_engine.SetScales(config.EffectiveShipWeaponScales());
   sco_engine.SetScales(config.EffectiveScoScales());
@@ -286,17 +318,16 @@ static void ObserveContext(const OnFootInput& input) {
 }
 
 void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool ship_ready, bool sco_ready, bool seat_ready) noexcept {
-  struct Motion {
-    std::uint64_t impact = 0, boost = 0, detonation = 0, suspension = 0;
-    std::uint64_t since = 0, wheel_owner = 0;
-    float blast = 0;
-    int wheels = -1;
-  };
-  static Motion motion;
+  const bool input_ready = ready;
+  const bool input_ship_ready = ship_ready;
+  const bool input_sco_ready = sco_ready;
   const bool track_seat = routing::seat_enabled.load();
-  const bool seat = track_seat && seat_ready && ready && !routing::paused;
+  bool seat = track_seat && seat_ready && input_ready && !routing::paused;
   routing::seat_effects = {};
-  if (!seat) motion = {};
+  auto& trace = routing::trace;
+  trace.travel = trace.dynamics = 0;
+  trace.expires = 0;
+  if (!input_ready || routing::paused) motion = {};
   else if (!motion.since) motion.since = now;
   seat_weapons.SetActive(seat && routing::context == 0);
   seat_sco.SetActive(seat && routing::context == 0);
@@ -311,12 +342,17 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   const auto sink = telemetry_sink.load(std::memory_order_acquire);
   const bool track_telemetry = sink != nullptr;
   const bool track_sco = sco_configured.load(std::memory_order_relaxed);
-  ready = ready && available && track_onfoot;
-  ship_ready = ship_ready && available && ship_configured.load(std::memory_order_relaxed) && ship_strength > 0;
-  sco_ready = sco_ready && available && track_sco && sco_strength > 0;
-  const auto current_activity = SetActivity(activity,ready);
-  const auto current_ship_activity = SetActivity(ship_activity,ship_ready);
-  const auto current_sco_activity = SetActivity(sco_activity,sco_ready);
+  const bool track_ship = ship_configured.load(std::memory_order_relaxed);
+  ready = ready && available && track_onfoot && !routing::paused;
+  ship_ready = ship_ready && available && track_ship && ship_strength > 0 && !routing::paused;
+  sco_ready = sco_ready && available && track_sco && sco_strength > 0 && !routing::paused;
+  auto current_activity = SetActivity(activity,ready);
+  auto current_ship_activity = SetActivity(ship_activity,ship_ready);
+  auto current_sco_activity = SetActivity(sco_activity,sco_ready);
+  const auto pre_unpause_activity = current_activity;
+  const auto pre_unpause_ship_activity = current_ship_activity;
+  const auto pre_unpause_sco_activity = current_sco_activity;
+  bool unpaused_this_tick = false;
   engine.SetActive(ready);
   engine.SetTriggerRouting(TriggerRouting::FromMask(trigger_routing_mask.load(std::memory_order_acquire)));
   ship_engine.SetActive(ship_ready);
@@ -325,26 +361,116 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   for (std::size_t consumed = 0; consumed < kCapacity && !dropped.load(std::memory_order_acquire) &&
        Pop(input,admitted,sco_admitted); ++consumed) {
     const int previous = routing::context;
-    if (track_seat || routing::enabled.load()) ObserveContext(input);
-    if (track_seat && (previous != routing::context || routing::paused)) {
+    const bool was_paused = routing::paused;
+    ObserveContext(input);
+    if (previous != routing::context || was_paused != routing::paused || routing::paused) {
       motion = {};
-      motion.since = now;
-      seat_weapons.SetActive(false);
-      seat_sco.SetActive(false);
+      motion.since = input.milliseconds;
+      if (was_paused != routing::paused) {
+        ready = input_ready && available && track_onfoot && !routing::paused;
+        ship_ready = input_ship_ready && available && track_ship && ship_strength > 0 && !routing::paused;
+        sco_ready = input_sco_ready && available && track_sco && sco_strength > 0 && !routing::paused;
+        current_activity = SetActivity(activity, ready);
+        current_ship_activity = SetActivity(ship_activity, ship_ready);
+        current_sco_activity = SetActivity(sco_activity, sco_ready);
+        engine.SetActive(ready);
+        ship_engine.SetActive(ship_ready);
+        sco_engine.SetActive(sco_ready);
+        unpaused_this_tick = was_paused && !routing::paused;
+      }
+      seat = track_seat && seat_ready && input_ready && !routing::paused;
+      seat_weapons.SetActive(seat && routing::context == 0);
+      seat_sco.SetActive(seat && routing::context == 0);
     }
-    const bool seat_cue = seat && ready && admitted == current_activity && !routing::paused &&
-                          input.milliseconds >= motion.since && routing::context >= 0;
-    if (seat_cue) {
-      if (VehicleImpact(input) == routing::context && engine.AllowVehicleCue(input.object))
+    const bool act_ok = admitted == current_activity || (unpaused_this_tick && admitted == pre_unpause_activity);
+    const bool ship_act_ok = input.ship.activity == current_ship_activity ||
+                             (unpaused_this_tick && input.ship.activity == pre_unpause_ship_activity);
+    const bool sco_act_ok = sco_admitted == current_sco_activity ||
+                            (unpaused_this_tick && sco_admitted == pre_unpause_sco_activity);
+    const bool vehicle_cue = ready && act_ok && !routing::paused &&
+                             input.milliseconds >= motion.since && routing::context >= 0;
+    bool trace_relevant = false;
+    if (vehicle_cue) {
+      if (routing::context == 0 && input.kind == OnFootInputKind::Parameter && input.result == 1 &&
+          std::isfinite(input.value)) {
+        // The self RTPCs have different units. Use changes only, never steady gravity.
+        constexpr std::uint32_t ids[]{2768911319u,2658624464u,3034663837u,3353101338u,1587172898u};
+        for (unsigned i = 0; i < std::size(ids); ++i) {
+          if (input.id != ids[i]) continue;
+          if (!engine.AllowVehicleCue(input.object)) break;
+          auto& last = motion.previous[i];
+          if (i != 0 && i != 3 && std::fabs(input.value) > 2.0f) motion.percent_scale |= 1u << i;
+          const float range = (i == 0 || i == 3) ? 10.f : (motion.percent_scale & (1u << i)) ? 100.f : 1.f;
+          const float delta = HapticUnit(std::fabs(input.value-last)/range);
+          if ((motion.seen & (1u << i)) && delta > .05f) {
+            const float active_change = motion.dynamics && input.milliseconds >= motion.dynamics &&
+                input.milliseconds - motion.dynamics < 160
+                ? motion.change * (1.0f - (input.milliseconds - motion.dynamics) / 160.0f) : 0.0f;
+            if (delta >= active_change) {
+              motion.change = delta;
+              motion.dynamics = input.milliseconds;
+              trace_relevant = true;
+            }
+          }
+          motion.seen |= 1u << i;
+          last = input.value;
+          break;
+        }
+      }
+      if (VehicleImpact(input) == routing::context && engine.AllowVehicleCue(input.object)) {
         motion.impact = input.milliseconds;
+        trace_relevant = true;
+      }
       if (routing::context == 0 && input.kind == OnFootInputKind::Post && input.playing) {
-        if (ShipBoostStart(input.id) && engine.LocalShipEmitter(input.object)) motion.boost = input.milliseconds;
+        if (ShipBoostStart(input.id) && engine.LocalShipEmitter(input.object)) {
+          motion.boost = input.milliseconds;
+          motion.boost_window_until = input.milliseconds + 3500;
+          motion.boost_engines_seen = false;
+          trace_relevant = true;
+        }
+        // Local FSD transitions also provide a fallback when no Motion voice reaches the grips.
+        switch (input.id) {
+          case 3653161438u: // supercruise_jump
+          case 676814074u: // hyperdrive_jump_internal
+          case odyssey::kEvHyperdriveJump:
+            if (engine.AllowVehicleCue(input.object)) {
+              motion.boost = motion.drop = motion.last_exit = motion.boost_window_until = 0;
+              motion.boost_engines_seen = false;
+              motion.jump = input.milliseconds;
+              trace_relevant = true;
+            }
+            break;
+          case 1361975294u: case 3669379673u: case 4285165709u: // Supercruise exit
+          case 1683990792u: case 279486371u: case 3428583486u: // Hyperspace exit
+          case odyssey::kEvSupercruiseManualExit:
+            if (engine.AllowVehicleCue(input.object)) {
+              motion.boost = motion.jump = motion.dynamics = motion.boost_window_until = 0;
+              motion.boost_engines_seen = false;
+              motion.seen = 0;
+              if (motion.paired == NativeMotionCategory::FsdAndSupercruise)
+                motion.grip_until = std::min(motion.grip_until,input.milliseconds+1000);
+              if (!motion.last_exit || input.milliseconds >= motion.last_exit + 1200) {
+                motion.last_exit = input.milliseconds;
+                motion.drop = motion.last_travel && input.milliseconds <= motion.last_travel + 200 ? 0 : input.milliseconds;
+              }
+              trace_relevant = true;
+            }
+            break;
+          case 367594288u: // hyperdrive_cancel_internal
+            if (engine.AllowVehicleCue(input.object)) {
+              motion.jump = motion.grip_until = motion.boost_window_until = 0;
+              motion.boost_engines_seen = false;
+              trace_relevant = true;
+            }
+            break;
+        }
         // Primary Motherlode shockwaves only. Flybys and countdown sounds are separate events.
         switch (input.id) {
           case 2790721491u: case 1629721711u: case 1697057251u: case 798175562u:
             if (engine.AllowVehicleCue(input.object) && input.distance >= 0 && input.distance < 4500) {
               motion.detonation = input.milliseconds;
               motion.blast = 1.0f - input.distance / 4500.0f;
+              trace_relevant = true;
             }
             break;
         }
@@ -357,13 +483,33 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
           motion.wheels = -1;
         }
         const int wheels = static_cast<int>(input.value);
-        if (motion.wheels == 0 && wheels > 0) motion.impact = input.milliseconds;
-        else if (motion.wheels > 0 && wheels > 0 && wheels != motion.wheels) motion.suspension = input.milliseconds;
+        if (motion.wheels == 0 && wheels > 0) { motion.impact = input.milliseconds; trace_relevant = true; }
+        else if (motion.wheels > 0 && wheels > 0 && wheels != motion.wheels) { motion.suspension = input.milliseconds; trace_relevant = true; }
         motion.wheels = wheels;
       }
+      if (input.kind == OnFootInputKind::Parameter && input.result == 1 && std::fabs(input.value) > 0.0f &&
+          (input.id == odyssey::kRtpcSrvTriggerThruster ||
+           input.id == odyssey::kRtpcSrvPitchThruster ||
+           input.id == odyssey::kRtpcSrvRollThruster)) {
+        trace_relevant = true;
+      }
+    }
+    if (trace.enabled && (trace_relevant ||
+        (input.kind == OnFootInputKind::State && input.result == 1 &&
+         (input.id == odyssey::kStMainGameflow || input.id == odyssey::kStOnFootLocation ||
+          input.id == odyssey::kStPlayerVesselShutdown)) ||
+        (input.kind == OnFootInputKind::Switch && input.result == 1 &&
+         (input.id == odyssey::kSwScoBoost || input.id == odyssey::kSwDockStatus)))) {
+      trace.event = input.id;
+      trace.time = input.milliseconds;
     }
     if (track_onfoot && input.kind != OnFootInputKind::StopPlayedEvent) {
-      engine.Accept(input, ready && admitted == current_activity);
+      const auto accepted_before = engine.Stats().accepted;
+      engine.Accept(input, ready && act_ok && !routing::paused);
+      if (trace.enabled && engine.Stats().accepted != accepted_before) {
+        trace.event = input.id;
+        trace.time = input.milliseconds;
+      }
       if (track_telemetry && input.kind == OnFootInputKind::Post) {
         sink(engine.ClassifyPostForTelemetry(input));
       }
@@ -375,77 +521,166 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
       }
     }
     if (track_seat) {
-      const bool permitted = seat_cue && routing::context == 0;
-      if (input.ship.tracked || (input.object == UINT64_MAX && ShipWeaponHaptics::Observes(input.kind,input.id)))
+      const bool permitted = seat && vehicle_cue && routing::context == 0;
+      if (input.ship.tracked ||
+          ((input.object == UINT64_MAX || input.kind == OnFootInputKind::State) &&
+           ShipWeaponHaptics::Observes(input.kind, input.id)))
         seat_weapons.Accept(input, permitted, input.ship.overlapping);
       if (ScoHaptics::Observes(input.kind,input.id)) seat_sco.Accept(input, permitted);
     }
     if (track_sco && ScoHaptics::Observes(input.kind,input.id))
-      sco_engine.Accept(input,sco_ready && sco_admitted == current_sco_activity);
+      sco_engine.Accept(input,sco_ready && sco_act_ok && !routing::paused);
     if (input.ship.tracked) {
-      ship_engine.Accept(input,ship_ready && input.ship.activity == current_ship_activity,input.ship.overlapping);
+      if (track_ship)
+        ship_engine.Accept(input,ship_ready && ship_act_ok && !routing::paused,input.ship.overlapping);
       ShipCalls(input.object).queued.fetch_sub(1,std::memory_order_release);
-    } else if (ship_configured.load(std::memory_order_relaxed) &&
-               input.object == UINT64_MAX &&
+    } else if (track_ship &&
+               (input.object == UINT64_MAX || input.kind == OnFootInputKind::State) &&
                ShipWeaponHaptics::Observes(input.kind, input.id)) {
-      ship_engine.Accept(input, ship_ready, false);
+      ship_engine.Accept(input, ship_ready && !routing::paused, false);
     }
     processed.fetch_add(1,std::memory_order_relaxed);
   }
+  if (routing::paused) {
+    ready = ship_ready = sco_ready = seat = false;
+    motion = {};
+  }
   if (dropped.load(std::memory_order_acquire)) {
     faulted.store(true,std::memory_order_release); accepting.store(false,std::memory_order_release);
-    ready = ship_ready = sco_ready = false;
+    ready = ship_ready = sco_ready = seat = false;
   }
   const auto policy = engine.Stats();
   accepted.store(policy.accepted); rejected.store(policy.rejected); duplicate_cues.store(policy.duplicate_cues);
   expired_holds.store(policy.expired_holds); actor_overflows.store(policy.actor_overflows);
-  if (policy.actor_overflows || ship_engine.Overflowed()) {
-    faulted.store(true); accepting.store(false); ready = ship_ready = sco_ready = false;
+  if (policy.actor_overflows || (track_ship && ship_engine.Overflowed())) {
+    faulted.store(true); accepting.store(false); ready = ship_ready = sco_ready = seat = false;
   }
   if (!ready) { SetActivity(activity,false); engine.SetActive(false); }
   if (!ship_ready) { SetActivity(ship_activity,false); ship_engine.SetActive(false); }
   if (!sco_ready) { SetActivity(sco_activity,false); sco_engine.SetActive(false); }
+  if (!seat) { seat_weapons.SetActive(false); seat_sco.SetActive(false); }
   if (ship_ready && post_ship_motion) {
     const auto dispatch = ship_engine.DispatchMotion(now,&PostShipMotion,&ShipCallPending);
     if (dispatch.posted) ship_motion_posts.fetch_add(dispatch.posted,std::memory_order_relaxed);
     if (dispatch.rejected) ship_motion_rejected.fetch_add(dispatch.rejected,std::memory_order_relaxed);
   }
   if (faulted.load(std::memory_order_acquire) || dropped.load(std::memory_order_acquire)) {
-    ready = ship_ready = sco_ready = false;
+    ready = ship_ready = sco_ready = seat = false;
+    routing::paused = false;
+    motion = {};
     SetActivity(activity,false); SetActivity(ship_activity,false); SetActivity(sco_activity,false);
     engine.SetActive(false); ship_engine.SetActive(false); sco_engine.SetActive(false);
+    seat_weapons.SetActive(false); seat_sco.SetActive(false);
   }
   // A ship voice with unresolved calls can have a release in flight. Other
   // emitters remain audible after the completed results have been drained.
   routing::seat_effects.since = motion.since;
   const auto onfoot_frame = use_config_masters ?
       engine.Sample(now, routing::enabled.load() ? routing::categories : nullptr,
-                    seat ? &routing::seat_effects : nullptr) : HapticScale(engine.Sample(now),strength);
+                    seat || trace.enabled ? &routing::seat_effects : nullptr) : HapticScale(engine.Sample(now),strength);
   const auto ship_frame = ship_ready ?
       (use_config_masters ? ship_engine.Sample(now,&ShipCallPending)
                           : HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength)) : HapticFrame{};
   const auto sco_frame = sco_ready ?
       (use_config_masters ? sco_engine.Sample(now)
                           : HapticScale(sco_engine.Sample(now),sco_strength)) : HapticFrame{};
-  if (seat && ready) {
+  HapticFrame movement{}, impact{};
+  if (ready && !routing::paused) {
     auto& effects = routing::seat_effects;
     const auto decay = [now](std::uint64_t start, unsigned duration) {
       return start && now >= start && now-start < duration ? 1.0f-(now-start)/static_cast<float>(duration) : 0.0f;
     };
+    const auto fallback_decay = [now](std::uint64_t start, unsigned active_ms, unsigned grace = 40) {
+      return start && now >= start + grace && now - start - grace < active_ms
+          ? 1.0f - (now - start - grace) / static_cast<float>(active_ms) : 0.0f;
+    };
+    const auto grip = routing::seat_grip.Read(now,motion.since);
+    const auto grip_time = routing::seat_grip.Time();
+    if (!grip && motion.had_grip)
+      motion.last_stop = (grip_time >= motion.since && grip_time <= now) ? grip_time + 1 : now;
+    const auto since = std::max(motion.last_stop,motion.since);
     if (routing::context == 0) {
-      if (!seat_weapons.Overflowed()) seat_weapons.Sample(now,&ShipCallPending,&effects);
-      effects.engine = std::max(effects.engine, HapticUnit(seat_sco.Sample(now).low));
-      effects.boost = .6f*decay(motion.boost,250) + .4f*decay(motion.boost,1400);
-      effects.impacts = std::max(effects.impacts,.8f*decay(motion.impact,160));
+      if (seat && !seat_weapons.Overflowed()) seat_weapons.Sample(now,&ShipCallPending,&effects);
+      auto engines = std::min(grip,routing::seat_engine.Read(now,since));
+      auto travel_level = std::min(grip,routing::seat_travel.Read(now,since));
+      auto collision = std::min(grip,routing::seat_impact.Read(now,since,60));
+      // Some sinks lack Motion source IDs. Only follow a new grip that coincides
+      // with a local cue, and never carry it across a stop or another category.
+      if (!grip || engines || travel_level || collision) motion.grip_until = 0;
+      else if (!motion.had_grip) {
+        const auto recent = [now](std::uint64_t cue) { return cue && now >= cue && now-cue < 80; };
+        if (recent(motion.jump) || recent(motion.drop)) {
+          motion.paired = NativeMotionCategory::FsdAndSupercruise;
+          motion.grip_until = now + (recent(motion.jump) ? 45000 : 1000);
+        } else if (recent(motion.boost)) {
+          motion.paired = NativeMotionCategory::ShipEnginesAndModules;
+          motion.grip_until = now + 5000;
+        } else if (recent(motion.impact)) {
+          motion.paired = NativeMotionCategory::ShipImpacts;
+          motion.grip_until = now + 500;
+        }
+      }
+      if (now < motion.grip_until) {
+        if (motion.paired == NativeMotionCategory::FsdAndSupercruise) travel_level = grip;
+        if (motion.paired == NativeMotionCategory::ShipEnginesAndModules) engines = grip;
+        if (motion.paired == NativeMotionCategory::ShipImpacts) collision = grip;
+      }
+      if (motion.boost_window_until && now >= motion.boost_window_until) {
+        motion.boost_window_until = 0;
+        motion.boost_engines_seen = false;
+      }
+      // Once native Motion takes over, a zero grip must end the cue on every output.
+      if (engines > 0) {
+        motion.boost = motion.dynamics = 0;
+        if (motion.boost_window_until) motion.boost_engines_seen = true;
+      } else if (motion.boost_engines_seen) {
+        motion.boost_window_until = 0;
+        motion.boost_engines_seen = false;
+      }
+      if (travel_level > 0) {
+        motion.last_travel = now;
+        motion.jump = motion.drop = motion.dynamics = 0;
+      }
+      if (collision > 0) motion.impact = 0;
+      const bool native_boost = engines > 0 && now < motion.boost_window_until;
+      const float boost = .6f*fallback_decay(motion.boost,1200);
+      const float transition = std::max(.7f*fallback_decay(motion.jump,1000), .85f*fallback_decay(motion.drop,150));
+      const float hit = .9f*fallback_decay(motion.impact,100);
+      const float dynamics_raw = .32f*motion.change*decay(motion.dynamics,160);
+      const float dynamics_pad = HapticUnit(dynamics_raw * dynamics_gain);
+      const float dynamics_seat = HapticUnit(dynamics_raw * flight_dynamics_scale);
+      if (space_controller_enabled) {
+        const float force = HapticUnit(std::max({boost*boost_gain,transition*travel_gain,dynamics_pad}));
+        movement = {force,force*.45f};
+        impact = {HapticUnit(hit*impact_gain),HapticUnit(hit*impact_gain*.8f)};
+      }
+      trace.travel = std::max(travel_level,transition);
+      trace.dynamics = std::max(dynamics_pad, dynamics_seat);
+      if (trace.enabled) {
+        trace.expires = std::max({motion.grip_until, boost ? motion.boost+1240 : 0, hit ? motion.impact+140 : 0,
+                                  dynamics_raw > 0 ? motion.dynamics+160 : 0,
+                                  motion.jump && now < motion.jump + 1040 ? motion.jump+1040 : 0,
+                                  motion.drop && now < motion.drop + 190 ? motion.drop+190 : 0});
+      }
+      effects.boost = native_boost ? engines : boost;
+      effects.engine = std::max({effects.engine, seat ? HapticUnit(seat_sco.Sample(now).low) : 0.f,
+                                 native_boost ? 0.f : engines, travel_level, transition, dynamics_seat});
+      effects.impacts = std::max({HapticUnit(1.6f*effects.impacts),collision,hit});
       effects.equipment = std::max(effects.equipment,motion.blast*decay(motion.detonation,600));
     } else if (routing::context == 1) {
-      effects.srv = std::max({effects.srv,.8f*decay(motion.impact,160),.25f*decay(motion.suspension,100)});
+      trace.expires = engine.ActiveSrvThrustersUntil();
+      const auto jets = std::min(grip,routing::seat_jets.Read(now,since));
+      effects.srv = std::max({effects.srv,jets,.8f*decay(motion.impact,160),.25f*decay(motion.suspension,100)});
     }
+    motion.had_grip = grip > 0;
   }
-  routing::categories[0] = HapticMaximum(routing::categories[0], sco_frame);
+  if (trace.enabled) trace.expired_holds = engine.Stats().expired_holds;
+  routing::categories[0] = HapticMaximum(routing::categories[0], HapticMaximum(sco_frame,movement));
+  routing::categories[2] = HapticMaximum(routing::categories[2], impact);
   routing::categories[1] = HapticMaximum(routing::categories[1], ship_frame);
   routing::categories[3] = HapticMaximum(routing::categories[3], travel);
-  const auto frame = HapticMaximum(HapticMaximum(onfoot_frame,ship_frame),sco_frame);
+  const auto frame = HapticMaximum(HapticMaximum(onfoot_frame,ship_frame),
+                                   HapticMaximum(sco_frame,HapticMaximum(movement,impact)));
   if (HapticNonzero(frame)) output_frames.fetch_add(1,std::memory_order_relaxed);
   XInputOutputSetOnFootFrame(HapticMaximum(frame, travel), ready || ship_ready || sco_ready || HapticNonzero(travel));
   active.store(ready,std::memory_order_release);
@@ -462,6 +697,9 @@ bool StopOnFootFeedback() noexcept {
   // Called on the policy worker after sources are detached. Storage remains
   // resident so an already-entered callback can safely observe accepting=false.
   engine.SetActive(false); ship_engine.SetActive(false); ship_engine.ResetShipSize(); sco_engine.SetActive(false); sco_engine.Reset();
+  seat_weapons.SetActive(false); seat_weapons.ResetShipSize(); seat_sco.SetActive(false); seat_sco.Reset();
+  motion = {};
+  routing::paused = false;
   XInputOutputSetOnFootFrame({},false);
   return !cancel_ship_motion || cancel_ship_motion(0);
 }
@@ -496,10 +734,14 @@ void ResetOnFootFeedback() noexcept {
   seat_weapons = ShipWeaponHaptics{};
   seat_sco.Reset();
   sco_engine.Reset();
+  motion = {};
   strength = 0.0f;
   ship_strength = 0.0f;
   sco_strength = 0.0f;
   use_config_masters = false;
+  space_controller_enabled = false;
+  flight_dynamics_scale = 1.0f;
+  dynamics_gain = boost_gain = travel_gain = impact_gain = 0;
   post_ship_motion = nullptr;
   cancel_ship_motion = nullptr;
 }

@@ -6,6 +6,29 @@
 #include <stdexcept>
 
 namespace nhoe {
+bool detailed_device_logging() {
+    std::error_code ec;
+    const auto stamp = fs::last_write_time(cache_directory() / "device-logging",ec);
+    return !ec && stamp > fs::file_time_type::clock::now() - std::chrono::hours(24);
+}
+
+bool set_detailed_device_logging(bool enabled, const fs::path& diagnostics) try {
+    if (!diagnostics.empty()) {
+        const auto runtime = diagnostics / "detailed-devices.enable";
+        if (enabled) {
+            fs::create_directory(diagnostics);
+            atomic_write(runtime,{},false,true,true);
+        }
+        else fs::remove(runtime);
+    }
+    const auto marker = cache_directory() / "device-logging";
+    if (enabled) {
+        fs::create_directories(marker.parent_path());
+        atomic_write(marker,{},false,true,true);
+    } else fs::remove(marker);
+    return true;
+} catch (...) { return false; }
+
 static void log_devices(const std::string& action, std::string_view versions) noexcept {
     try {
         const auto dir = cache_directory();
@@ -30,10 +53,13 @@ static void log_devices(const std::string& action, std::string_view versions) no
 
 std::vector<edtrace::ControllerChoice> controllers(const fs::path&, std::string_view, std::string_view versions) {
     auto result = edtrace::SdlControllers();
-    log_devices("scan controllers=" + std::to_string(result.size()), versions);
+    auto summary = "scan controllers=" + std::to_string(result.size());
+    if (detailed_device_logging()) for (const auto& pad : result)
+        summary += " output={name=" + pad.name + " motor_mask=" + std::to_string(pad.motors) + "}";
+    log_devices(summary, versions);
     return result;
 }
-ControllerTestResult test_controller(const fs::path&, std::string_view, std::string_view id, std::string_view versions) try {
+ControllerTestResult test_controller(const fs::path&, std::string_view, std::string_view id, std::string_view versions, int motor, float gain) try {
     require_game_stopped();
     std::string target(id);
     if (id == "auto") {
@@ -44,7 +70,13 @@ ControllerTestResult test_controller(const fs::path&, std::string_view, std::str
     }
     edtrace::SdlOutput output;
     if (!output.Select(target)) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");
-    const bool sent = output.Apply({0.45f, 0.45f, 0.6f, 0.6f}, 450);
+    if (motor >= 0 && !(output.MotorMask() & (1u << motor))) throw std::runtime_error("This motor is unavailable.");
+    const auto pulse = [&](int i) { return motor < 0 || motor == i ? gain * (i < 2 ? .45f : .6f) : 0.f; };
+    const bool sent = output.Apply({pulse(0),pulse(1),pulse(2),pulse(3)}, 450);
+    if (motor >= 0 && !(output.MotorMask() & (1u << motor))) {
+        output.Apply({}, 0);
+        throw std::runtime_error("This motor is unavailable.");
+    }
     if (!sent) throw std::runtime_error("The controller rejected the vibration test.");
     SDL_Delay(450);
     log_devices("test-sent motor_mask=" + std::to_string(output.MotorMask()), versions);

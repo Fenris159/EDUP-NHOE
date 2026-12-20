@@ -36,7 +36,7 @@ class FfbEffect final : public gi::IGameInputForceFeedbackEffect {
   gi::GameInputForceFeedbackParams params{};
   gi::GameInputFeedbackEffectState state = gi::GameInputFeedbackStopped;
   unsigned set_params_calls = 0, set_state_calls = 0, stop_calls = 0;
-  bool reject_params = false;
+  bool reject_params = false, reject_params_while_running = false;
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** result) override {
     ++unexpected_calls; *result = nullptr; return E_NOINTERFACE;
   }
@@ -49,7 +49,7 @@ class FfbEffect final : public gi::IGameInputForceFeedbackEffect {
   void STDMETHODCALLTYPE GetParams(gi::GameInputForceFeedbackParams* out) override { *out = params; }
   bool STDMETHODCALLTYPE SetParams(const gi::GameInputForceFeedbackParams* value) override {
     ++set_params_calls;
-    if (reject_params || !value) return false;
+    if (reject_params || (reject_params_while_running && state == gi::GameInputFeedbackRunning) || !value) return false;
     params = *value;
     return true;
   }
@@ -940,6 +940,15 @@ void VerifyFfbPrimary() {
         low_eff.state == gi::GameInputFeedbackRunning,
         "expired finite GameInput FFB effect automatically re-arms while frames stay fresh");
 
+  // Batch 2 regression: SetParams failure while running triggers stop -> SetParams -> restart even when !needs_refresh.
+  const XINPUT_VIBRATION vib_retry{52000, 32768};
+  const auto stops_before_retry = low_eff.stop_calls;
+  stick.ffb_effects[0].reject_params_while_running = true;
+  Check(edtrace::GameInputOutputSubmit(0, vib_retry) == S::Submitted && edtrace::GameInputOutputPoll(true, true, 0) &&
+        low_eff.stop_calls == stops_before_retry + 1 && low_eff.state == gi::GameInputFeedbackRunning,
+        "SetParams rejection while running stops, updates params, and restarts FFB effect cleanly");
+  stick.ffb_effects[0].reject_params_while_running = false;
+
   // Hot-reload config raises strength to 50% and shifts frequencies cleanly.
   edtrace::GameInputOutputSetFfbConfig({0.50f, 16.0f, 60.0f});
   Check(edtrace::GameInputOutputSubmit(0, vib) == S::Submitted && edtrace::GameInputOutputPoll(true, true, 0),
@@ -1000,20 +1009,27 @@ void VerifyFfbPrimary() {
         edtrace::GameInputOutputSubmit(0, vib) == S::Quiet,
         "ambiguous duplicate FFB device IDs stop output cleanly");
 
-  // Moving the FFB stick to another USB port (new PnP path, same VID:PID) falls back safely.
+  // Moving the FFB stick to another USB port (new PnP path, same VID:PID) falls back safely,
+  // even when a non-FFB device (e.g. sibling HID interface) shares the same VID:PID.
+  Device non_ffb_same_vid_pid;
+  non_ffb_same_vid_pid.vendor = 0x1209; non_ffb_same_vid_pid.product = 0x5050;
+  non_ffb_same_vid_pid.path = "NonFfbSibling"; non_ffb_same_vid_pid.index_valid = false;
+  non_ffb_same_vid_pid.motors = gi::GameInputRumbleNone; non_ffb_same_vid_pid.ffb_motor_count = 0;
   runtime.Emit(gi::GameInputDeviceEventDisconnected, duplicate);
   runtime.Emit(gi::GameInputDeviceEventDisconnected, stick);
+  runtime.Emit(gi::GameInputDeviceEventConnected, non_ffb_same_vid_pid);
   runtime.Emit(gi::GameInputDeviceEventConnected, moved_stick);
   Check(edtrace::GameInputOutputPoll(true, true, 0) && edtrace::GameInputOutputFfbActive() &&
         edtrace::GameInputOutputGetRoutingSnapshot().ffb_vid_pid_fallback &&
         edtrace::GameInputOutputSubmit(0, vib) == S::Submitted && edtrace::GameInputOutputPoll(true, true, 0) &&
         moved_stick.ffb_effects[0].state == gi::GameInputFeedbackRunning,
-        "moved-port FFB stick resumes cleanly via unique VID:PID fallback");
+        "moved-port FFB stick resumes cleanly via unique VID:PID fallback ignoring non-FFB sibling");
 
   edtrace::GameInputOutputStop();
   Check(runtime.references == 1 && runtime.adds == runtime.releases &&
         stick.references == 1 && stick.adds == stick.releases &&
         duplicate.references == 1 && duplicate.adds == duplicate.releases &&
+        non_ffb_same_vid_pid.references == 1 && non_ffb_same_vid_pid.adds == non_ffb_same_vid_pid.releases &&
         moved_stick.references == 1 && moved_stick.adds == moved_stick.releases && unexpected_calls == 0,
         "FFB primary session leaves balanced device/runtime refs and zero unexpected calls");
   for (unsigned i = 0; i < stick.ffb_created_count; ++i) {

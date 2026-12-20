@@ -6,7 +6,7 @@
 
 ## Supported devices
 
-Use a single controller, or [combine a flight stick, throttle and gamepad](#fly-with-a-stick-and-walk-with-a-gamepad) on Windows. Keep your existing Elite bindings.
+Use a single controller, or [combine multiple controllers](#fly-with-a-stick-and-walk-with-a-gamepad) on Windows and Linux/Proton alongside an optional haptic seat. Keep your existing Elite bindings.
 
 ### Gamepads and VR controllers
 
@@ -22,7 +22,7 @@ Use a single controller, or [combine a flight stick, throttle and gamepad](#fly-
 
 ### Windows flight controls
 
-**Expected support in 0.19.0** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+**Expected support in 0.19.1** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
 
 | Hardware | Models with profiles | Before testing |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ Each release also provides manual ZIP archives with a platform-specific `INSTALL
 
 ## Fly with a stick and walk with a gamepad
 
-On Windows, open **Controller → Multiple devices (experimental)**. Select your flight controls and a GameInput gamepad. Click **Test** on each row to confirm which device responds. Under **By activity**, choose a preset or adjust each level yourself.
+On Windows and Linux/Proton, open **Controller → Multiple devices (experimental)**. Select your outputs (on Windows, flight controls and GameInput gamepads; on Linux, multiple supported controllers). Click **Test** on each row to confirm which device responds, or click the gear icon beside a device to adjust per-motor strengths and hardware profiles. Under **By activity**, choose a preset or adjust each level yourself.
 
 | Preset | In the ship, including after landing | In an SRV | On foot |
 | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ NHOE handles haptics only. Elite keeps control of buttons, sticks, poses, bindin
 
 ## Configuration
 
-Edit `nhoe.ini` beside `EliteDangerous64.exe`. The [default configuration](config/nhoe.ini) lists the available settings. If an upgrade kept your older file, copy in any missing model section you need.
+Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game effects** window and per-device gear buttons to adjust global and per-motor settings without editing the file manually. The [default configuration](config/nhoe.ini) lists the available settings. If an upgrade kept your older file, copy in any missing model section you need.
 
 - **Overall levels** — Adjust `[Native]` for Frontier's vibration and the gameplay sections for added effects.
 - **Flight controls** — Use your model's section to adjust individual motor gains, channel weights, limits and smoothing where available.
@@ -116,7 +116,7 @@ Edit `nhoe.ini` beside `EliteDangerous64.exe`. The [default configuration](confi
 | `[OnFoot]`, `[OnFoot.*]` | Master `Enabled` / `Strength` (`0..100`, default `60`) plus `0..200` multipliers for movement, combat, tools, vitals, and world cues. |
 | `[ShipCombat]`, `[ShipCombat.*]` | Master `Enabled` / `Strength`, `TriggerStrength`, `HullSizeScaling` (`1`/`0`), per-weapon-family sliders, incoming player `ShieldImpacts`, and countermeasure/utility sliders. |
 | `[SCO]` | Master `Enabled` / `Strength` plus `EngageJolt`, `Turbulence`, and `DisengageJolt`. |
-| `[Space]`, `[SRV]` | Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, and Scarab/Scorpion/MEV Rhino cues. |
+| `[Space]`, `[SRV]` | Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, flight dynamics (`FlightDynamics`), scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, and Scarab/Scorpion/MEV Rhino cues. |
 | `[Controller]` | `Output=auto` (four-motor GameInput or macOS companion with XInput fallback), `Output=macos` (macOS Core Haptics with XInput fallback, skipping GameInput), or `Output=xinput` (two-motor XInput), plus `DeviceId=auto` or an installer-saved device or mix. |
 
 Strength and category edits hot-reload every ~0.5 seconds while Elite Dangerous runs. Missing files or older four-section configs fall back safely to built-in defaults. Restart Elite after changing `[Controller]` or enabling a previously disabled top-level section.

@@ -23,6 +23,7 @@ std::wstring launch_directory, launch_status_directory;
 MacHelperLaunchFixture fixture_launch=nullptr;
 #endif
 std::atomic<bool> blocked{false};
+std::atomic<bool> pending_stop{false};
 std::uint64_t Now() noexcept { return GetTickCount64(); }
 std::uint64_t (*clock_now)() noexcept=&Now;
 
@@ -120,6 +121,7 @@ void PollLocked() noexcept {
     peer=source;peer_known=true;last_sequence=message.sequence;++stats.polls;
     stats.controllers=message.controllers;stats.motors=message.motors;stats.client_error=message.error;
     const auto now=clock_now();relaunch.ObservePoll(now);route.Observe(message,now);SnapshotRoute();
+    if(pending_stop.exchange(false,std::memory_order_acq_rel)) { latest={};latest_known=false; }
     macbridge::Message reply{};reply.kind=closing?macbridge::Kind::Stop:macbridge::Kind::Frame;
     reply.token=token;reply.sequence=message.sequence;reply.generation=route.Generation();reply.active=!closing&&route.Active();
     if(reply.active&&latest_known&&now>=latest_at&&now-latest_at<macbridge::kSourceLeaseMs) reply.frame=latest;
@@ -185,7 +187,11 @@ bool MacOutputSelect(bool allowed) noexcept {
 bool MacOutputBlocksFallback() noexcept { return blocked.load(std::memory_order_acquire); }
 bool MacOutputSubmit(HapticFrame frame) noexcept {
   const DWORD incoming=GetLastError();
-  if(!TryAcquireSRWLockExclusive(&lock)) { SetLastError(incoming);return blocked.load(std::memory_order_acquire); }
+  if(!TryAcquireSRWLockExclusive(&lock)) {
+    if(!HapticNonzero(frame)) pending_stop.store(true,std::memory_order_release);
+    SetLastError(incoming);return blocked.load(std::memory_order_acquire);
+  }
+  pending_stop.store(false,std::memory_order_relaxed);
   const bool handled=route.BlocksFallback();
   if(route.Active()) {
     latest=HapticScale(frame,1);latest_at=clock_now();latest_known=true;++stats.frames;

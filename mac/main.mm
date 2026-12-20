@@ -150,8 +150,16 @@ static std::uint64_t Now() {
   self.mask=mask;
   if(candidate!=self.controller) { self.disabled=NO;self.playFailures=0; }
   if(candidate==self.controller&&self.disabled) return;
+  if(candidate==self.controller&&self.motors.count==4&&![self ready]) {
+    [self closeMotors:now];
+    ++self.playFailures;
+    self.disabled=self.playFailures>=3;
+    self.nextDiscovery=now+10000;
+    return;
+  }
   if(candidate==self.controller&&mb::Eligible(self.count,xbox,mask,[self ready])) return;
-  [self close:now];self.controller=candidate;NSString* name=candidate.vendorName;self.label=name?name:@"";
+  if(self.controller!=nil||self.motors!=nil) [self close:now];
+  self.controller=candidate;NSString* name=candidate.vendorName;self.label=name?name:@"";
   if(self.label.length>128) self.label=[self.label substringToIndex:128];
   self.status=!self.count?1:self.count!=1?2:!xbox?3:mask!=15?4:5;
   if(!mb::Eligible(self.count,xbox,mask,true)) return;
@@ -301,7 +309,14 @@ int main(int argc,char** argv) {
           lastServer=now;
           active=response.active&&[device ready]&&response.kind==mb::Kind::Frame;
           if(active) { if(![device render:response.frame now:now]) active=false;++frames; }
-          else [device zero:now];
+          else {
+            if(device.motors.count==4&&![device ready]) {
+              [device closeMotors:now];
+              ++device.playFailures;
+              device.disabled=device.playFailures>=3;
+              device.nextDiscovery=now+10000;
+            } else [device zero:now];
+          }
           if(response.kind==mb::Kind::Stop) { done=true;break; }
         }
         now=Now();

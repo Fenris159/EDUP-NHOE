@@ -35,7 +35,7 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
   std::uint64_t last_frame = Milliseconds(), sequence = 0, next_scan = 0;
   std::uint32_t last_epoch = 0;
   unsigned motors = 0;
-  bool output_failed = false;
+  bool output_failed = false, frame_active = false;
   // A slow game worker should stop the motors, but keep device discovery and
   // polling alive. The Windows owner restarts a companion that stops polling.
   while (Milliseconds() - last_frame < 10000) {
@@ -61,7 +61,8 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
     receiver.Begin(sequence, now);
     if (send(fd, encoded.data(), encoded.size(), 0) < 0 && errno == ECONNREFUSED) break;
     bool accepted = false;
-    const auto deadline = now + macbridge::kPollDeadlineMs;
+    auto deadline = now + macbridge::kPollDeadlineMs;
+    if (frame_active && last_frame + 120 > now && last_frame + 120 < deadline) deadline = last_frame + 120;
     for (;;) {
       const auto wait_started = Milliseconds();
       if (wait_started >= deadline) break;
@@ -82,6 +83,7 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
         if (motors) {
           const bool was_hid = output.DirectHid();
           output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
+          frame_active = message.active && !output_failed;
           motors = output.MotorMask();
           if (was_hid && !output.DirectHid()) {
             output_failed = false;
@@ -94,6 +96,7 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
     if (!accepted && Milliseconds() - last_frame >= 120) {
       const bool was_hid = output.DirectHid();
       output.Apply({}, 0);
+      frame_active = false;
       motors = output.MotorMask();
       if (was_hid && !output.DirectHid()) next_scan = 0;
     }

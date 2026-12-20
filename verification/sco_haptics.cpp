@@ -146,6 +146,15 @@ int main() {
   ScoSwitch(sco, ody::kSwIdle, 10050);
   Frame(sco.Sample(10100), 0, 0, "abrupt Active -> Idle cancels cleanly");
 
+  // Zero interference updates must NOT extend the 120 s SCO watchdog.
+  sco.Reset();
+  ScoSwitch(sco, ody::kSwScoEngage, 20000);
+  ScoInterference(sco, 0.0f, 100000);
+  ScoInterference(sco, 0.0f, 139000);
+  // Past 20000 + 120000 = 140000: watchdog expires and clears active SCO phase!
+  ScoInterference(sco, 0.9f, 140050);
+  Frame(sco.Sample(140060), 0, 0, "zero interference cannot renew the 120 s SCO watchdog");
+
   std::puts("PASS native Wwise SCO transitions, global interference RTPC, cancellations and focus guards");
   return 0;
 }

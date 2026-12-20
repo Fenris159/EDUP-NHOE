@@ -196,9 +196,10 @@ struct Sensa {
   void (*compute)(double) = nullptr, (*intensity)(int,double) = nullptr;
   void (*play)(int,double,double,double) = nullptr, (*stop)(int) = nullptr;
   int ids[6]{-1,-1,-1,-1,-1,-1};
+  bool active[6]{};
   bool started = false;
   ULONGLONG start = 0;
-  bool Open(const Device& d) {
+  bool Open(const Device& d, const std::atomic<bool>& stop_flag) {
     if (GetModuleHandleW(L"HAR.dll") || GetModuleHandleW(L"Interhaptics.RazerProvider.dll")) return false;
     har = LoadLibraryExW((d.path + L"HAR.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!har) return false;
@@ -224,19 +225,24 @@ struct Sensa {
       Target command{1, groups[i/2], 2-i%2};
       target(ids[i], &command, 1);
     }
-    while (!present() && GetTickCount64()-start < 1000) Sleep(30);
-    return present();
+    while (!stop_flag && !present() && GetTickCount64()-start < 1000) Sleep(30);
+    return !stop_flag && present();
   }
   bool Render(const Levels& levels) {
     if (!present()) return false;
     const double now = (GetTickCount64()-start)*0.001;
+    for (int i=0; i<6; ++i) {
+      if (levels[i] > 0) {
+        intensity(ids[i], levels[i]);
+        play(ids[i], -now, 0, 0);
+        active[i] = true;
+      } else if (active[i]) {
+        stop(ids[i]);
+        active[i] = false;
+      }
+    }
     compute(now);
     render();
-    for (int i=0; i<6; ++i) {
-      if (!levels[i]) continue;
-      intensity(ids[i],levels[i]);
-      play(ids[i],-now,0,0);
-    }
     return true;
   }
   ~Sensa() {
@@ -269,7 +275,7 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
   Pad pad;
   Sensa sensa;
   Shaker shaker;
-  if (!(p.model == HF8 ? pad.Open(*d) : p.model == Freyja ? sensa.Open(*d) : shaker.Open(*d))) return false;
+  if (!(p.model == HF8 ? pad.Open(*d) : p.model == Freyja ? sensa.Open(*d, stop) : shaker.Open(*d))) return false;
   connected = true;
   const auto start = GetTickCount64();
   while (!stop) {
@@ -277,26 +283,36 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
     const auto now = GetTickCount64();
     if (test >= 0) {
       if (now-start >= 320) break;
-      if (now-start < 220) levels[test] = std::min(p.gain, 15)*0.01f;
+      if (now-start < 220) levels[test] = p.gain*0.01f;
     } else {
       std::lock_guard<std::mutex> guard(lock);
-      if (now >= updated && now-updated <= 100) levels = p.Channels(p.Mix(current, mode));
+      if (now <= updated+100) levels = p.Channels(p.Mix(current, mode));
     }
     if (!(p.model == HF8 ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
           shaker.Render(levels, p.hz))) return false;
-    Sleep(p.model == HF8 || p.model == Freyja ? 30 : 10);
+    Sleep(p.model == HF8 || p.model == Freyja ? 20 : 10);
   }
   return true;
 }
 
 void Output::Start(Profile p, Digest hash) {
+  stop = false;
   worker = std::thread([this,p,hash] {
-    while (!stop) {
-      Run(p,-1,hash);
+    try {
+      while (!stop) {
+        Run(p,-1,hash);
+        connected = false;
+        for (int i=0; i<50 && !stop; ++i) Sleep(100);
+      }
+    } catch (...) {
       connected = false;
-      for (int i=0; i<50 && !stop; ++i) Sleep(100);
     }
   });
+}
+void Output::Stop() {
+  stop = true;
+  if (worker.joinable()) worker.join();
+  connected = false;
 }
 void Output::Submit(const SeatEffects& effects, int context, std::uint64_t now) {
   std::lock_guard<std::mutex> guard(lock);
@@ -308,7 +324,6 @@ bool Output::Test(const Profile& p, int channel, Digest hash) {
   return channel >= 0 && channel < static_cast<int>(p.zones.size()) && Run(p,channel,hash);
 }
 Output::~Output() {
-  stop = true;
-  if (worker.joinable()) worker.join();
+  Stop();
 }
 }

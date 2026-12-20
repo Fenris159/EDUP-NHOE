@@ -5,5 +5,5 @@ bool HotasNeoStart();
 bool HotasNeoReady();
 bool HotasNeoWrite(float level);
 bool HotasNeoStop();
-bool HotasNeoTest();
+bool HotasNeoTest(float gain);
 }

@@ -667,6 +667,29 @@ void commit_config_edit(const fs::path& game, Json receipt, const std::string& o
     run_transaction(game, changes);
 }
 
+void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings) {
+    const auto ini = config_ascii(read(contained(game, config_name), 1024 * 1024));
+    for (auto& field : settings) {
+        auto setting = find_ini_setting(ini, lower(field.section), lower(field.key));
+        if (!setting.value && (field.section == "Space" || field.section == "SRV") &&
+            (field.key == "Strength" || field.key == "Enabled"))
+            setting = find_ini_setting(ini, "onfoot", lower(field.key));
+        if (setting.value) field.value = lower(*setting.value);
+    }
+}
+
+void save_tuning(const fs::path& game, const std::vector<TuningSetting>& settings) {
+    require_game_stopped();
+    validate_game(game);
+    const Lock lock(target_lock(game));
+    recover_locked(game);
+    const auto original = read(contained(game, config_name), 1024 * 1024);
+    auto edited = original;
+    for (const auto& field : settings)
+        edited = update_ini_setting(std::move(edited), field.section, field.key, field.value);
+    commit_config_edit(game, load_receipt(game), original, edited);
+}
+
 std::string saved_seat(const fs::path& game) {
     const auto ini = read_if_exists(contained(game, config_name), 1024 * 1024);
     return ini ? find_ini_setting(config_ascii(*ini), "seat", "profile").value.value_or("") : "";
@@ -756,7 +779,8 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         if (edtrace::FlightStickForId(id) || routes.Parse(id)) {
             const bool viper = options.viper_group || edtrace::ControllerEqualsIgnoreCase(id, edtrace::kViperThrottleId) ||
                                routes.Find(edtrace::kViperThrottleId) >= 0;
-            const std::string minimum = viper ? "0.18.1" : "0.18.0";
+            const std::string minimum = routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id)
+                ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
             if (parse_version(payload.version) < parse_version(minimum))
                 throw std::runtime_error("Select version " + minimum + " or newer to install this controller configuration.");
         }

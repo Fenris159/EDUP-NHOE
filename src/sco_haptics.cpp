@@ -136,7 +136,14 @@ void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
     }
     if (input.value > 1.5f) interference_percent_scale_ = true;
     interference_ = interference_percent_scale_ ? ClampUnit(input.value / 100.0f) : ClampUnit(input.value);
-    if (phase_ == Phase::Active) active_deadline_ = Deadline(input.milliseconds, kActiveWatchdogMs);
+    if (phase_ == Phase::Active) {
+      if (input.milliseconds >= active_deadline_) {
+        phase_ = Phase::Idle;
+        interference_ = 0.0f;
+      } else if (interference_ > 0.0f) {
+        active_deadline_ = Deadline(input.milliseconds, kActiveWatchdogMs);
+      }
+    }
     return;
   }
   if (input.kind != OnFootInputKind::Switch || input.result != 1 ||

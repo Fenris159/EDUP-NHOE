@@ -1,12 +1,23 @@
 #include <winsock2.h>
 #include "edtrace/vr_output.hpp"
 #include "edtrace/vr_backend.hpp"
+#include "edtrace/vr_haptics.hpp"
 #include <cstdio>
 #include <cstdlib>
 
 namespace {
 void Check(bool ok,const char* text) {
   if(!ok) { std::fprintf(stderr,"FAIL: %s\n",text); std::exit(1); }
+}
+bool Exchange(SOCKET peer,std::uint64_t nonce,std::uint64_t seq,bool active,edtrace::vrbridge::Message& reply) {
+  sockaddr_in dst{}; dst.sin_family=AF_INET; dst.sin_addr.s_addr=htonl(INADDR_LOOPBACK); dst.sin_port=htons(edtrace::vrbridge::kPort);
+  const auto req=edtrace::vrbridge::Encode({edtrace::vrbridge::Kind::Poll,active,nonce,seq,{}});
+  if(sendto(peer,reinterpret_cast<const char*>(req.data()),static_cast<int>(req.size()),0,reinterpret_cast<const sockaddr*>(&dst),sizeof(dst))!=static_cast<int>(req.size()))
+    return false;
+  edtrace::VrOutputPoll(true,true);
+  unsigned char buf[edtrace::vrbridge::kPacketSize+1]{};
+  const int n=recv(peer,reinterpret_cast<char*>(buf),sizeof(buf),0);
+  return n>0&&edtrace::vrbridge::Decode(buf,static_cast<std::size_t>(n),reply)&&reply.nonce==nonce&&reply.sequence==seq;
 }
 }
 int main() {
@@ -34,6 +45,24 @@ int main() {
   frame={}; Check(!edtrace::VrOutputReadFrame(3,TRUE,&frame)&&!edtrace::HapticNonzero(frame.frame),"disabled source gain cannot emit through VR");
   edtrace::VrOutputStop();
   frame={}; Check(!edtrace::VrOutputReadFrame(3,TRUE,&frame)&&!edtrace::HapticNonzero(frame.frame),"stopped bridge remains silent");
-  closesocket(blocked); WSACleanup();
-  std::puts("PASS native route ownership, relay conflict, four channels, ABI and source guards");
+  closesocket(blocked);
+
+  // UDP peer binding & replay rejection on loopback relay
+  Check(edtrace::VrOutputStart(true)==ERROR_SUCCESS&&edtrace::VrOutputGetStats().listening,"UDP relay starts cleanly once port is free");
+  const auto peer_a=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP), peer_b=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+  Check(peer_a!=INVALID_SOCKET&&peer_b!=INVALID_SOCKET,"UDP test peers created");
+  DWORD timeout=80;
+  setsockopt(peer_a,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+  setsockopt(peer_b,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+  edtrace::vrbridge::Message reply{};
+  Check(Exchange(peer_a,0x1111,1,true,reply),"first companion peer binds cleanly");
+  Check(!Exchange(peer_a,0x1111,1,true,reply),"replayed sequence from bound peer is ignored");
+  Check(!Exchange(peer_b,0x2222,1,true,reply),"second companion peer cannot hijack active lease");
+  Check(Exchange(peer_a,0x1111,2,true,reply),"bound peer continues advancing monotonically");
+  Check(Exchange(peer_a,0x1111,3,false,reply),"unarmed poll releases peer binding cleanly");
+  Check(Exchange(peer_b,0x2222,1,true,reply),"new companion binds cleanly after prior peer releases");
+  closesocket(peer_a); closesocket(peer_b);
+  edtrace::VrOutputStop();
+  WSACleanup();
+  std::puts("PASS native route ownership, relay conflict, UDP peer lease/replay guard, four channels, ABI and source guards");
 }

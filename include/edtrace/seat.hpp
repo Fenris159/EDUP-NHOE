@@ -27,6 +27,7 @@ struct Profile {
   bool ship = true, srv = true, landing = false, damage = false;
   std::array<int,8> strength{100, 75, 60, 100, 100, 85, 100, 100};
   std::string zones, id;
+  MotorLevels motors;
   bool Linux() const { return id.rfind("linux-", 0) == 0; }
   HapticFrame Mix(const SeatEffects& effects, int mode) const;
   Levels Channels(HapticFrame mix) const;
@@ -48,6 +49,7 @@ class Output {
  public:
   ~Output();
   void Start(Profile profile, Digest hash);
+  void Stop();
   void Submit(const SeatEffects& effects, int context, std::uint64_t now);
   bool Test(const Profile& profile, int channel, Digest hash);
   std::atomic<bool> connected{false};

@@ -65,14 +65,18 @@ class WeaponCaptureReport(unittest.TestCase):
                 (json.dumps({"type": "onfoot_event_summary", "capture_closed": True,
                              "capture_end_qpc": 900, "time_limit_reached": True}),
                  "The recorder reported a limit, dropped events or an error."),
+                (json.dumps({"type": "onfoot_event_summary", "capture_closed": False,
+                             "capture_end_qpc": 900}),
+                 "The recording has no completion summary."),
             ):
                 with self.subTest(warning=warning):
-                    capture.write_text("\n".join((json.dumps(header), json.dumps(pending), summary)), encoding="utf-8")
+                    capture.write_text("\n".join((json.dumps(header), "", json.dumps(pending), summary, "")), encoding="utf-8")
                     result = subprocess.run([sys.executable, ROOT / "tools/weapon_capture_report.py", timeline, capture,
                                              "--json", output], check=True, capture_output=True, text=True)
                     coverage = json.loads(output.read_text(encoding="utf-8"))["coverage"]
                     self.assertEqual(coverage["uncovered_weapons"], ["Railgun"])
                     self.assertIn(warning, coverage["warnings"])
+                    self.assertNotIn("The recording contains malformed lines.", coverage["warnings"])
                     self.assertIn("**Partial capture.**", result.stdout)
 
 

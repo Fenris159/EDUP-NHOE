@@ -58,6 +58,11 @@ def exercise(binary, sdl, startup_delay, stall):
                 pulses = motors.read_text().splitlines()
                 if stall:
                     assert "2 16383 0" in pulses, "the selected pad did not receive the initial frame"
+                    first_pulse = pulses.index("2 16383 0")
+                    resumed_pulse = pulses.index("2 49151 0")
+                    assert "2 0 0" in pulses[first_pulse + 1:resumed_pulse], (
+                        "the selected pad was not stopped during the 140 ms stall before resuming"
+                    )
                 assert "2 49151 0" in pulses, "the selected pad stayed silent after a delayed reply"
                 assert pulses[-1] == "2 0 0", "the selected pad was not stopped during shutdown"
                 assert all(pulse.startswith("2 ") for pulse in pulses), "another pad received rumble"
@@ -68,4 +73,4 @@ def exercise(binary, sdl, startup_delay, stall):
 
 if __name__ == "__main__":
     exercise(*sys.argv[1:], startup_delay=.35, stall=0)
-    exercise(*sys.argv[1:], startup_delay=0, stall=.14)
+    exercise(*sys.argv[1:], startup_delay=0, stall=.18)

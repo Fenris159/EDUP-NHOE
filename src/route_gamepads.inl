@@ -60,14 +60,8 @@ void GameInputRouteOutputs() noexcept {
     const std::string_view id(routing::plan.rows[i].id);
     auto& dest = routed[i];
     if (!dest.device || !IsGameInputRumbleId(id)) continue;
-    const auto f = routing::For(id);
-    const auto motors = dest.device->GetSupportedRumbleMotors();
-    const bool left = motors & gi::GameInputRumbleLeftTrigger;
-    const bool right = motors & gi::GameInputRumbleRightTrigger;
-    const gi::GameInputRumbleParams output{
-      !(motors & 1u) ? 0.f : f.low || left ? f.low : HapticTriggerFallback(f.left),
-      !(motors & 2u) ? 0.f : f.high || right ? f.high : HapticTriggerFallback(f.right),
-      left ? f.left : 0.f, right ? f.right : 0.f};
+    const auto f = routing::PadOutput(routing::For(id),dest.device->GetSupportedRumbleMotors(),routing::route_levels[i]);
+    const gi::GameInputRumbleParams output{f.low,f.high,f.left,f.right};
     if (dest.running || HapticNonzero(f)) dest.device->SetRumbleState(&output);
     dest.running = HapticNonzero(f);
   }

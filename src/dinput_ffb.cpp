@@ -650,6 +650,7 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
 
   HapticFrame frame{};
   std::uint64_t written_ms = 0;
+  std::uint64_t frame_now = now;
   bool known = false;
   ForceFeedbackConfig cfg{};
   AcquireSRWLockShared(&frame_lock);
@@ -657,6 +658,7 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
   written_ms = frame_ms;
   known = frame_known;
   cfg = ffb_config;
+  frame_now = GetTickCount64();
   ReleaseSRWLockShared(&frame_lock);
   cfg.SelectBase(LOWORD(usb_product), HIWORD(usb_product));
 
@@ -691,16 +693,16 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
     }
   }
 
-  const bool fresh = FfbSourceFresh(known, now, written_ms);
+  const bool fresh = FfbSourceFresh(known, frame_now, written_ms);
   const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame, cfg) : FfbSignal{};
   HRESULT slot_hr = S_OK;
   SlotResult res = SlotResult::Ok;
   if (single_effect_mode) {
-    res = UpdateSlotLocked(low_slot, sig.combined_mag, sig.combined_hz, now, slot_hr);
+    res = UpdateSlotLocked(low_slot, sig.combined_mag, sig.combined_hz, frame_now, slot_hr);
   } else {
-    res = UpdateSlotLocked(low_slot, sig.low_mag, sig.low_hz, now, slot_hr);
+    res = UpdateSlotLocked(low_slot, sig.low_mag, sig.low_hz, frame_now, slot_hr);
     if (res == SlotResult::Ok) {
-      res = UpdateSlotLocked(high_slot, sig.high_mag, sig.high_hz, now, slot_hr);
+      res = UpdateSlotLocked(high_slot, sig.high_mag, sig.high_hz, frame_now, slot_hr);
     }
   }
   if (res != SlotResult::Ok) {
