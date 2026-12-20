@@ -56,12 +56,14 @@ std::uint64_t mixed_mac_generation=0;
 #endif
 bool gamepad_focused = true;
 bool explicit_quiet_mode = false;
+bool gain_active = false;
 std::atomic<bool> fallback_active{false};
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 std::atomic<bool> station_menu_muted{false};
 std::atomic<bool> mute_menu_cameras_enabled{true};
 std::atomic<CameraMuteMaskQuery> camera_mute_query{nullptr};
 std::atomic<ComfortClock> comfort_clock{nullptr};
+std::atomic<ComfortClock> authored_clock{nullptr};
 // Standalone XInputOutput starts with comfort limiting disabled until runtime
 // configuration applies [Comfort] from nhoe.ini via XInputOutputSetComfortConfig.
 ComfortLimiter comfort_limiter{ComfortConfig{false, true, true, 0.85f, 0.32f, 0.18f, true}};
@@ -73,6 +75,10 @@ bool last_mixed_menu_muted = false;
 
 std::uint64_t ComfortNowMs() noexcept {
   const auto fn = comfort_clock.load(std::memory_order_acquire);
+  return fn ? fn() : GetTickCount64();
+}
+std::uint64_t AuthoredNowMs() noexcept {
+  const auto fn = authored_clock.load(std::memory_order_acquire);
   return fn ? fn() : GetTickCount64();
 }
 bool EffectiveMenuMuted() noexcept {
@@ -230,6 +236,8 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
       if (!routing::enabled.load()) { DInputFfbPublish(frame); FlightStickPublish(frame); }
 #endif
     }
+    // Independent outputs consume the unattenuated frame. GameInputOutputSubmit
+    // and the XInput fallback below apply per-pad strength, trigger, and motor levels.
     const auto outcome = GameInputOutputSubmit(index, selected_request, selected_left, selected_right);
     if (outcome != GameInputSubmission::NativeFallback) {
       // Stop any previously active slot-0 XInput fallback regardless of which
@@ -254,14 +262,22 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     // Serialize slot-0 native writes and fallback_active updates with ServiceShutdown()
     // under original_slot_lock so an in-flight nonzero write can never outrace shutdown's zero.
     AcquireSRWLockExclusive(&original_slot_lock);
-    XINPUT_VIBRATION fallback{
-      selected_request.wLeftMotorSpeed ? selected_request.wLeftMotorSpeed : Word(HapticTriggerFallback(selected_left)),
-      selected_request.wRightMotorSpeed ? selected_request.wRightMotorSpeed : Word(HapticTriggerFallback(selected_right)),
-    };
-    const bool folded = fallback.wLeftMotorSpeed != selected_request.wLeftMotorSpeed ||
-                        fallback.wRightMotorSpeed != selected_request.wRightMotorSpeed;
+    const int mode = routing::context;
+    const bool adjusted = routing::pad_main != 1 || routing::pad_triggers != 1 ||
+                          routing::pad_levels.gain(mode, 0) != 1 ||
+                          routing::pad_levels.gain(mode, 1) != 1 ||
+                          (!selected_request.wLeftMotorSpeed && selected_left > 0) ||
+                          (!selected_request.wRightMotorSpeed && selected_right > 0);
+    XINPUT_VIBRATION fallback = selected_request;
+    if (adjusted) {
+      const auto out = routing::PadOutput(
+          {selected_request.wLeftMotorSpeed / 65535.f, selected_request.wRightMotorSpeed / 65535.f,
+           selected_left, selected_right},
+          3, routing::pad_levels, routing::pad_main, routing::pad_triggers);
+      fallback = {Word(out.low), Word(out.high)};
+    }
     SetLastError(incoming);
-    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override || folded ? &fallback : vibration);
+    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override || adjusted ? &fallback : vibration);
     const DWORD outgoing = GetLastError();
     const bool nonzero = fallback.wLeftMotorSpeed || fallback.wRightMotorSpeed;
     if (result == ERROR_SUCCESS) fallback_active.store(nonzero, std::memory_order_release);
@@ -324,7 +340,15 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     return result;
   }
   const bool enabled = ready.load(std::memory_order_acquire);
-  if (wwise && known && !enabled && (!gamepad_focused || explicit_quiet_mode) && RoutedIndex(true, writer, index) == 0) {
+  if (wwise && index == 1 && (enabled || routing::seat_enabled.load(std::memory_order_relaxed))) {
+    const auto grip = known && writer == Writer::WwiseShared && !EffectiveMenuMuted()
+        ? std::max(snapshot.wLeftMotorSpeed,snapshot.wRightMotorSpeed) / 65535.f : 0.f;
+    routing::seat_grip.Record(GetTickCount64(), grip, true);
+  }
+  const bool nonzero = known && (snapshot.wLeftMotorSpeed || snapshot.wRightMotorSpeed);
+  if (wwise && known && !enabled &&
+      (!gamepad_focused || explicit_quiet_mode || (gain_active && nonzero)) &&
+      RoutedIndex(true, writer, index) == 0) {
     ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming); return ERROR_SUCCESS;
   }
   const bool saved_known = selected_request_known, saved_override = selected_override; const auto saved_request = selected_request;
@@ -337,7 +361,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     // sub-cutoff ambient/exterior NPC bleed stays silent when docked.
     const bool menu_muted = EffectiveMenuMuted();
     authored_request = snapshot;
-    if (routing::enabled.load()) authored_ms = GetTickCount64();
+    authored_ms = AuthoredNowMs();
     authored_left = mixed.left; authored_right = mixed.right;
     mixed = Mix(ComfortNowMs(), menu_muted);
     last_mixed_menu_muted = menu_muted;
@@ -456,6 +480,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
                           (!use_slots || OutputSlotsReady());
   gamepad_focused = focused;
   explicit_quiet_mode = explicit_quiet;
+  gain_active = base_ready;
 #ifdef ED_CROSSOVER_COMPAT
   MacOutputSelect(base_ready && controller_connected && focused && unique_gamepad);
   const auto generation=MacOutputGetStats().generation;
@@ -504,7 +529,8 @@ void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view
   const HapticFrame ceiling{last_dispatched_main.wLeftMotorSpeed/65535.f,
                             last_dispatched_main.wRightMotorSpeed/65535.f,
                             last_dispatched_left,last_dispatched_right};
-  const bool fresh = FfbSourceFresh(true, GetTickCount64(), authored_ms);
+  const bool fresh = (comfort_clock.load(std::memory_order_acquire) && !authored_clock.load(std::memory_order_acquire)) ||
+                     FfbSourceFresh(true, AuthoredNowMs(), authored_ms);
   const bool valid = active && last_dispatched_valid && !EffectiveMenuMuted();
   routing::Mix(fresh ? native : HapticFrame{}, ceiling, valid);
 #ifndef ED_CROSSOVER_COMPAT
@@ -540,6 +566,18 @@ XInputOutputStats XInputOutputGetStats() noexcept {
   return {error.load(), installed.load(std::memory_order_acquire), ready.load(std::memory_order_acquire), calls.load(), wwise_calls.load(),
           runtime_calls.load(), runtime_nonzero_calls.load(), runtime_last_result.load()};
 }
+HapticFrame XInputOutputLastMix() noexcept {
+  AcquireSRWLockShared(&mixer_lock);
+  HapticFrame frame = last_dispatched_valid && ready.load() ?
+      HapticFrame{last_dispatched_main.wLeftMotorSpeed/65535.f, last_dispatched_main.wRightMotorSpeed/65535.f,
+                  last_dispatched_left,last_dispatched_right} : HapticFrame{};
+  ReleaseSRWLockShared(&mixer_lock);
+  if (!routing::enabled.load(std::memory_order_relaxed) &&
+      (routing::pad_main != 1 || routing::pad_triggers != 1 || routing::track_motors)) {
+    frame = routing::PadOutput(frame, 15, routing::pad_levels, routing::pad_main, routing::pad_triggers);
+  }
+  return frame;
+}
 MotorBackend XInputOutputNativeBackend() noexcept { return original.load(std::memory_order_acquire); }
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   const DWORD incoming = GetLastError();
@@ -556,9 +594,17 @@ void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   const bool mute_changed = route_ready && (menu_muted != last_mixed_menu_muted);
   const bool authored_active = authored_request.wLeftMotorSpeed || authored_request.wRightMotorSpeed ||
                                authored_left > 0 || authored_right > 0;
+  const bool check_expiry = !comfort_clock.load(std::memory_order_acquire) ||
+                            authored_clock.load(std::memory_order_acquire) != nullptr;
+  const bool expired = route_ready && authored_active && check_expiry &&
+                       !FfbSourceFresh(true, AuthoredNowMs(), authored_ms);
+  if (expired) {
+    authored_request = {};
+    authored_left = authored_right = 0;
+  }
   const bool comfort_refresh = route_ready && !menu_muted && authored_active &&
                                (comfort_config_dirty || (comfort_limiter.Enabled() && comfort_limiter.ApplyToNative()));
-  if (!previous && !current && !comfort_refresh && !mute_changed) {
+  if (!previous && !current && !comfort_refresh && !mute_changed && !expired) {
     comfort_config_dirty = false;
     ReleaseSRWLockExclusive(&mixer_lock);
     SetLastError(incoming);
@@ -630,5 +676,8 @@ bool XInputOutputCameraMuted() noexcept {
 }
 void XInputOutputSetComfortClockForTest(ComfortClock clock) noexcept {
   comfort_clock.store(clock, std::memory_order_release);
+}
+void XInputOutputSetAuthoredClockForTest(ComfortClock clock) noexcept {
+  authored_clock.store(clock, std::memory_order_release);
 }
 }

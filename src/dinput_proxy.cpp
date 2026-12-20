@@ -198,7 +198,7 @@ BOOL CALLBACK Initialize(PINIT_ONCE, PVOID, PVOID*) noexcept {
     create = &DirectInput8Create;
     HMODULE previous = GetModuleHandleW(L"dinput8_previous.dll");
     ResolveOptionalExports(previous);
-    if (!get_class || !can_unload || !register_server || !unregister_server) {
+    if (!get_class || !can_unload || !register_server || !unregister_server || !format) {
       DWORD fallback_error = ERROR_SUCCESS;
       if (HMODULE sys = LoadSystemDirectInput(self, fallback_error)) {
         ResolveOptionalExports(sys);

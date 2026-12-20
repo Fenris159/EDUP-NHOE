@@ -12,8 +12,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.19.0"
-MAC_COMPANION_VERSION = "0.18.0"
+VERSION = "0.19.1"
+MAC_COMPANION_VERSION = "0.19.1"
 PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 GAME_SHA256 = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"
 SDK = ROOT / "third_party/gameinput/4.0.306"
@@ -38,7 +38,8 @@ def source_dirty():
 
 def latest_code_commit_timestamp():
     out = subprocess.check_output(
-        ["git", "log", "-1", "--format=%ct", "--", "src", "include", "vr", "mac", "third_party", "CMakeLists.txt"],
+        ["git", "log", "-1", "--format=%ct", "--", "src", "include", "vr", "mac", "third_party",
+         "cmake", "config", "installer", "packaging", "CMakeLists.txt"],
         cwd=ROOT, text=True,
     ).strip()
     return int(out) if out else 0
@@ -79,7 +80,8 @@ def collect(platform, windows, linux, gamepad, native_mac):
         info=plistlib.loads(files["Copy-to-game/"+app+"Info.plist"])
         if info.get("CFBundleIdentifier")!="org.fenris159.edup-nhoe.haptics" or info.get("CFBundleExecutable")!="ed-macos-haptics":
             raise ValueError("Unexpected native Mac app identity")
-        if info.get("CFBundleVersion") != MAC_COMPANION_VERSION:
+        if (info.get("CFBundleVersion") != MAC_COMPANION_VERSION or
+                info.get("CFBundleShortVersionString") != MAC_COMPANION_VERSION):
             raise ValueError(f"Expected native Mac companion {MAC_COMPANION_VERSION} with the updated capability checker")
     else:
         add("Copy-to-game/dinput8.dll", windows / "experimental-proxy/dinput8.dll")
@@ -136,8 +138,10 @@ def collect(platform, windows, linux, gamepad, native_mac):
         if any(marker.encode(encoding) in data for marker in local_paths for encoding in ("utf-8", "utf-16le")):
             raise ValueError(f"Local build path embedded in {name}")
         if name.endswith("dinput8.dll"):
+            if len(data) < 0x40:
+                raise ValueError(f"Expected x64 Windows proxy: {name}")
             offset = struct.unpack_from("<I", data, 0x3c)[0]
-            if data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != 0x8664:
+            if offset + 6 > len(data) or data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != 0x8664:
                 raise ValueError(f"Expected x64 Windows proxy: {name}")
     manifest = {"schema": 2, "profile": "edup-nhoe", "version": VERSION, "platform": platform,
                 "source_commit": source_commit(), "source_dirty": source_dirty(),

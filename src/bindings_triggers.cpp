@@ -202,7 +202,8 @@ bool ExtractXmlAttribute(std::string_view attrs, std::string_view target, std::s
     const std::string_view key = attrs.substr(key_start, pos - key_start);
     while (pos < len && IsXmlSpace(attrs[pos])) ++pos;
     if (pos >= len || attrs[pos] != '=') {
-      // Skip malformed token without '='
+      // Skip malformed token or stray '/' without '='
+      if (pos == key_start && pos < len) ++pos;
       continue;
     }
     ++pos;  // consume '='

@@ -3,6 +3,10 @@
 #include "edtrace/feedback_routes.hpp"
 #include "edtrace/proxy_chain.hpp"
 #include "installer_fonts.hpp"
+#include "tuning_defaults.hpp"
+#include "edtrace/ffb_mapping.hpp"
+#include <cmath>
+#include <sstream>
 #ifndef _WIN32
 #include "elite_controller_guide.hpp"
 #endif
@@ -114,7 +118,35 @@ GameDetails game_details(const Candidate& candidate) {
     return details;
 }
 
+enum class Tune { Game, Hardware, Pad, Seat, Route };
+
+struct Dial {
+    std::string section, key, label;
+    int factory, low = 0, high = 100, saved = 0, value = 0;
+    std::string group;
+    int seat_zones = 3;
+    int missing_default = 0;
+};
+
+struct MotorEdit {
+    edtrace::MotorLevels saved, values;
+    int count = 0;
+};
+
+struct Tuning {
+    std::map<std::string, MotorEdit> motors;
+    std::string id;
+    int activity = 0, motor = 0, highlight = 0;
+    bool all = false;
+    Tune mode{};
+    bool open = false, keys = false, subpopup_open = false;
+    int route = -1, bank = 0;
+    std::string title, group, search;
+    std::vector<Dial> fields;
+};
+
 struct App {
+    Tuning tuning;
     float scale = 1.0f;
     ImFont* title = nullptr;
     ImFont* body = nullptr;
@@ -157,9 +189,7 @@ struct App {
     edtrace::seat::Profile seat;
     std::vector<edtrace::seat::Device> seats;
     bool seats_scanned = false;
-#ifdef _WIN32
     bool detailed_logging = detailed_device_logging();
-#endif
     edtrace::FeedbackRoutes routes{};
     bool multi = false;
     bool effects = false;
@@ -194,13 +224,16 @@ struct App {
         pending_controller.reset();
         controller_id = details.controller.value_or("auto");
         seat = details.seat;
+        if (!seat.zones.empty() &&
+            (seat.model == edtrace::seat::ButtKicker || seat.model == edtrace::seat::Custom) &&
+            seat.zones.front() == 'A' && seat.zones.find_first_not_of('X', 1) == std::string::npos) {
+            seat.zones.front() = 'P';
+        }
         seats.clear();
         seats_scanned = false;
-#ifdef _WIN32
         multi = routes.Parse(controller_id);
         if (multi) controller_id = "auto";
         else routes = {};
-#endif
         path = utf8(target.game);
         openxr = details.openxr;
         account = details.accounts.size() == 1 ? 0 : -1;
@@ -366,6 +399,41 @@ void muted_wrapped(std::string_view text) {
     ImGui::PopStyleColor();
 }
 
+float combo_width(const char* text) {
+    return ImGui::CalcTextSize(text, nullptr, true).x + ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().FramePadding.x;
+}
+
+bool begin_combo(const char* label, const char* preview) {
+    const float caption = ImGui::CalcTextSize(label, nullptr, true).x;
+    if (combo_width(preview) + (caption ? caption + ImGui::GetStyle().ItemInnerSpacing.x : 0) > ImGui::GetContentRegionAvail().x) {
+        wrapped(preview);
+        preview = "Change selection";
+    }
+    return ImGui::BeginCombo(label, preview, ImGuiComboFlags_WidthFitPreview);
+}
+
+bool combo_option(const std::string& label, bool selected) {
+    const auto& style = ImGui::GetStyle();
+    const float width = ImGui::GetMainViewport()->WorkSize.x - 2 * (style.WindowPadding.x + style.DisplayWindowPadding.x) - style.ScrollbarSize;
+    if (width <= 0 || ImGui::CalcTextSize(label.c_str(), nullptr, true).x <= width)
+        return ImGui::Selectable(label.c_str(), selected);
+    auto* font = ImGui::GetFont();
+    const char* start = label.c_str();
+    const char* end = start + std::min(label.size(), label.find("##"));
+    std::string lines;
+    while (start < end) {
+        const auto* next = font->CalcWordWrapPositionA(ImGui::GetFontSize() / font->FontSize, start, end, width);
+        if (next <= start) {
+            next = start + 1;
+            while (next < end && (static_cast<unsigned char>(*next) & 0xC0) == 0x80) ++next;
+        }
+        if (!lines.empty()) lines += '\n';
+        lines.append(start, next);
+        start = next;
+    }
+    return ImGui::Selectable((lines + end).c_str(), selected);
+}
+
 bool primary(const char* label) {
     ImGui::PushStyleColor(ImGuiCol_Button, blue);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.91f, 0.98f, 1));
@@ -374,6 +442,719 @@ bool primary(const char* label) {
     const auto clicked = ImGui::Button(label);
     ImGui::PopStyleColor(4);
     return clicked;
+}
+
+std::string readable(const std::string& key) {
+    static const std::map<std::string, std::string> labels{
+        {"MissilesTorpedoesMines","Missiles, torpedoes and mines"}, {"Native", "Native vibration"}, {"Native.Categories", "Native effects"},
+        {"ShipCombat.DefensesAndUtilities", "Ship · Defences and utilities"},
+        {"ShipCombat.Weapons", "Ship · Weapons"}, {"ShipEnginesAndModules", "Engines, boost and modules"},
+        {"FsdAndSupercruise", "FSD and supercruise"}, {"ShipImpacts", "Hull impacts and collisions"},
+        {"SCO", "Supercruise overcharge"}, {"Space", "Space and exploration"},
+        {"FsdSupercharge", "FSD supercharge"}, {"FlightDynamics", "Acceleration and engine shake"}, {"TriggerHandedness", "Trigger layout"},
+        {"MuteMenuCameras", "Mute preview cameras"}, {"SustainTaper", "Soften sustained vibration"},
+        {"Strength", "Overall strength"}, {"LowFrequencyHz", "Low frequency"}, {"HighFrequencyHz", "High frequency"},
+        {"ForceFeedback", "Force feedback · All bases"}, {"MozaAB6", "MOZA AB6"},
+        {"MozaAB9", "MOZA AB9"}, {"VPforceRhino", "VPforce Rhino"}, {"Srv", "SRV"},
+        {"EcmAndNeutraliser", "ECM and neutraliser"}, {"EBreach", "E-Breach"}};
+    for (const auto& model : edtrace::kFlightStickModels)
+        if (key == model.section) return model.name;
+    if (auto it = labels.find(key); it != labels.end()) return it->second;
+    std::string text;
+    for (size_t i = 0; i < key.size(); ++i) {
+        if (key[i] == '.') { text += " · "; continue; }
+        if (key.compare(i, 3, "Srv") == 0) {
+            if (!text.empty() && text.back() != ' ') text += ' ';
+            text += "SRV";
+            if (i + 3 < key.size() && key[i + 3] != '.') text += ' ';
+            i += 2;
+            continue;
+        }
+        if (key.compare(i, 2, "Ms") == 0) break;
+        char c = key[i];
+        if (i && key[i-1] >= 'a' && key[i-1] <= 'z' && c >= 'A' && c <= 'Z') {
+            if (!text.empty() && text.back() != ' ') text += ' ';
+            if (i+1 < key.size() && key[i+1] >= 'a') c += 'a'-'A';
+        }
+        text += c;
+    }
+    return text;
+}
+
+constexpr const char* hands[] = {"auto", "right", "left"};
+
+int dial_value(const std::string& text, int fallback, int high = 100) {
+    if (high == 1) {
+        if (text == "1" || text == "on" || text == "true" || text == "yes") return 1;
+        if (text == "0" || text == "off" || text == "false" || text == "no") return 0;
+        return fallback;
+    }
+    if (high == 2) {
+        if (text == "auto" || text == "0") return 0;
+        if (text == "right" || text == "default" || text == "1") return 1;
+        if (text == "left" || text == "swapped" || text == "2") return 2;
+        return fallback;
+    }
+    int value = 0;
+    auto parsed = std::from_chars(text.data(), text.data()+text.size(), value);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data()+text.size() ? value : fallback;
+}
+
+constexpr const char* activities[]{"Ship","SRV","On foot"};
+
+std::string motor_key(int activity, int motor) {
+    constexpr const char* prefixes[]{"ShipMotor","SrvMotor","OnFootMotor"};
+    return prefixes[activity]+std::to_string(motor+1);
+}
+
+std::string seat_zones(const edtrace::seat::Profile& p) {
+    using namespace edtrace::seat;
+    if ((p.model == ButtKicker || p.model == Custom) && !p.zones.empty() && p.zones.front() == 'A' &&
+        p.zones.find_first_not_of('X',1) == std::string::npos) {
+        std::string normalized = p.zones;
+        normalized.front() = 'P';
+        return normalized;
+    }
+    if (!p.zones.empty()) return p.zones;
+    if (p.model == HF8) return "PPPPBBBB";
+    if (p.model == Freyja) return "PPBBBB";
+    if (p.model == ShakeKit) return "PPBB";
+    if (p.model == UShake6) return "PPPPBB";
+    return "P";
+}
+
+int seat_mask(const edtrace::seat::Profile& p) {
+    int mask = 0;
+    for (char zone : seat_zones(p))
+        mask |= zone=='P' ? 1 : zone=='B' ? 2 : zone=='A' ? 3 : 0;
+    return mask;
+}
+
+void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, int route = -1) {
+    auto& t = app.tuning;
+    t = {};
+    t.mode = mode;
+    t.title = std::move(title);
+    t.route = route;
+    t.id = id;
+    auto& fields = t.fields;
+    if (mode == Tune::Seat) {
+        const auto& p = app.seat;
+        const bool pan_only = seat_mask(p) == 1;
+        t.motors["Seat"] = {p.motors,p.motors,static_cast<int>(seat_zones(p).size())};
+        fields.push_back({"Seat","Profile","Overall strength",15,1,60,p.gain});
+        if (p.model >= edtrace::seat::ShakeKit) fields.push_back({"Seat","Profile","Tone",40,25,80,p.hz});
+        constexpr const char* names[]{"Engines, boost and FSD travel","Ship weapons","Mining and equipment","Hull and shields",
+            "Suspension, thrusters and mining rig","Turret and missiles","Landings on the seat pan","Incoming hits on the back"};
+        for (int i=0; i<8; ++i) {
+            if (i == 7 && pan_only) {
+                fields.push_back({"Seat","Profile","Incoming hits on the seat pan",0,0,100,p.damage ? p.strength[i] : 0,0,"On foot",1});
+                continue;
+            }
+            fields.push_back({"Seat","Profile",names[i],edtrace::seat::Profile{}.strength[i],0,100,p.strength[i],
+                              0,i<4 ? "Ship" : i<6 ? "SRV" : "On foot",i<6 ? 3 : i==6 ? 1 : 2});
+        }
+        fields.push_back({"Seat","Profile","Enable landings",0,0,1,p.landing,0,"On foot",1});
+        if (!pan_only) fields.push_back({"Seat","Profile","Enable incoming hits",0,0,1,p.damage,0,"On foot",2});
+        t.group = "Ship";
+    } else if (mode == Tune::Route) {
+        constexpr const char* names[]{"Ship","SRV","On foot","Native vibration","Movement","Weapons","Impacts","Other"};
+        for (int i=0; i<8; ++i)
+            fields.push_back({"Controller","DeviceId",names[i],100,0,100,app.routes.rows[route].gain[i],
+                              0,i<3 ? "By activity" : "By effect"});
+        t.group = "By activity";
+    } else {
+        if (mode == Tune::Pad) {
+            for (const char* key : {"Strength","MainMotors","TriggerMotors"}) {
+                Dial f{"Gamepad."+id,key,readable(key),100};
+                f.missing_default = 100;
+                fields.push_back(std::move(f));
+            }
+        } else {
+            t.group = mode == Tune::Game ? "Native.Categories" : "VelocityOneFlightstick";
+            if (const auto* model = edtrace::FlightStickForId(id); model) {
+                if (model == &edtrace::kWinwingAll) {
+                    for (const auto& candidate : edtrace::kFlightStickModels) {
+                        if (candidate.winwing() && *candidate.section) {
+                            t.group = candidate.section;
+                            break;
+                        }
+                    }
+                    for (const auto& c : app.controllers) {
+                        if (const auto* connected = edtrace::FlightStickForId(c.id);
+                            connected && connected->winwing() && *connected->section) {
+                            t.group = connected->section;
+                            break;
+                        }
+                    }
+                } else if (*model->section) {
+                    t.group = model->section;
+                }
+            }
+            if (edtrace::IsFfbControllerId(id)) {
+                t.group = "ForceFeedback";
+                std::uint16_t vid{}, pid{};
+                const edtrace::ForceFeedbackConfig ffb{};
+                if (edtrace::ExtractControllerVidPid(id,vid,pid))
+                    for (const auto& base : ffb.bases)
+                        if (base.vendor == vid && base.product == pid) t.group = base.section;
+            }
+            std::istringstream in(tuning_defaults);
+            std::string line, section;
+            bool hardware = false;
+            while (std::getline(in,line)) {
+                if (line.empty()) continue;
+                if (line[0] == '[') {
+                    section = line.substr(1,line.size()-2);
+                    if (section == "Controller") hardware = true;
+                    if (section == "Proxy") break;
+                    continue;
+                }
+                if (section == "Controller" || hardware != (mode == Tune::Hardware)) continue;
+                const auto split = line.find('=');
+                const auto key = line.substr(0,split);
+                if (key == "MirrorDeviceId") continue;
+                Dial f{section,key,readable(key),0};
+                f.group = section;
+                if (key == "TriggerHandedness") f.high = 2;
+                else if (key == "Enabled" || key == "HullSizeScaling" || key == "ApplyToNative" ||
+                         key == "SustainTaper" || key == "MuteMenuCameras") f.high = 1;
+                else if (key == "LowFrequencyHz") { f.low = 8; f.high = 45; }
+                else if (key == "HighFrequencyHz") { f.low = 25; f.high = 100; }
+                else if (key == "TriggerStrength") f.high = 300;
+                else if (key.find("SmoothingMs") != key.npos) f.high = 500;
+                else if (key.find("Gain") != key.npos || section == "Native" ||
+                         (!hardware && section != "Comfort" && key != "Strength")) f.high = 200;
+                f.factory = std::clamp(dial_value(line.substr(split+1), 0, f.high), f.low, f.high);
+                f.missing_default = f.factory;
+                if ((section == "ShipCombat" && key == "TriggerStrength") ||
+                    ((section == "OnFoot" || section == "ShipCombat" || section == "Space" || section == "SRV") &&
+                     key == "Enabled")) {
+                    f.missing_default = 0;
+                }
+                fields.push_back(std::move(f));
+            }
+        }
+    }
+    if (mode != Tune::Seat) {
+        for (const auto& model : edtrace::kFlightStickModels)
+            if (mode == Tune::Hardware || (mode == Tune::Route && id == model.id))
+                t.motors[model.section].count = model.single() ? 1 : 2;
+        if (mode == Tune::Pad || (mode == Tune::Route && (edtrace::IsGameInputRumbleId(id) || edtrace::IsLinuxControllerId(id))))
+            t.motors["Gamepad."+id].count = 4;
+        std::vector<TuningSetting> settings;
+        if (mode != Tune::Route)
+            for (const auto& f : fields) settings.push_back({f.section,f.key,{}});
+        for (const auto& [section,edit] : t.motors)
+            for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
+                settings.push_back({section,motor_key(a,m),{}});
+        if (app.details.has_config) {
+            try { read_tuning(app.target.game,settings); }
+            catch (const std::exception& e) { app.warning = true; app.status_line = e.what(); return; }
+        }
+        size_t i = 0;
+        if (mode != Tune::Route)
+            for (auto& f : fields) {
+                const auto& raw = settings[i++].value;
+                const int fallback = app.details.has_config ? f.missing_default : f.factory;
+                f.saved = std::clamp(raw.empty() ? fallback : dial_value(raw, fallback, f.high), f.low, f.high);
+            }
+        for (auto& [section,edit] : t.motors) {
+            for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
+                edit.saved.activity[a][m] = std::clamp(dial_value(settings[i++].value,100,100),0,100);
+            edit.values = edit.saved;
+        }
+    }
+    for (auto& f : fields) f.value = f.saved;
+    t.open = true;
+}
+
+bool gear(const char* hint) {
+    const float h = ImGui::GetFrameHeight();
+    const auto p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::Button("##tune",{h,h});
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImVec2 center{p.x+h*.5f,p.y+h*.5f};
+    const auto color = ImGui::GetColorU32(ImGui::IsItemHovered() ? amber : blue);
+    draw->AddCircle(center,h*.20f,color,20,h*.09f);
+    for (int i=0; i<8; ++i) {
+        float x = std::cos(i*.785398f)*h, y = std::sin(i*.785398f)*h;
+        draw->AddLine({center.x+x*.21f,center.y+y*.21f},{center.x+x*.31f,center.y+y*.31f},color,h*.11f);
+    }
+    ImGui::SetItemTooltip("%s",hint);
+    return clicked;
+}
+
+void dial_control(Dial& f, bool keys, int zones, int& highlight) {
+    const float scale = instance().scale;
+    ImGui::PushID(&f);
+    ImGui::TableNextColumn();
+    const auto origin = ImGui::GetCursorScreenPos();
+    if (zones) {
+        const float y = origin.y + ImGui::GetFrameHeight()*.5f;
+        auto* draw = ImGui::GetWindowDrawList();
+        if (zones & 1) draw->AddCircleFilled({origin.x+5*scale,y},4*scale,ImGui::GetColorU32(amber));
+        if (zones & 2) draw->AddCircleFilled({origin.x+(zones==3 ? 16 : 5)*scale,y},4*scale,ImGui::GetColorU32(blue));
+        ImGui::Dummy({21*scale,1});
+        ImGui::SameLine(0,6*scale);
+    }
+    ImGui::AlignTextToFramePadding();
+    if (f.saved != f.value) ImGui::PushStyleColor(ImGuiCol_Text,amber);
+    wrapped(f.label);
+    if (f.saved != f.value) ImGui::PopStyleColor();
+    if (keys) muted_wrapped("[" + f.section + "] " + f.key);
+    ImGui::TableNextColumn();
+    if (f.high == 1) {
+        bool value = f.value != 0;
+        if (ImGui::Checkbox(value ? "On###toggle" : "Off###toggle",&value)) f.value = value;
+    } else if (f.high == 2) {
+        constexpr const char* layouts[]{"Auto","Right","Left"};
+        ImGui::SetNextItemWidth(combo_width("Right"));
+        ImGui::Combo("##hand",&f.value,layouts,3);
+    } else {
+        const char* format = f.high == 500 ? "%d ms" : f.low > 1 ? "%d Hz" : "%d%%";
+        const auto available = ImGui::GetContentRegionAvail().x;
+        const float number = 82*scale;
+        if (available > number + 60*scale) {
+            ImGui::SetNextItemWidth(available-number-ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha,0);
+            ImGui::SliderInt("##level",&f.value,f.low,f.high,"",ImGuiSliderFlags_AlwaysClamp|ImGuiSliderFlags_NoInput);
+            ImGui::PopStyleVar();
+            const auto start = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
+            const float pad = ImGui::GetStyle().GrabMinSize*.5f+2;
+            const float y = (start.y+end.y)*.5f;
+            const float x = start.x+pad+(end.x-start.x-2*pad)*(f.value-f.low)/(f.high-f.low);
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddLine({start.x+pad,y},{end.x-pad,y},ImGui::GetColorU32(line),5*scale);
+            draw->AddLine({start.x+pad,y},{x,y},ImGui::GetColorU32(blue),5*scale);
+            draw->AddCircleFilled({x,y},7*scale,ImGui::GetColorU32(ImGui::IsItemFocused() || ImGui::IsItemHovered() ? amber : blue));
+            ImGui::SetItemTooltip("Range %d – %d",f.low,f.high);
+            ImGui::SameLine();
+        }
+        ImGui::SetNextItemWidth(std::min(number,available));
+        if (ImGui::InputScalar("##value",ImGuiDataType_S32,&f.value,nullptr,nullptr,format,ImGuiInputTextFlags_AutoSelectAll))
+            f.value = std::clamp(f.value,f.low,f.high);
+        ImGui::SetItemTooltip("Range %d – %d",f.low,f.high);
+    }
+    if (ImGui::IsMouseHoveringRect(origin,ImGui::GetItemRectMax())) highlight = zones;
+    ImGui::PopID();
+}
+
+std::string seat_digest(const std::wstring& path);
+
+unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel* stick) {
+    auto& t = app.tuning;
+    const bool seat = t.mode == Tune::Seat;
+    const bool throttle = stick && stick->winwing() && (!stick->single() || stick->viperThrottle());
+    const auto id = stick ? std::string(stick->id) : t.id;
+    const auto& p = app.seat;
+    const auto zones = seat_zones(p);
+    const float s = app.scale;
+    const float width = 212*s;
+    ImGui::BeginGroup();
+    if (!seat) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Motors");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(combo_width("On foot"));
+        ImGui::Combo("##activity",&t.activity,activities,3);
+    }
+    unsigned mask = 0;
+    int matches = 0;
+    for (const auto& c : app.controllers) {
+        if (c.id == id || (id == "auto" && (edtrace::IsGameInputRumbleId(c.id) || edtrace::IsLinuxControllerId(c.id)))) {
+            mask = c.motors;
+            ++matches;
+        }
+    }
+    if (matches != 1 || !mask) mask = 15;
+    const auto pos = ImGui::GetCursorScreenPos();
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto at = [&](float x,float y) { return ImVec2{pos.x+x*s,pos.y+y*s}; };
+    const auto edge = ImGui::GetColorU32(line);
+    const auto box = [&](float x,float y,float w,float h,float radius) {
+        draw->AddRect(at(x,y),at(x+w,y+h),edge,radius*s,0,2*s);
+    };
+    const float height = seat ? 210 : 164;
+    draw->AddRectFilled(pos,at(212,height),ImGui::GetColorU32(background),8*s);
+    if (seat) {
+        box(47,7,118,100,19);
+        box(31,108,150,95,14);
+    } else if (throttle) {
+        box(16,119,180,32,7);
+        for (int i=0; i<edit.count; ++i) {
+            const float x = edit.count == 1 ? 106 : 67+i*78;
+            box(x-22,63,44,56,5);
+            box(x-36,21,72,55,12);
+        }
+    } else if (stick) {
+        box(31,106,150,50,10);
+        box(92,69,28,37,5);
+        box(78,9,56,76,14);
+        box(66,20,12,25,4);
+        draw->AddLine(at(85,61),at(125,61),edge,s*2);
+    } else {
+        box(32,9,48,39,12);
+        box(132,9,48,39,12);
+        const ImVec2 outline[]{at(29,47),at(183,47),at(201,140),at(170,151),
+            at(142,113),at(70,113),at(42,151),at(11,140)};
+        draw->AddPolyline(outline,8,edge,ImDrawFlags_Closed,s*2);
+        draw->AddLine(at(41,71),at(65,71),edge,6*s);
+        draw->AddLine(at(53,59),at(53,83),edge,6*s);
+        for (auto pt : {at(159,61),at(159,81),at(149,71),at(169,71)})
+            draw->AddCircleFilled(pt,4*s,edge);
+        for (float x : {86.f,126.f}) draw->AddCircle(at(x,92),10*s,edge,24,2*s);
+    }
+    const auto motor_name = [&](int m) -> std::string {
+        if (seat) return zones[m]=='P' ? "Seat pan" : zones[m]=='B' ? "Back" : zones[m]=='A' ? "Both zones" : "Off";
+        if (throttle) return edit.count == 1 ? "Throttle" : m ? "Right throttle" : "Left throttle";
+        if (stick) return !stick->single() && m==0 ? "Base" : "Grip";
+        constexpr const char* names[]{"Left grip","Right grip","Left trigger","Right trigger"};
+        return names[m];
+    };
+    auto& levels = edit.values.activity[t.activity];
+    for (int i=0; i<edit.count; ++i) {
+        float x, y;
+        int zone;
+        if (seat) {
+            const bool hf = p.model == edtrace::seat::HF8;
+            const int row = i/2;
+            x = (i%2 == (hf ? 0 : 1)) ? 132 : 80;
+            y = 180-row*50;
+            if (p.model == edtrace::seat::Freyja && row) y -= 50;
+            if (edit.count <= 2) {
+                x = 106;
+                y = i ? 56 : 155;
+            } else if (edit.count <= 4) y = row ? 56 : 155;
+            zone = zones[i]=='X' ? 0 : zones[i]=='P' ? 1 : zones[i]=='B' ? 2 : 3;
+        } else if (throttle) {
+            x = edit.count == 1 ? 106 : 67+i*78; y = 48;
+            zone = i ? 2 : 1;
+        } else if (stick) {
+            x = 106;
+            zone = stick->single() || i ? 2 : 1;
+            y = zone == 2 ? 36 : 131;
+        } else {
+            x = i<2 ? (i ? 169 : 43) : (i==3 ? 156 : 56);
+            y = i<2 ? 117 : 28;
+            zone = !(mask & (1u<<i)) ? 0 : i<2 ? 1 : 2;
+        }
+        const auto center = at(x,y);
+        ImGui::SetCursorScreenPos(at(x-17,y-17));
+        ImGui::PushID(i);
+        ImGui::BeginDisabled(!zone);
+        const bool clicked = ImGui::InvisibleButton("##motor",{34*s,34*s},ImGuiButtonFlags_EnableNav);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (clicked) {
+            t.motor = i;
+            t.all = false;
+            ImGui::OpenPopup("Motor level");
+        }
+        const bool hover = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        const auto color = ImGui::GetColorU32(!zone ? line : zone == 1 ? amber : blue);
+        if (hover || (zone & t.highlight) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
+            draw->AddCircleFilled(center,19*s,edge);
+        draw->AddCircle(center,15*s,color,32,2*s);
+        if (zone == 3) {
+            draw->PathArcTo(center,15*s,1.57f,4.71f,16);
+            draw->PathStroke(ImGui::GetColorU32(amber),0,2*s);
+        }
+        const auto label = std::to_string(i+1);
+        draw->AddText(at(x-5,y-9),color,label.c_str());
+        if (zone && levels[i]!=100)
+            draw->AddCircleFilled(at(x+11,y-11),4*s,ImGui::GetColorU32(amber));
+        if (hover) ImGui::SetTooltip("%s  ·  %s  ·  %d%%",motor_name(i).c_str(),activities[t.activity],levels[i]);
+    }
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::Dummy({width,height*s});
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
+    ImGui::TextDisabled("Check ALL to apply motor changes to every category.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    t.highlight = 0;
+    if (ImGui::BeginPopup("Motor level")) {
+        const int m = t.motor;
+        int& level = levels[m];
+        ImGui::Text("Motor %d  ·  %s",m+1,motor_name(m).c_str());
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(blue,"%s",activities[t.activity]);
+        ImGui::SameLine(156*s);
+        bool change = ImGui::Checkbox("ALL",&t.all);
+        ImGui::SetNextItemWidth(154*s);
+        change |= ImGui::SliderInt("##strength",&level,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp|ImGuiSliderFlags_NoInput);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(70*s);
+        if (ImGui::InputScalar("##strength_num",ImGuiDataType_S32,&level,nullptr,nullptr,"%d%%",ImGuiInputTextFlags_AutoSelectAll)) {
+            level = std::clamp(level,0,100);
+            change = true;
+        }
+        if (ImGui::Button("Reset")) { level = 100; change = true; }
+        if (change && t.all) for (auto& row : edit.values.activity) row[m] = level;
+        ImGui::SameLine();
+#ifdef _WIN32
+        const bool online = seat ? !p.id.empty() && !p.zones.empty()
+                                 : (matches == 1 || (id == "auto" && matches > 0));
+#else
+        const bool online = seat ? !p.id.empty() && !p.zones.empty() : matches == 1;
+#endif
+        ImGui::BeginDisabled(!online || !level || app.job.valid());
+        if (ImGui::Button("Test pulse")) {
+            if (seat) {
+                auto test = p;
+                test.gain = std::max(1, (t.fields[0].value*level+50)/100);
+                if (test.model >= edtrace::seat::ShakeKit) test.hz = t.fields[1].value;
+                app.run("Testing motor…",[test,m]() -> Finish {
+                    require_game_stopped();
+                    if (!edtrace::seat::Output{}.Test(test,m,seat_digest))
+                        throw std::runtime_error("Seat unavailable. Check the connection and refresh.");
+                    return [](App& a) { a.status_line="Seat pulse sent."; };
+                });
+            } else {
+                app.run("Testing motor…",[id,m,level,file=app.package,hash=app.package_hash,versions=app.device_versions()]() -> Finish {
+                    auto result = test_controller(file,hash,id,versions,m,level*.01f);
+                    return [result=std::move(result)](App& a) {
+                        for (auto& choice : a.controllers)
+                            if (choice.id == result.id) choice.motors = result.motors;
+                        a.status_line="Motor pulse sent.";
+                    };
+                });
+            }
+        }
+        ImGui::EndDisabled();
+        if (!online) ImGui::TextDisabled("Connect an output to test.");
+        if (app.warning) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+232*s);
+            ImGui::TextColored(amber,"%s",app.status_line.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndPopup();
+    }
+    return (mask & 3 ? 1u : 0u) | (mask & 12 ? 2u : 0u);
+}
+
+void tuning_dialog(App& app) {
+    auto& t = app.tuning;
+    const bool game = t.mode == Tune::Game, hardware = t.mode == Tune::Hardware;
+    const bool seat = t.mode == Tune::Seat, route = t.mode == Tune::Route;
+    const char* name = game ? "Game effects" : seat ? "Seat tuning" : hardware ? "Hardware profiles" :
+                       route ? "Device mix" : "Gamepad tuning";
+    if (t.open) { ImGui::OpenPopup(name); t.open = false; }
+    if (!ImGui::IsPopupOpen(name)) return;
+    const auto* screen = ImGui::GetMainViewport();
+    const float s = app.scale;
+    const float h = ImGui::GetFrameHeightWithSpacing();
+    ImGui::SetNextWindowSize({std::min((game ? 790 : 906)*s,screen->WorkSize.x-20),std::min((game||hardware ? 610 : seat || route ? 580 : 504)*s,screen->WorkSize.y-20)});
+    ImGui::SetNextWindowPos(screen->GetWorkCenter(),ImGuiCond_Always,{.5f,.5f});
+    bool open = true;
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive,background);
+    ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg,ImVec4(.02f,.05f,.08f,.72f));
+    const bool visible_dialog = ImGui::BeginPopupModal(name,&open,ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleColor(2);
+    if (!visible_dialog) return;
+    const auto top = ImGui::GetWindowPos();
+    ImGui::GetWindowDrawList()->AddLine(top,{top.x+ImGui::GetWindowWidth(),top.y},ImGui::GetColorU32(amber),4*s);
+    const bool writable = app.details.live && app.details.has_config && app.path == utf8(app.target.game);
+    const bool staged = route || (seat && (!writable || app.seat.id.empty() || app.seat.zones.empty()));
+    ImGui::PushStyleColor(ImGuiCol_Text,amber);
+    wrapped(t.title);
+    ImGui::PopStyleColor();
+    if (!writable && !staged) muted_wrapped("Preview only. Choose a game folder and install the mod to save.");
+    else if (staged) muted_wrapped(route ? "Apply saves motor levels. Use Save selection for your device mix." :
+                                          "Apply here, then choose an output and save your seat settings.");
+    else if (game) muted_wrapped("Shared across outputs that support each effect. Search all groups by event or INI key.");
+    else if (hardware) muted_wrapped("Each model shares one profile. Use the lowest comfortable force feedback limit.");
+    else if (seat) muted_wrapped("Overall strength also sets the test pulse. Start low. The maximum is 60%.");
+    else muted_wrapped("Applies to this selection on launch. Trigger strength affects supported motors and fallback rumble.");
+    const bool compact = ImGui::GetContentRegionAvail().x < 560*s;
+    bool reset_scroll = ImGui::IsWindowAppearing();
+    if (game || hardware) {
+        const std::string selected = t.search.empty() ? readable(t.group) : "All effects";
+        const auto space = ImGui::GetContentRegionAvail().x;
+        if (begin_combo("##section",selected.c_str())) {
+            std::string last;
+            for (const auto& f : t.fields) {
+                if (f.group == last) continue;
+                last = f.group;
+                if (combo_option(readable(last),last == t.group)) {
+                    t.group = last;
+                    t.bank = 0;
+                    t.search.clear();
+                    reset_scroll = true;
+                }
+                if (last == t.group) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        if (game) {
+            if (space > combo_width(selected.c_str()) + 194*s) ImGui::SameLine();
+            ImGui::SetNextItemWidth(std::min(235*s,ImGui::GetContentRegionAvail().x));
+            reset_scroll |= ImGui::InputTextWithHint("##search","Find an effect…",&t.search,ImGuiInputTextFlags_EscapeClearsAll);
+        }
+    }
+    const bool stick = hardware && std::any_of(std::begin(edtrace::kFlightStickModels),
+        std::end(edtrace::kFlightStickModels),[&](const auto& model) { return t.group == model.section; });
+    if (seat || route || stick) {
+        constexpr const char* pages[][3]{{"Ship","SRV","On foot"},{"By activity","By effect",nullptr},
+                                          {"Gain","Mapping","Limits and smoothing"}};
+        const auto& tabs = pages[seat ? 0 : route ? 1 : 2];
+        for (int i=0; i<3 && tabs[i]; ++i) {
+            if (i) ImGui::SameLine();
+            const bool active = stick ? t.bank == i : t.group == tabs[i];
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(tabs[i])) {
+                if (stick) t.bank = i; else t.group = tabs[i];
+                if (seat) t.activity = i;
+                reset_scroll = true;
+            }
+            if (active) ImGui::PopStyleColor();
+        }
+    }
+    const auto query = lower(t.search);
+    const auto visible = [&](const Dial& f) {
+        if (stick) {
+            const int bank = f.key == "Enabled" || f.key.find("Gain") != f.key.npos ? 0 :
+                             f.key.find("To") != f.key.npos ? 1 : 2;
+            return f.group == t.group && t.bank == bank;
+        }
+        return query.empty() ? f.group.empty() || f.group == t.group :
+            lower(f.label+" "+f.key+" "+f.section+" "+readable(f.section)).find(query) != std::string::npos;
+    };
+    const int active_zones = seat ? seat_mask(app.seat) : 0;
+    const float rows_height = std::max(2*h,ImGui::GetContentRegionAvail().y - h - 6*s);
+    const auto motor_entry = hardware ? t.motors.find(t.group) : t.motors.begin();
+    const auto* model = hardware ? nullptr : edtrace::FlightStickForId(t.id);
+    if (stick) for (const auto& candidate : edtrace::kFlightStickModels)
+        if (t.group == candidate.section) model = &candidate;
+    const bool has_map = motor_entry != t.motors.end();
+    unsigned pad_zones = 0;
+    if (has_map) {
+        pad_zones = motor_layout(app,motor_entry->second,model);
+        if (!compact) ImGui::SameLine(0,18*s);
+    }
+    if (ImGui::BeginChild("Levels",{0,rows_height})) {
+        if (reset_scroll) ImGui::SetScrollY(0);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(7*s,6*s));
+        if (ImGui::BeginTable("Levels",2,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("Effect",ImGuiTableColumnFlags_WidthStretch,compact ? 1.1f : .88f);
+            ImGui::TableSetupColumn("Level",ImGuiTableColumnFlags_WidthStretch,1);
+            bool found = false;
+            for (auto& f : t.fields) {
+                if (!visible(f)) continue;
+                found = true;
+                int zones = has_map ? 3 : 0;
+                if (seat) {
+                    zones = f.seat_zones & active_zones;
+                    if (!zones && f.group == "On foot") {
+                        ImGui::TableNextColumn();
+                        muted_wrapped(f.label);
+                        ImGui::TableNextColumn();
+                        ImGui::TextDisabled("%s  ·  %s", f.high == 1 ? "Off" : "0%",
+                                            f.seat_zones == 1 ? "No seat pan assigned" : "No back assigned");
+                        continue;
+                    }
+                } else if (model) {
+                    if (model->single()) zones = model->viperThrottle() ? 1 : 2;
+                    else if (hardware && f.key != "Enabled") {
+                        const auto dest = f.key.find("To");
+                        const auto motor = dest == f.key.npos ? f.key : f.key.substr(dest+2);
+                        zones = motor.find("Base")==0 || motor.find("Left")==0 ? 1 : 2;
+                    }
+                } else if (has_map) {
+                    zones = pad_zones;
+                    if (f.key == "MainMotors") zones &= 1;
+                    if (f.key == "TriggerMotors" && (zones & 2)) zones = 2;
+                }
+                dial_control(f,t.keys || !query.empty(),zones,t.highlight);
+            }
+            ImGui::EndTable();
+            if (!found) muted_wrapped("No matches. Try shield, FSD or turret.");
+        }
+        ImGui::PopStyleVar();
+    }
+    ImGui::EndChild();
+    ImGui::Checkbox("INI keys",&t.keys);
+    ImGui::SameLine();
+    if (ImGui::Button("Defaults")) {
+        for (auto& f : t.fields) if (visible(f) && (!seat || (f.seat_zones & active_zones))) f.value = f.factory;
+        if (has_map) motor_entry->second.values.activity[t.activity] = edtrace::MotorLevels::full;
+    }
+    ImGui::SetItemTooltip("Reset the visible settings to their defaults");
+    ImGui::SameLine();
+    std::vector<TuningSetting> edits;
+    for (const auto& [section,edit] : t.motors)
+        for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
+            if (edit.saved.activity[a][m] != edit.values.activity[a][m])
+                edits.push_back({section,motor_key(a,m),std::to_string(edit.values.activity[a][m])});
+    const auto changed = edits.size() + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
+    ImGui::BeginDisabled(!changed);
+    if (ImGui::Button("Undo")) {
+        for (auto& f : t.fields) f.value = f.saved;
+        for (auto& [section,edit] : t.motors) edit.values = edit.saved;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (!compact) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%d changed",static_cast<int>(changed));
+        ImGui::SameLine();
+    }
+    const float apply = ImGui::CalcTextSize("Apply").x+2*ImGui::GetStyle().FramePadding.x;
+    if (ImGui::GetContentRegionAvail().x > apply) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x-apply);
+    ImGui::BeginDisabled(!changed || ((!staged || (route && !edits.empty())) && !writable) || app.job.valid());
+    if (primary("Apply")) {
+        const bool writes_file = seat ? !staged : (!route || !edits.empty());
+        if (writes_file && !running_game().empty()) {
+            app.warning = true;
+            app.status_line = "Close Elite Dangerous before changing files.";
+        } else {
+            if (seat) {
+                auto next = app.seat;
+                size_t i = 0;
+                next.motors = t.motors.at("Seat").values;
+                next.gain = t.fields[i++].value;
+                if (next.model >= edtrace::seat::ShakeKit) next.hz = t.fields[i++].value;
+                for (size_t s_idx = 0; s_idx < next.strength.size(); ++s_idx) {
+                    const auto& f = t.fields[i++];
+                    if (s_idx == 7 && active_zones == 1) {
+                        if (f.value > 0 || f.value != f.saved) next.strength[s_idx] = f.value;
+                    } else {
+                        next.strength[s_idx] = f.value;
+                    }
+                }
+                next.landing = t.fields[i++].value;
+                next.damage = active_zones == 1 ? t.fields[i - 2].value > 0 : t.fields[i].value != 0;
+                if (staged) {
+                    app.seat = next;
+                } else {
+                    app.run("Saving seat settings…",[game=app.target.game,next]() -> Finish {
+                        save_seat(game,next.Encode());
+                        return [next](App& a) { a.seat=next; a.details.seat=next; a.status_line="Seat settings saved for the next launch."; };
+                    });
+                }
+            } else if (route) {
+                for (size_t i=0; i<t.fields.size(); ++i) app.routes.rows[t.route].gain[i] = t.fields[i].value;
+                app.status_line = "Device mix updated. Save selection to write your routes.";
+            } else {
+                for (const auto& f : t.fields)
+                    if (f.value != f.saved)
+                        edits.push_back({f.section,f.key,f.high == 2 ? hands[f.value] : std::to_string(f.value)});
+            }
+            if (!seat && !edits.empty()) {
+                app.run("Saving tuning…",[game=app.target.game,edits=std::move(edits),route]() -> Finish {
+                    save_tuning(game,edits);
+                    return [route](App& a) { a.status_line = route ? "Motor levels saved. Use Save selection for your device mix." : "Tuning saved to nhoe.ini for the next launch."; };
+                });
+            }
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndDisabled();
+    const bool block_escape = t.subpopup_open;
+    t.subpopup_open = ImGui::IsPopupOpen("Motor level") || !ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive() && !block_escape && !t.subpopup_open && t.search.empty())
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 void path_action(App& app, const fs::path& path) {
@@ -440,10 +1221,9 @@ void game_section(App& app) {
     heading("Game folder");
     muted_wrapped("Choose the Live installation of Elite Dangerous. Legacy is unsupported.");
     auto label = app.target.game.empty() ? "Choose a detected installation" : app.target.source;
-    ImGui::SetNextItemWidth(-1);
     ImGui::BeginDisabled(app.candidates.empty());
     if (app.candidates.empty()) label = "No game detected";
-    if (ImGui::BeginCombo("##detected", label.c_str())) {
+    if (begin_combo("##detected", label.c_str())) {
         for (std::size_t i = 0; i < app.candidates.size(); ++i) {
             const auto& candidate = app.candidates[i];
             const bool legacy = lower(utf8(candidate.game.filename())) == "elite-dangerous-64";
@@ -451,7 +1231,7 @@ void game_section(App& app) {
                                      utf8(candidate.game);
             ImGui::PushID(static_cast<int>(i));
             ImGui::BeginDisabled(legacy);
-            if (ImGui::Selectable(description.c_str(), candidate.game == app.target.game)) {
+            if (combo_option(description, candidate.game == app.target.game)) {
                 app.select(candidate);
             }
             ImGui::EndDisabled();
@@ -650,19 +1430,20 @@ void seat_section(App& app) {
     heading("Haptic seat  ·  Experimental");
     muted_wrapped("Add a seat alongside your current controller setup. Only game events drive the seat.");
     ImGui::BeginDisabled(app.job.valid());
-    ImGui::SetNextItemWidth(315 * app.scale);
     int selected_model = p.model;
-    if (ImGui::BeginCombo("Seat profile", models[p.model])) {
+    if (begin_combo("Seat profile", models[p.model])) {
         for (int i=0; i<IM_ARRAYSIZE(models); ++i) {
 #ifndef _WIN32
             if (i == Freyja) continue;
 #endif
-            if (ImGui::Selectable(models[i], i == p.model)) selected_model = i;
+            if (combo_option(models[i], i == p.model)) selected_model = i;
         }
         ImGui::EndCombo();
     }
     if (p.model != selected_model) {
         p.model = selected_model;
+        p.damage = false;
+        p.motors = {};
         p.id.clear();
         p.zones.clear();
         app.seats.clear();
@@ -690,16 +1471,18 @@ void seat_section(App& app) {
                 preview = utf8(d.name);
             }
         }
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##seat-output", preview.c_str())) {
+        if (begin_combo("##seat-output", preview.c_str())) {
             for (const auto& d : app.seats) {
                 const auto label = utf8(d.name) + "  ·  " + std::to_string(d.channels) + " ch##" + d.id;
-                if (ImGui::Selectable(label.c_str(), d.id == p.id)) {
+                if (combo_option(label, d.id == p.id)) {
+                    const auto previous = seat_mask(p);
+                    if (!p.id.empty() && p.id != d.id) p.motors = {};
                     p.id = d.id;
                     p.zones = p.model == HF8 ? "PPPPBBBB" : p.model == Freyja ? "PPBBBB" :
-                              p.model == ButtKicker || d.channels == 1 ? "AXXXXXXX" :
+                              p.model == ButtKicker || d.channels == 1 ? "PXXXXXXX" :
                               d.channels == 2 ? "PB" : d.channels == 4 ? "PPBB" : "PPPPBBBB";
                     p.zones.resize(d.channels);
+                    if (previous != 1 && seat_mask(p) == 1) p.damage = false;
                     selected = true;
                 }
             }
@@ -721,32 +1504,16 @@ void seat_section(App& app) {
             if (p.model == ShakeKit) muted_wrapped("Configure four channels in Windows to access each shaker.");
 #endif
         }
-        ImGui::SetNextItemWidth(190 * app.scale);
-        ImGui::SliderInt("Strength", &p.gain, 1, 60, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-        if (p.model >= ShakeKit) {
-            if (ImGui::GetContentRegionAvail().x > 600 * app.scale) ImGui::SameLine();
-            ImGui::SetNextItemWidth(180 * app.scale);
-            ImGui::SliderInt("Tone", &p.hz, 25, 80, "%d Hz", ImGuiSliderFlags_AlwaysClamp);
-        }
+        if (gear("Tune seat strength and effects"))
+            open_tuning(app,Tune::Seat,std::string("Seat only  ·  ")+models[p.model]);
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Seat tuning  ·  %d%% strength",p.gain);
         ImGui::SeparatorText("Vehicle motion");
         ImGui::Checkbox("Ship motion and recoil", &p.ship);
         ImGui::SameLine();
         ImGui::Checkbox("SRV motion and recoil", &p.srv);
-        ImGui::SeparatorText("On foot");
-        ImGui::Checkbox("Landings on the seat pan", &p.landing);
-        ImGui::SameLine();
-        ImGui::Checkbox("Incoming hits on the back", &p.damage);
-        muted_wrapped("Each hit picks one back zone. Footsteps, hand tools and handheld weapons stay silent.");
-        if (ImGui::CollapsingHeader("Effect strength")) {
-            const char* labels[] = {"Engine and boost", "Ship weapons", "Mining and equipment", "Hull and shields",
-                                    "SRV suspension and thrusters", "SRV turret and missiles", "On-foot landings", "Incoming hits"};
-            for (int i=0; i<8; ++i) {
-                ImGui::BeginDisabled(!(i < 4 ? p.ship : i < 6 ? p.srv : i == 6 ? p.landing : p.damage));
-                ImGui::SetNextItemWidth(190 * app.scale);
-                ImGui::SliderInt(labels[i], &p.strength[i], 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-                ImGui::EndDisabled();
-            }
-        }
+        muted_wrapped("Use seat tuning to enable on-foot landings or incoming hits. Footsteps, hand tools and handheld weapons stay silent.");
     }
     const bool can_save = app.details.live && app.details.has_config && app.path == utf8(app.target.game);
     ImGui::Spacing();
@@ -764,7 +1531,9 @@ void seat_section(App& app) {
     if (!can_save) muted_wrapped("Choose your game folder and install the mod before saving.");
     if (selected) {
         ImGui::SeparatorText("Channel assignment");
-        muted_wrapped("Test each channel, then choose its location. Both accepts either on-foot effect. Off mutes the channel.");
+        muted_wrapped(seat_mask(p) == 1 ?
+            "Start low when testing. Raise Incoming hits above 0% in On foot to feel hits on the seat pan." :
+            "Start low when testing. Seat pan plays landings. Back plays incoming hits. Both plays either effect. Off mutes the channel in game.");
         const char* hf[] = {"Right thigh","Left thigh","Right seat","Left seat","Right back","Left back","Right shoulder","Left shoulder"};
         const char* rz[] = {"Left leg","Right leg","Lower left","Lower right","Upper left","Upper right"};
         const char* roles[] = {"Off","Seat pan","Back","Both"};
@@ -779,8 +1548,12 @@ void seat_section(App& app) {
                 else ImGui::Text("Channel %d", i+1);
                 ImGui::SameLine(136 * app.scale);
                 int role = static_cast<int>(codes.find(p.zones[i]));
-                ImGui::SetNextItemWidth(107 * app.scale);
-                if (ImGui::Combo("##location", &role, roles, 4)) p.zones[i] = codes[role];
+                ImGui::SetNextItemWidth(combo_width("Seat pan"));
+                if (ImGui::Combo("##location", &role, roles, 4)) {
+                    const auto previous = seat_mask(p);
+                    p.zones[i] = codes[role];
+                    if (previous != 1 && seat_mask(p) == 1) p.damage = false;
+                }
                 ImGui::SameLine();
                 if (ImGui::Button("Test")) {
                     app.run("Sending a short seat pulse…", [profile=p,i]() -> Finish {
@@ -800,11 +1573,16 @@ void seat_section(App& app) {
 
 void controller_section(App& app) {
     heading("Controller output");
+#ifdef _WIN32
+    if (ImGui::GetContentRegionAvail().x > 380*app.scale) ImGui::SameLine();
+    ImGui::BeginDisabled(app.job.valid());
+    if (ImGui::Button("Hardware profiles"))
+        open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",app.controller_id);
+    ImGui::EndDisabled();
+#endif
     auto refresh = [&] {
         app.controllers_scanned = true;
-#ifdef _WIN32
         app.detailed_logging = detailed_device_logging();
-#endif
         app.run("Detecting connected game controllers…",
                 [file = app.package, hash = app.package_hash, versions = app.device_versions()]() -> Finish {
             auto found = controllers(file, hash, versions);
@@ -813,29 +1591,38 @@ void controller_section(App& app) {
                 if (a.controllers.empty()) {
                     a.status_line = "Connect a controller with vibration support, then choose Refresh.";
                 } else {
-#ifdef _WIN32
                     a.status_line = "Choose Test to send a short vibration to a connected device.";
-#else
-                    a.status_line = a.controllers.size() == 1
-                        ? "Test vibration directly in Automatic mode, or select a specific controller below."
-                        : "Multiple controllers found. Select a specific controller below to test vibration.";
-#endif
                 }
             };
         });
     };
     if (!app.job.valid() && !app.controllers_scanned) refresh();
 
-    const auto label = [](const edtrace::ControllerChoice& choice) {
-        if (choice.motors & edtrace::kControllerMotorFfb) {
-            if (edtrace::IsDirectInputFfbId(choice.id)) return choice.name + " (DirectInput FFB)";
-            if (edtrace::IsGameInputFfbId(choice.id)) return choice.name + " (GameInput FFB)";
-            return choice.name + " (Force Feedback)";
+    const auto label = [&](const edtrace::ControllerChoice& choice) {
+        const auto kind_tag = [](const edtrace::ControllerChoice& c) -> int {
+            if (c.motors & edtrace::kControllerMotorFfb) {
+                if (edtrace::IsDirectInputFfbId(c.id)) return 1;
+                if (edtrace::IsGameInputFfbId(c.id)) return 2;
+                return 3;
+            }
+            return c.motors ? 4 : 0;
+        };
+        const int my_tag = kind_tag(choice);
+        auto name = choice.name;
+        const auto same = [&](const auto& c) { return c.name == choice.name && kind_tag(c) == my_tag; };
+        if (std::count_if(app.controllers.begin(), app.controllers.end(), same) > 1) {
+            const auto it = std::find_if(app.controllers.begin(), app.controllers.end(), [&](const auto& c) { return c.id == choice.id; });
+            name += " #" + std::to_string(1 + std::count_if(app.controllers.begin(), it, same));
         }
-        if (!choice.motors) return choice.name;
+        if (choice.motors & edtrace::kControllerMotorFfb) {
+            if (edtrace::IsDirectInputFfbId(choice.id)) return name + " (DirectInput FFB)";
+            if (edtrace::IsGameInputFfbId(choice.id)) return name + " (GameInput FFB)";
+            return name + " (Force Feedback)";
+        }
+        if (!choice.motors) return name;
         unsigned count = 0;
         for (unsigned motor : {1u, 2u, 4u, 8u}) count += (choice.motors & motor) != 0;
-        return choice.name + " (" + std::to_string(count) + (count == 1 ? " motor)" : " motors)");
+        return name + " (" + std::to_string(count) + (count == 1 ? " motor)" : " motors)");
     };
     const auto find_choice = [&] {
         return std::find_if(app.controllers.begin(), app.controllers.end(), [&](const auto& choice) {
@@ -872,7 +1659,6 @@ void controller_section(App& app) {
     };
     bool available = selected != app.controllers.end();
     ImGui::BeginDisabled(app.job.valid());
-#ifdef _WIN32
     if (ImGui::RadioButton("One device", !app.multi)) app.multi = false;
     if (ImGui::GetContentRegionAvail().x >= 390 * app.scale) ImGui::SameLine();
     if (ImGui::RadioButton("Multiple devices (experimental)", app.multi)) {
@@ -880,24 +1666,64 @@ void controller_section(App& app) {
         if (!app.routes.count) app.routes.Add(app.controller_id);
     }
     const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 80 * app.scale);
+    if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 90 * app.scale);
     if (ImGui::Button("Refresh")) refresh();
     if (ImGui::Checkbox("Detailed device logging (24 hours)", &app.detailed_logging)) {
-        if (!set_detailed_device_logging(app.detailed_logging)) {
+        auto diagnostics = find_diagnostics(app.target);
+#ifndef _WIN32
+        if (diagnostics.empty() && !app.target.prefix.empty()) {
+            const auto users = app.target.prefix / "drive_c/users";
+            const auto find_temp = [&](const fs::path& user_dir) -> fs::path {
+                std::error_code ec;
+                for (const auto* temp : {"Temp", "AppData/Local/Temp"}) {
+                    if (fs::is_directory(user_dir / temp, ec)) return user_dir / temp / "EDRumbleRestoration";
+                }
+                return {};
+            };
+            for (const auto* known : {"steamuser", "crossover"}) {
+                if (const auto found = find_temp(users / known); !found.empty()) { diagnostics = found; break; }
+            }
+            if (diagnostics.empty()) {
+                std::error_code ec;
+                fs::directory_iterator it(users, fs::directory_options::skip_permission_denied, ec), end;
+                for (; !ec && it != end; it.increment(ec)) {
+                    if (!it->is_directory(ec)) continue;
+                    const auto name = lower(utf8(it->path().filename()));
+                    if (name == "steamuser" || name == "crossover" || name == "public") continue;
+                    if (const auto found = find_temp(it->path()); !found.empty()) { diagnostics = found; break; }
+                }
+            }
+        }
+#endif
+        if (!set_detailed_device_logging(app.detailed_logging, diagnostics)) {
             app.detailed_logging = detailed_device_logging();
             app.status_line = "Could not change device logging. Check access to the temporary folder.";
         } else if (app.detailed_logging) {
             refresh();
+#ifndef _WIN32
+            if (diagnostics.empty())
+                app.status_line = "Installer device logging enabled. Select a Proton game folder to enable runtime logs too.";
+#endif
         }
     }
     if (ImGui::GetContentRegionAvail().x > 500 * app.scale) ImGui::SameLine(0, 24 * app.scale);
     if (ImGui::TextLink("Open device logs")) {
+#ifdef _WIN32
         const auto logs = find_diagnostics(app.target);
-        if (logs.empty()) app.status_line = "Refresh the controller list to create device logs.";
+#else
+        const auto logs = cache_directory();
+#endif
+        if (!fs::is_directory(logs)) app.status_line = "Refresh the controller list to create device logs.";
         else path_action(app, logs);
     }
+#ifndef _WIN32
+    if (const auto runtime_logs = find_diagnostics(app.target); fs::is_directory(runtime_logs)) {
+        ImGui::SameLine(0, 18 * app.scale);
+        if (ImGui::TextLink("Open runtime logs")) path_action(app, runtime_logs);
+    }
+#endif
     if (app.detailed_logging)
-        muted_wrapped("Records controller capabilities on refresh and at game launch. Share installer-devices.log for detection issues.");
+        muted_wrapped("Share installer-devices.log for detection, controller-routing.log for routing, or feedback-timing.log for effect timing and stops.");
     if (app.multi) {
         auto& routes = app.routes;
         if (ImGui::Button("Select all compatible")) {
@@ -907,7 +1733,7 @@ void controller_section(App& app) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Clear")) routes = {};
-        if (ImGui::GetContentRegionAvail().x >= 550 * app.scale) ImGui::SameLine(right - 214 * app.scale);
+        if (ImGui::GetContentRegionAvail().x >= 550 * app.scale) ImGui::SameLine(right - 245 * app.scale);
         if (ImGui::RadioButton("By activity", !app.effects)) app.effects = false;
         ImGui::SameLine();
         if (ImGui::RadioButton("By effect", app.effects)) app.effects = true;
@@ -920,7 +1746,7 @@ void controller_section(App& app) {
         if (table) {
             ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 3.2f);
             for (int k = first; k < end; ++k) ImGui::TableSetupColumn(labels[k], ImGuiTableColumnFlags_WidthStretch, 1);
-            ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthFixed, 66 * app.scale);
+            ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthFixed, 103 * app.scale);
             ImGui::TableHeadersRow();
         }
         const auto device = [&](std::string id, const std::string& name, bool online) {
@@ -957,12 +1783,15 @@ void controller_section(App& app) {
                 ImGui::PopID();
             }
             if (table) ImGui::TableNextColumn();
+            if (index >= 0 && gear("Tune this device mix"))
+                open_tuning(app,Tune::Route,name,id,index);
+            if (online && index >= 0) ImGui::SameLine();
             if (online && ImGui::Button("Test")) test(id);
             ImGui::PopID();
         };
         for (const auto& c : app.controllers)
             if (c.id != edtrace::kWinwingAll.id)
-                device(c.id, c.motors & edtrace::kControllerMotorFfb ? label(c) : c.name, true);
+                device(c.id, label(c), true);
         for (unsigned i = 0; i < routes.count;) {
             const std::string id(routes.rows[i].id);
             if (std::none_of(app.controllers.begin(), app.controllers.end(), [&](const auto& c) { return c.id == id; })) {
@@ -980,7 +1809,7 @@ void controller_section(App& app) {
             if (ImGui::Button("Flight / walking")) {
                 for (unsigned i = 0; i < routes.count; ++i) {
                     auto& row = routes.rows[i];
-                    const bool pad = edtrace::IsGameInputRumbleId(row.id);
+                    const bool pad = edtrace::IsLinuxControllerId(row.id) ? i != 0 : edtrace::IsGameInputRumbleId(row.id);
                     row.gain[0] = pad ? 0 : 100;
                     row.gain[1] = row.gain[2] = pad ? 100 : 0;
                 }
@@ -989,26 +1818,38 @@ void controller_section(App& app) {
             if (ImGui::Button("All activities"))
                 for (unsigned i = 0; i < routes.count; ++i) std::fill_n(routes.rows[i].gain, 3, 100);
             ImGui::EndDisabled();
-            muted_wrapped("Flight / walking waits for Elite to report your activity. Pads handle SRV and on-foot play.");
+            if ((routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id)) ||
+                (!routes.count && !app.controllers.empty() && edtrace::IsLinuxControllerId(app.controllers.front().id)))
+                muted_wrapped("Flight / walking assigns the first selected device to flight and the others to SRV and on-foot play.");
+            else muted_wrapped("Flight / walking waits for Elite to report your activity. Pads handle SRV and on-foot play.");
         } else {
             muted_wrapped("Native adjusts Elite’s combined vibration. The other levels adjust effects added by the mod.");
         }
         muted_wrapped("Selected devices play together. Set a level to 0% to mute it.");
         ImGui::Separator();
     }
-#endif
     if (!app.multi) {
         muted_wrapped("Choose Automatic for your primary gamepad or select a specific device.");
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##controller", current.c_str())) {
-            if (ImGui::Selectable(automatic, app.controller_id == "auto")) app.controller_id = "auto";
+        if (begin_combo("##controller", current.c_str())) {
+            if (combo_option(automatic, app.controller_id == "auto")) app.controller_id = "auto";
             for (const auto& choice : app.controllers) {
                 ImGui::PushID(choice.id.c_str());
-                if (ImGui::Selectable(label(choice).c_str(), app.controller_id == choice.id)) app.controller_id = choice.id;
+                if (combo_option(label(choice), app.controller_id == choice.id)) app.controller_id = choice.id;
                 ImGui::PopID();
             }
             ImGui::EndCombo();
         }
+        if (ImGui::GetItemRectMax().x + ImGui::GetFrameHeightWithSpacing() < ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x)
+            ImGui::SameLine();
+        const bool invalid_id = app.controller_id == "invalid";
+        ImGui::BeginDisabled(invalid_id);
+        if (gear("Tune selected output")) {
+            const auto& id = app.controller_id;
+            if (edtrace::FlightStickForId(id) || edtrace::IsFfbControllerId(id))
+                open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",id);
+            else open_tuning(app,Tune::Pad,current,id);
+        }
+        ImGui::EndDisabled();
         available = find_choice() != app.controllers.end();
 #ifdef _WIN32
         const bool has_rumble = std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
@@ -1024,10 +1865,6 @@ void controller_section(App& app) {
             if (model->pxn()) muted_wrapped("Turn on the stick's vibration switch if fitted.");
         }
 #endif
-#ifndef _WIN32
-        if (ImGui::Button("Refresh")) refresh();
-        ImGui::SameLine();
-#endif
         ImGui::BeginDisabled(!can_test);
         if (ImGui::Button("Test vibration")) test(app.controller_id);
         ImGui::EndDisabled();
@@ -1036,7 +1873,8 @@ void controller_section(App& app) {
     const bool viper = app.multi ? app.routes.Find(edtrace::kViperThrottleId) >= 0 :
         app.controller_id == edtrace::kViperThrottleId || (app.controller_id == edtrace::kWinwingAll.id &&
         std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return c.id == edtrace::kViperThrottleId; }));
-    const std::string minimum = viper ? "0.18.1" : "0.18.0";
+    const bool linux_routes = app.multi && app.routes.count && edtrace::IsLinuxControllerId(app.routes.rows[0].id);
+    const std::string minimum = linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
     const bool needs_upgrade = (app.multi || edtrace::FlightStickForId(app.controller_id)) &&
         (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
@@ -1072,7 +1910,7 @@ void controller_section(App& app) {
     else muted_wrapped("Changes take effect the next time you launch Elite.");
 #ifdef _WIN32
     if (app.multi) muted_wrapped("This replaces the force feedback mirror. Use one force feedback device per API.");
-    else muted_wrapped("Force feedback defaults to a 30% limit. Adjust it in nhoe.ini.");
+    else muted_wrapped("Force feedback defaults to a 30% limit. Adjust it in Hardware profiles.");
     if (!app.multi) {
         ImGui::Spacing();
         heading("Setup guides");
@@ -1081,15 +1919,10 @@ void controller_section(App& app) {
     if (ImGui::GetContentRegionAvail().x > 520 * app.scale) ImGui::SameLine(0, 24 * app.scale);
     guide_link(app, "Thrustmaster flight stick setup", "THRUSTMASTER.md");
 #else
-    muted_wrapped("Automatic follows XInput slot 0. Save a physical controller to drive it directly through "
+    if (!app.multi) muted_wrapped("Automatic follows XInput slot 0. Save a physical controller to drive it directly through "
                   "SDL2 alongside Steam Input.");
     ImGui::Spacing();
     controller_guide_link(app);
-    if (ImGui::TextLink("Open device logs")) {
-        const auto logs = cache_directory();
-        if (plain_file(logs / "installer-devices.log")) path_action(app, logs);
-        else app.status_line = "Refresh the controller list to create device logs.";
-    }
 #endif
 }
 
@@ -1152,12 +1985,11 @@ void launch_section(App& app) {
             wrapped(error.what());
         }
         if (app.details.accounts.size() > 1) {
-            ImGui::SetNextItemWidth(-1);
             const auto& accounts = app.details.accounts;
             const auto* selected = app.account < 0 ? "Choose a Steam account" : accounts.at(app.account).label.c_str();
-            if (ImGui::BeginCombo("##account", selected)) {
+            if (begin_combo("##account", selected)) {
                 for (std::size_t i = 0; i < accounts.size(); ++i) {
-                    if (ImGui::Selectable(accounts[i].label.c_str(), app.account == static_cast<int>(i))) {
+                    if (combo_option(accounts[i].label, app.account == static_cast<int>(i))) {
                         app.account = static_cast<int>(i);
                     }
                 }
@@ -1270,14 +2102,13 @@ void actions(App& app) {
             const bool is_invalid = app.chain_dll == "invalid";
             const std::string combo_label = is_none ? "None (system DirectInput)"
                                                     : (is_invalid ? "Invalid setting in nhoe.ini" : app.chain_dll);
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##chain_dll", combo_label.c_str())) {
-                if (ImGui::Selectable("None (system DirectInput)", is_none)) {
+            if (begin_combo("##chain_dll", combo_label.c_str())) {
+                if (combo_option("None (system DirectInput)", is_none)) {
                     app.chain_dll = "none";
                     app.chain_dll_dirty = true;
                 }
                 for (const auto& candidate : status.detected_chain_dlls) {
-                    if (ImGui::Selectable(candidate.c_str(), app.chain_dll == candidate)) {
+                    if (combo_option(candidate, app.chain_dll == candidate)) {
                         app.chain_dll = candidate;
                         app.chain_dll_dirty = true;
                     }
@@ -1503,6 +2334,7 @@ void controller_guide_tab(const char* label, std::string_view instructions, ImGu
 #endif
 
 void dialogs(App& app) {
+    tuning_dialog(app);
     const auto* screen = ImGui::GetMainViewport();
 #ifndef _WIN32
     const bool open_controller_guide = app.show_controller_guide;
@@ -1709,11 +2541,19 @@ void render_ui() {
     ImGui::PushFont(app.title);
     ImGui::TextUnformatted("EDUP-NHOE");
     ImGui::PopFont();
-    if (ImGui::GetContentRegionAvail().x > 530 * app.scale) {
+    const float game_width = ImGui::CalcTextSize("Game effects").x+2*ImGui::GetStyle().FramePadding.x;
+    const auto right = ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x;
+    const bool wide_header = ImGui::GetContentRegionAvail().x > 700 * app.scale;
+    if (wide_header) {
         ImGui::SameLine(0, 18 * app.scale);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 9 * app.scale);
     }
-    ImGui::TextDisabled("Haptics installer " NHOE_INSTALLER_VERSION " for Elite Dangerous");
+    if (wide_header) ImGui::TextDisabled("Haptics installer " NHOE_INSTALLER_VERSION " for Elite Dangerous");
+    if (right - game_width > ImGui::GetItemRectMax().x + 6*app.scale) ImGui::SameLine(right-game_width);
+    ImGui::BeginDisabled(app.job.valid());
+    if (ImGui::Button("Game effects")) open_tuning(app,Tune::Game,"Global  ·  Elite Dangerous");
+    ImGui::EndDisabled();
+    if (!wide_header) ImGui::TextDisabled("Haptics installer " NHOE_INSTALLER_VERSION " for Elite Dangerous");
     ImGui::Spacing();
     const auto line_height = ImGui::GetTextLineHeight();
     const auto status_height = std::clamp(ImGui::CalcTextSize(app.status_line.c_str(), nullptr, false,

@@ -850,6 +850,27 @@ int main() {
       const auto f_ref_hold = cm_ref.Sample(300);
       Check(f_cm_onset.high == f_ref_onset.high && f_cm_hold.high == f_ref_hold.high,
             "ChargedModule_Active_b classifies as Active and ignores late ChargedModule_Charge_e");
+
+      // Unphased ChargedModuleActivation_e stops any active neutraliser phase (Charge, Active, or Cooldown).
+      constexpr std::uint32_t kCmGenericE = 0x53000010u;
+      Check(edtrace::RegisterDynamicShipCueName("ChargedModuleActivation_e", kCmGenericE),
+            "unphased ChargedModuleActivation_e registers as neutraliser stop");
+      cm.Accept({OnFootInputKind::Post, 620, 400, kCmGenericE, 0, 53}, true, false);
+      Check(!HapticNonzero(cm.Sample(410)),
+            "unphased ChargedModuleActivation_e stops Active neutraliser phase");
+      cm.Accept({OnFootInputKind::Post, 620, 500, kCmChargeB, 0, 54}, true, false);
+      Check(HapticNonzero(cm.Sample(510)), "Charge_b active prior to unphased stop");
+      cm.Accept({OnFootInputKind::Post, 620, 520, kCmGenericE, 0, 55}, true, false);
+      Check(!HapticNonzero(cm.Sample(530)),
+            "unphased ChargedModuleActivation_e stops Charge neutraliser phase");
+
+      // Thargoid PlayerVesselShutdown = ShutDown stops active ship weapon voices immediately.
+      cm.Accept({OnFootInputKind::Post, 620, 600, 4166670108u, 0, 56}, true, false);  // Medium Beam start
+      Check(HapticNonzero(cm.Sample(620)), "ship beam active prior to vessel shutdown");
+      cm.Accept({OnFootInputKind::State, 0, 630, edtrace::odyssey::kStPlayerVesselShutdown,
+                 edtrace::odyssey::kStShutDown, 0, 1, 0}, true, false);
+      Check(!HapticNonzero(cm.Sample(640)),
+            "PlayerVesselShutdown=ShutDown cancels active ship weapon voices immediately");
     }
 
     // --- Review regression 3: Full supported variant set fits with partitioned Start/Stop & overflow stats ---

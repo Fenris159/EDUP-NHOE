@@ -101,6 +101,12 @@ void TestRootHeaderParsing() {
 
   const std::string_view unsafe_xml = "<Root PresetName=\"../bad\" MajorVersion=\"4\" MinorVersion=\"2\">";
   Check(!ParseBindsRootHeader(unsafe_xml, name, ver), "ParseBindsRootHeader rejects unsafe PresetName");
+
+  // Malformed stray '/' inside an attribute list must terminate without hanging.
+  const std::string_view stray_slash = "<Root / PresetName=\"BestXbox\" MajorVersion=\"4\" MinorVersion=\"2\">";
+  Check(ParseBindsRootHeader(stray_slash, name, ver) &&
+            std::string_view(name.data()) == "BestXbox" && ver.major == 4 && ver.minor == 2,
+        "ExtractXmlAttribute advances past stray '/' without looping forever");
 }
 
 void TestKeyClassification() {

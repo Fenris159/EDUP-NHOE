@@ -97,7 +97,8 @@ def capture_coverage(session, summary, first, last, quiet, weapons, malformed):
     # A limit can be noticed after recording ceased or after the last stored row.
     # Only an orderly close can attest coverage through the admission cutoff.
     stopped_by_limit = any(summary.get(key) for key in ("time_limit_reached", "limit_reached", "logging_error"))
-    finish = last if stopped_by_limit else summary.get("capture_end_qpc") or last
+    orderly_close = bool(summary.get("capture_closed")) and not stopped_by_limit
+    finish = (summary.get("capture_end_qpc") or last) if orderly_close else last
     start_ms = epoch_ms(begin, session) if begin is not None else None
     end_ms = epoch_ms(finish, session) if finish is not None else None
 
@@ -121,6 +122,8 @@ def build_report(timeline, events):
     malformed = False
     with events.open(encoding="utf-8") as stream:
         for line in stream:
+            if not line.strip():
+                continue
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:

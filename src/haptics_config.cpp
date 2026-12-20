@@ -289,6 +289,7 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     else if (EqualsIgnoreCase(key, "Strength")) { if (ParsePercent(value, 100, config.space_strength)) space_strength_set = true; }
     else if (EqualsIgnoreCase(key, "FuelScooping")) ParsePercent(value, 200, config.onfoot_scales.fuel_scooping);
     else if (EqualsIgnoreCase(key, "FsdSupercharge")) ParsePercent(value, 200, config.onfoot_scales.fsd_supercharge);
+    else if (EqualsIgnoreCase(key, "FlightDynamics")) ParsePercent(value, 200, config.onfoot_scales.flight_dynamics);
     else if (EqualsIgnoreCase(key, "SurfaceScannerDSS")) ParsePercent(value, 200, config.onfoot_scales.surface_scanner_dss);
     else if (EqualsIgnoreCase(key, "SystemScannerFSS")) ParsePercent(value, 200, config.onfoot_scales.system_scanner_fss);
     else if (EqualsIgnoreCase(key, "CompositionScanner")) ParsePercent(value, 200, config.onfoot_scales.composition_scanner);

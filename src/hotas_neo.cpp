@@ -114,7 +114,7 @@ bool HotasNeoStop() {
   return stopped;
 }
 
-bool HotasNeoTest() {
+bool HotasNeoTest(float gain) {
   if (!HotasNeoStart()) return false;
   const auto deadline = GetTickCount64() + 5000;
   while (!HotasNeoReady() && GetTickCount64() < deadline) Sleep(20);
@@ -123,7 +123,7 @@ bool HotasNeoTest() {
     Sleep(20);
     ok = Update();
   }
-  if (ok) ok = HotasNeoWrite(0.43f);
+  if (ok) ok = HotasNeoWrite(0.43f * gain);
   for (int i = 0; ok && i < 13; ++i) {
     Sleep(20);
     ok = Update();

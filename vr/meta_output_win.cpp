@@ -36,7 +36,7 @@ std::atomic<Session> active_session{nullptr};
 std::atomic<bool> render_known{false};
 std::atomic<std::uint64_t> rendered{0};
 bool was_owned=false,emitting=false,stopped=false,shutdown_seen=false;
-unsigned contention_misses=0;
+unsigned contention_misses=0,scan_count=0;
 std::uint64_t next_scan=0,retry_after=0;
 GetStatus get_status=nullptr;
 SetVibration set_vibration=nullptr;
@@ -85,10 +85,15 @@ void Relinquish(bool release=true) noexcept {
 }
 void Observe(Session value,bool created) noexcept {
   if(!value||!observing.load(std::memory_order_acquire)) return;
-  if(!created&&active_session.load(std::memory_order_acquire)==value) {
-    rendered.store(Now(),std::memory_order_release);
-    render_known.store(true,std::memory_order_release);
-    return;
+  if(!created) {
+    AcquireSRWLockShared(&session_lock);
+    if(observing.load(std::memory_order_acquire)&&session==value&&!shutdown_seen) {
+      rendered.store(Now(),std::memory_order_release);
+      render_known.store(true,std::memory_order_release);
+      ReleaseSRWLockShared(&session_lock);
+      return;
+    }
+    ReleaseSRWLockShared(&session_lock);
   }
   AcquireSRWLockExclusive(&session_lock);
   if(!observing.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&session_lock); return; }
@@ -209,20 +214,32 @@ bool Install(HMODULE module) noexcept {
 void MetaOutputPoll() noexcept {
   const DWORD incoming=GetLastError(); const auto now=Now();
   if(!installed.load(std::memory_order_acquire)&&!stopped&&now>=next_scan) {
-    next_scan=now+500;
-    const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,GetCurrentProcessId());
-    if(snapshot!=INVALID_HANDLE_VALUE) {
-      MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry); unsigned count=0;
-      if(Module32FirstW(snapshot,&entry)) do {
-        HMODULE held=nullptr;
-        if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                              reinterpret_cast<LPCWSTR>(entry.hModule),&held)) {
-          const bool ok=Install(held);
-          FreeLibrary(held);
-          if(ok) break;
-        }
-      } while(++count<1024&&Module32NextW(snapshot,&entry));
-      CloseHandle(snapshot);
+    next_scan=now+(scan_count<2?500:5000);
+    ++scan_count;
+    bool found_known=false;
+    for(const wchar_t* name:{L"LibOVRRT64_1.dll",L"LibOVRRT_1.dll"}) {
+      HMODULE held=nullptr;
+      if(GetModuleHandleExW(0,name,&held)) {
+        const bool ok=Install(held);
+        FreeLibrary(held);
+        if(ok) { found_known=true; break; }
+      }
+    }
+    if(!found_known) {
+      const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,GetCurrentProcessId());
+      if(snapshot!=INVALID_HANDLE_VALUE) {
+        MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry); unsigned count=0;
+        if(Module32FirstW(snapshot,&entry)) do {
+          HMODULE held=nullptr;
+          if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(entry.hModule),&held)) {
+            const bool ok=Install(held);
+            FreeLibrary(held);
+            if(ok) break;
+          }
+        } while(++count<1024&&Module32NextW(snapshot,&entry));
+        CloseHandle(snapshot);
+      }
     }
   }
   AcquireSRWLockExclusive(&session_lock);

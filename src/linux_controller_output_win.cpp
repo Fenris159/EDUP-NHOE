@@ -3,6 +3,7 @@
 #include <bcrypt.h>
 
 #include "edtrace/linux_controller_output.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/mac_haptics.hpp"
 
 namespace edtrace {
@@ -38,6 +39,7 @@ struct Relay {
   HapticFrame latest{};
   std::uint64_t latest_at = 0;
   bool latest_known = false;
+  std::atomic<bool> pending_stop{false};
   std::uint64_t last_poll = 0, last_poll_state = 0, sequence = 0;
   std::uint32_t device_epoch = 0;
   unsigned motors = 0, motors_state = 0, output_error = 0, output_error_state = 0;
@@ -62,6 +64,7 @@ struct Relay {
     AcquireSRWLockExclusive(&state_lock);
     active = false;
     latest = {};
+    pending_stop.store(false, std::memory_order_relaxed);
     latest_at = 0;
     latest_known = false;
     last_poll_state = 0;
@@ -72,6 +75,14 @@ struct Relay {
 
 };
 Relay controller, cushion;
+struct LinuxRoute {
+  Relay output;
+  LinuxControllerStatus status{};
+  std::uint64_t retry = 0;
+  unsigned attempts = 0;
+  bool running = false;
+};
+LinuxRoute routes[FeedbackRoutes::capacity];
 
 unsigned long Relay::Start(const std::wstring& directory, std::string_view id, bool seat) {
   AcquireSRWLockExclusive(&io_lock);
@@ -182,11 +193,12 @@ LinuxControllerStatus Relay::Poll(bool wanted) noexcept {
     HapticFrame frame{};
     bool frame_fresh = false;
     AcquireSRWLockExclusive(&state_lock);
-    if (reset_frame) {
+    const auto frame_now = GetTickCount64();
+    if (reset_frame || pending_stop.exchange(false, std::memory_order_acq_rel)) {
       latest = {};
       latest_known = false;
     }
-    if (latest_known && now >= latest_at && now - latest_at < macbridge::kSourceLeaseMs) {
+    if (latest_known && frame_now >= latest_at && frame_now - latest_at < macbridge::kSourceLeaseMs) {
       frame = latest;
       frame_fresh = true;
     } else {
@@ -219,8 +231,12 @@ LinuxControllerStatus Relay::Poll(bool wanted) noexcept {
 }
 
 void Relay::Publish(HapticFrame frame) noexcept {
-  if (!TryAcquireSRWLockExclusive(&state_lock)) return;
+  if (!TryAcquireSRWLockExclusive(&state_lock)) {
+    if (!HapticNonzero(frame)) pending_stop.store(true, std::memory_order_release);
+    return;
+  }
   const auto now = GetTickCount64();
+  pending_stop.store(false, std::memory_order_relaxed);
   if (active && motors_state && !output_error_state && now - last_poll_state < macbridge::kClientLeaseMs) {
     latest = frame;
     latest_at = now;
@@ -243,8 +259,49 @@ LinuxControllerStatus PollLinuxControllerOutput(bool wanted) noexcept { return c
 void PublishLinuxControllerOutput(HapticFrame frame) noexcept { controller.Publish(frame); }
 void StopLinuxControllerOutput() noexcept { controller.Stop(); }
 
+bool PollLinuxRoutes(const std::wstring& directory, bool active) {
+  const auto now = GetTickCount64();
+  bool connected = false;
+  for (unsigned i=0; i<routing::plan.count; ++i) {
+    const std::string_view id(routing::plan.rows[i].id);
+    if (!IsLinuxControllerId(id)) continue;
+    auto& route = routes[i];
+    if (!route.running && now >= route.retry && route.attempts < 3) {
+      ++route.attempts;
+      route.status.error = route.output.Start(directory,id,false);
+      route.running = !route.status.error;
+      route.retry = now + 10000;
+    }
+    if (!route.running) continue;
+    // Poll replies immediately, so stage this tick's mix before answering the companion.
+    if (route.status.motors)
+      route.output.Publish(routing::PadOutput(routing::For(id),route.status.motors,routing::route_levels[i]));
+    route.status = route.output.Poll(active);
+    if (route.status.timed_out) {
+      route.output.Stop();
+      route.running = false;
+      continue;
+    }
+    if (route.status.polled) route.attempts = 0;
+    if (!route.status.motors) continue;
+    connected = true;
+  }
+  return connected;
+}
+
+LinuxControllerStatus LinuxRouteStatus(unsigned index) noexcept { return routes[index].status; }
+
+void StopLinuxRoutes() noexcept {
+  for (auto& route : routes) {
+    if (route.running) route.output.Stop();
+    route.running = false;
+    route.status = {};
+    route.retry = route.attempts = 0;
+  }
+}
+
 bool StartLinuxSeat(const std::wstring& directory, std::string profile) {
-  if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789XPBA- ") != profile.npos) return false;
+  if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ") != profile.npos) return false;
   for (auto& c : profile) if (c == ' ') c = ',';
   return !cushion.Start(directory,profile,true);
 }

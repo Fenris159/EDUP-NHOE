@@ -1494,5 +1494,115 @@ int main() {
     Frame(handed.Sample(4615), {.74f, .66f, .32f, .32f},
           "symmetric suit shield break stays unchanged under full trigger swap");
   }
+
+  // --- Batch 1/5 regressions: staggered SRV timers, Rhino seat routing, ManifestScan in-range watchdog,
+  //     health alarm clear, context switches, StopLoop fade past deadline, Scorpion restart, and guarded stops ---
+  {
+    OnFootHaptics reg;
+    reg.SetActive(true);
+    const std::uint64_t player = 5000, npc = 5001, srv = 5002;
+    Registered(reg, player);
+    Parameter(reg, player, 1497268741u, 1.0f, 100);
+    Parameter(reg, player, 103566125u, 1.0f, 100);
+    Switch(reg, player, 1979902012u, 998496889u, 100);  // First person
+    Registered(reg, npc);
+    Parameter(reg, npc, 1497268741u, 0.0f, 100);        // Explicitly non-player
+    Registered(reg, srv);
+    Parameter(reg, srv, 1497268741u, 1.0f, 100);
+    Parameter(reg, srv, 103566125u, 1.0f, 100);
+
+    // 1. Staggered SRV thruster timers: repeated zero pitch/roll updates cannot keep vertical thrust alive past 1.2 s
+    Parameter(reg, srv, odyssey::kRtpcSrvTriggerThruster, 100.0f, 1000);
+    Check(HapticNonzero(reg.Sample(1050)), "SRV vertical thruster activates");
+    for (std::uint64_t t = 1400; t <= 2600; t += 400) {
+      Parameter(reg, srv, odyssey::kRtpcSrvPitchThruster, 0.0f, t);
+      Parameter(reg, srv, odyssey::kRtpcSrvRollThruster, 0.0f, t + 10);
+    }
+    Frame(reg.Sample(2250), {}, "repeated pitch/roll updates cannot keep an old SRV vertical thrust alive");
+
+    // Grounded vertical + attitude updates use srv_vertical_until_ without creating zombie loops or spurious expired_holds
+    Parameter(reg, srv, odyssey::kRtpcSrvWheelsOnGround, 1.0f, 3000);
+    Parameter(reg, srv, odyssey::kRtpcSrvTriggerThruster, 100.0f, 3010);
+    Parameter(reg, srv, odyssey::kRtpcSrvPitchThruster, 60.0f, 3020);
+    Check(HapticNonzero(reg.Sample(3050)), "grounded SRV vertical thrust starts cleanly");
+    const auto expired_before = reg.Stats().expired_holds;
+    Parameter(reg, srv, odyssey::kRtpcSrvPitchThruster, 60.0f, 4500);
+    Frame(reg.Sample(4510), {}, "grounded SRV vertical thrust expires even while pitch continues updating");
+    Parameter(reg, srv, odyssey::kRtpcSrvPitchThruster, 60.0f, 6000);
+    Frame(reg.Sample(6010), {}, "subsequent grounded pitch updates do not revive zombie SRV thruster loop");
+    Check(reg.Stats().expired_holds <= expired_before + 1,
+          "grounded attitude updates do not repeatedly increment expired_holds");
+
+    // Liftoff after grounded thrust reuses the existing SrvThrusters slot cleanly
+    Parameter(reg, srv, odyssey::kRtpcSrvTriggerThruster, 100.0f, 7000);
+    Parameter(reg, srv, odyssey::kRtpcSrvWheelsOnGround, 0.0f, 7050);
+    Parameter(reg, srv, odyssey::kRtpcSrvTriggerThruster, 0.0f, 7100);
+    Parameter(reg, srv, odyssey::kRtpcSrvPitchThruster, 0.0f, 7100);
+    Frame(reg.Sample(7260), {}, "liftoff reuses single SrvThrusters slot and fades cleanly on release");
+
+    // 2. Rhino Mining Rig routes into SeatEffects::srv
+    SeatEffects seat{};
+    Post(reg, srv, odyssey::kEvMiningRigSpawned, 8000, 1, 4.0f, 0.0f);
+    const auto rig_pad = reg.Sample(8125, nullptr, &seat);
+    Check(rig_pad.low > 0.50f && seat.srv > 0.50f, "Rhino Mining Rig drives both controller and seat SRV channel");
+    Frame(reg.Sample(8600), {}, "Rhino Mining Rig spawn settles cleanly");
+
+    // 3. ManifestScan: 0.0 scan_progress does NOT renew 30 s watchdog when in-range (not stalled out-of-range)
+    Post(reg, srv, odyssey::kEvManifestScanLoop, 10000);
+    Parameter(reg, srv, odyssey::kRtpcManifestScanProgress, 0.0f, 25000);
+    Parameter(reg, srv, odyssey::kRtpcManifestScanProgress, 0.0f, 39500);
+    Frame(reg.Sample(40100), {}, "in-range zero scan_progress does not keep ManifestScan watchdog alive forever");
+
+    // 4. LowVitalsHeartbeat: HealthLevel >= 0.30 and kSwHealthOk both clear vital_health_alarm_
+    Post(reg, player, odyssey::kEvAlertHealthLowStart, 42000);
+    Check(HapticNonzero(reg.Sample(42050)), "AlertHealthLowStart starts heartbeat alarm");
+    Parameter(reg, player, odyssey::kRtpcHealthLevel, 0.45f, 42200);
+    Frame(reg.Sample(42450), {}, "HealthLevel >= 0.30 clears vital_health_alarm_ and stops heartbeat");
+    Post(reg, player, odyssey::kEvAlertHealthLowStart, 43000);
+    Check(HapticNonzero(reg.Sample(43050)), "AlertHealthLowStart restarts heartbeat alarm");
+    Switch(reg, player, odyssey::kSwHealthLevel, odyssey::kSwHealthOk, 43200);
+    Frame(reg.Sample(43450), {}, "Health_Level=OK clears vital_health_alarm_ and stops heartbeat");
+
+    // 5. StopLoop near watchdog deadline completes smooth fade without clipping or incrementing expired_holds
+    const auto exp_arc = reg.Stats().expired_holds;
+    Post(reg, player, odyssey::kEvArcCutterStart1, 45000);
+    Post(reg, player, odyssey::kEvArcCutterStop1, 52980);  // 20 ms before 8000 ms watchdog (53000)
+    Check(HapticNonzero(reg.Sample(53030)) && reg.Stats().expired_holds == exp_arc,
+          "StopLoop near watchdog deadline completes 100 ms fade past original deadline without watchdog fault");
+    Frame(reg.Sample(53090), {}, "StopLoop fade finishes cleanly at stop + 100 ms");
+    Check(reg.Stats().expired_holds == exp_arc, "completed StopLoop fade never increments expired_holds");
+
+    // 6. Context switches: kStNotOnFoot clears on-foot loops/holds; on-foot state clears vehicle loops; docking clears CausticBurn
+    Post(reg, player, odyssey::kEvArcCutterStart1, 60000);
+    Post(reg, player, 3666194424u, 60010);  // Jetpack start
+    Check(HapticNonzero(reg.Sample(60050)), "on-foot tool and jetpack active prior to boarding");
+    State(reg, odyssey::kStOnFootLocation, odyssey::kStNotOnFoot, 60100);
+    Frame(reg.Sample(60350), {}, "kStNotOnFoot clears active on-foot tools and jetpacks");
+
+    Post(reg, srv, odyssey::kEvFuelReplenishStart, 61000);
+    Post(reg, srv, odyssey::kEvCausticStart, 61010);
+    Check(HapticNonzero(reg.Sample(61100)), "ship FuelScoop and CausticBurn active prior to disembarking");
+    State(reg, odyssey::kStOnFootLocation, 123456789u, 61200);  // any non-zero on-foot state (e.g. planetary surface)
+    Frame(reg.Sample(61450), {}, "entering any on-foot state clears vehicle loops");
+
+    State(reg, odyssey::kStOnFootLocation, odyssey::kStNotOnFoot, 62000);
+    State(reg, odyssey::kStPlayerLocation, odyssey::kStOutsideStation, 62000);
+    Post(reg, srv, odyssey::kEvCausticStart, 62100);
+    Check(HapticNonzero(reg.Sample(62150)), "CausticBurn active outside station");
+    State(reg, odyssey::kStPlayerLocation, odyssey::kStInsideDockingBay, 62200);
+    Frame(reg.Sample(62450), {}, "docking inside bay clears active CausticBurn");
+    State(reg, odyssey::kStPlayerLocation, odyssey::kStOutsideStation, 62600);
+
+    // 7. Guarded event handlers ignore failed posts (!playing) and explicitly non-player emitters
+    Post(reg, srv, odyssey::kEvFuelReplenishStart, 63000);
+    Post(reg, srv, odyssey::kEvHyperdriveJump, 63100, 0);     // playing == 0
+    Post(reg, npc, odyssey::kEvHyperdriveJump, 63110, 1);     // NPC emitter
+    Post(reg, srv, odyssey::kEvFuelTankFull, 63120, 0);       // playing == 0
+    Post(reg, npc, odyssey::kEvFuelTankFull, 63130, 1);       // NPC emitter
+    Check(HapticNonzero(reg.Sample(63300)),
+          "failed or NPC HyperdriveJump/FuelTankFull posts never stop the player's active FuelScoop");
+    Post(reg, srv, odyssey::kEvFuelTankFull, 63400, 1);
+    Frame(reg.Sample(63650), {}, "valid player FuelTankFull stops active FuelScoop cleanly");
+  }
   std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction, trigger handedness & channel mixing");
 }

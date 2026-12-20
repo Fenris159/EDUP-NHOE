@@ -448,6 +448,8 @@ struct ControllerRoutingLog {
   std::string previous;
   std::string selection;
   bool seat_connected = false;
+  unsigned outputs = 0;
+  std::uint64_t active_since = 0, last_sample = 0;
 };
 
 const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputCompatHidStats& hid) noexcept {
@@ -581,10 +583,14 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
       for (unsigned i = 0; i < routing::plan.count; ++i) {
         const auto& row = routing::plan.rows[i];
         const auto* model = FlightStickForId(row.id);
-        const char* kind = model ? model->id : IsGameInputRumbleId(row.id) ? "gamepad" :
+        const char* kind = model ? model->id : IsLinuxControllerId(row.id) ? "linux-pad" : IsGameInputRumbleId(row.id) ? "gamepad" :
                            IsDirectInputFfbId(row.id) ? "directinput-ffb" : "gameinput-ffb";
         entry += " output={row=" + std::to_string(i+1) + " type=" + kind;
-        if (IsGameInputRumbleId(row.id)) entry += " connected=" + std::to_string(GameInputRouteConnected(i));
+        if (IsLinuxControllerId(row.id)) {
+          const auto status = LinuxRouteStatus(i);
+          entry += " motor_mask=" + std::to_string(status.motors) + " error=" + std::to_string(status.error) +
+                   " direct_hid=" + std::to_string(status.direct_hid) + " timed_out=" + std::to_string(status.timed_out);
+        } else if (IsGameInputRumbleId(row.id)) entry += " connected=" + std::to_string(GameInputRouteConnected(i));
         else if (IsGameInputFfbId(row.id))
           entry += " active=" + std::to_string(snapshot.ffb_active) + " error=" + std::to_string(snapshot.ffb_error);
         else if (IsDirectInputFfbId(row.id))
@@ -603,11 +609,49 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
   } catch (...) {}
 }
 
+#ifndef ED_CROSSOVER_COMPAT
+void LogFeedback(ControllerRoutingLog& log, const seat::Profile& profile, bool seat_ready, std::uint64_t now) noexcept try {
+  const auto& trace = routing::trace;
+  const auto& e = routing::seat_effects;
+  const auto levels = profile.Channels(profile.Mix(e,seat_ready ? routing::context.load() : -1));
+  const auto seat_level = *std::max_element(levels.begin(),levels.end());
+  const auto peak = [](HapticFrame f) { return std::max({f.low,f.high,f.left,f.right}); };
+  const auto mix = XInputOutputLastMix();
+  const unsigned outputs = (HapticNonzero(mix) ? 1u : 0u) | (seat_level > 0 ? 2u : 0u);
+  if (outputs == log.outputs && (!outputs || now-log.last_sample < 250)) return;
+  if (!log.outputs) log.active_since = now;
+  const auto duration = now-log.active_since;
+  const auto value = [](float x) { return std::to_string(std::lround(x*1000)); };
+  std::string line = "ms=" + std::to_string(now-log.started) + " feedback=" +
+      (!outputs ? "stop" : !log.outputs ? "start" : duration >= 5000 ? "sustained" : "active") +
+      " duration_ms=" + std::to_string(duration) + " context=" + std::to_string(routing::context.load()) +
+      " last_wwise_id=" + std::to_string(trace.event) +
+      " age_ms=" + (trace.time && now >= trace.time ? std::to_string(now-trace.time) : "unknown") +
+      " remaining_ms=" + std::to_string(trace.expires > now ? trace.expires-now : 0) +
+      " expired_holds=" + std::to_string(trace.expired_holds) +
+      " levels_per_1000 mix=" + value(peak(mix)) + " seat=" + value(seat_level) +
+      " engine=" + value(e.engine) + " boost=" + value(e.boost) + " travel=" + value(trace.travel) +
+      " dynamics=" + value(trace.dynamics) + " impacts=" + value(e.impacts) +
+      " weapons=" + value(e.weapons) + " equipment=" + value(e.equipment) +
+      " srv=" + value(e.srv) + " turret=" + value(e.turret) +
+      " landing=" + value(e.landing) + " hit=" + value(e.hit);
+  for (unsigned i=0; i<routing::plan.count; ++i)
+    line += " route" + std::to_string(i+1) + "=" + value(peak(routing::For(routing::plan.rows[i].id)));
+  AppendDeviceLog(log_directory + L"\\feedback-timing.log",
+                  "EDUP-NHOE feedback timing build=" EDUP_BUILD_IDENTITY "\n", line + "\n");
+  log.outputs = outputs;
+  log.last_sample = now;
+} catch (...) {}
+#endif
+
 DWORD WINAPI Run(void*) noexcept {
   DWORD result = ERROR_SUCCESS;
   std::wstring onfoot_marker;
   CaptureRequest capture_claim;
   ControllerRoutingLog controller_log;
+#ifndef ED_CROSSOVER_COMPAT
+  seat::Output seat_output;
+#endif
   try {
     std::array<wchar_t, 32768> temporary{};
     const DWORD count = GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
@@ -685,7 +729,26 @@ DWORD WINAPI Run(void*) noexcept {
     constexpr bool multi = false;
 #else
     routing::Configure(config.routes);
-    seat::Output seat_output;
+    const auto read_ini_percent = [&](const std::wstring& section, const wchar_t* key, int fallback) -> int {
+      wchar_t buffer[32]{};
+      const DWORD n = GetPrivateProfileStringW(section.c_str(), key, L"", buffer, static_cast<DWORD>(std::size(buffer)),
+                                               nhoe_config.c_str());
+      if (!n) return fallback;
+      wchar_t* end = nullptr;
+      const long parsed = std::wcstol(buffer, &end, 10);
+      while (end && (*end == L' ' || *end == L'\t')) ++end;
+      if (end == buffer || (end && *end != L'\0')) return fallback;
+      return parsed < 0 ? 0 : parsed > 100 ? 100 : static_cast<int>(parsed);
+    };
+    const auto load_levels = [&](edtrace::MotorLevels& levels, const std::wstring& section, int count) {
+      constexpr const wchar_t* categories[]{L"ShipMotor", L"SrvMotor", L"OnFootMotor"};
+      for (int mode=0; mode<3; ++mode) for (int m=0; m<count; ++m) {
+        const auto key = categories[mode] + std::to_wstring(m+1);
+        auto& level = levels.activity[mode][m];
+        level = read_ini_percent(section, key.c_str(), 100);
+        routing::track_motors |= level != 100;
+      }
+    };
     const auto seat_profile = seat::Profile::Parse(config.seat_profile.data());
     routing::seat_enabled = seat_profile.model != seat::Off;
     const bool multi = routing::enabled.load();
@@ -694,6 +757,7 @@ DWORD WINAPI Run(void*) noexcept {
     else if (controller_id == "invalid") controller_log.selection = " selected=invalid";
     std::string_view multi_di;
     bool multi_pads = false;
+    bool single_gi_connected = false, single_di_connected = false;
     if (multi) {
       ffb_mirror_id = {};
       for (unsigned i = 0; i < routing::plan.count; ++i) {
@@ -703,9 +767,38 @@ DWORD WINAPI Run(void*) noexcept {
         if (const auto* stick = FlightStickForId(id)) flight_stick = stick;
       }
     }
+    const auto reload_motor_tuning = [&]() {
+      routing::track_motors = false;
+      routing::pad_levels = {};
+      routing::pad_main = routing::pad_triggers = 1;
+      if (!multi && (controller_id == "auto" || IsGameInputRumbleId(controller_id) || IsLinuxControllerId(controller_id))) {
+        const auto section = L"Gamepad." + std::wstring(controller_id.begin(), controller_id.end());
+        load_levels(routing::pad_levels, section, 4);
+        const float strength = read_ini_percent(section, L"Strength", 100) * .01f;
+        routing::pad_main = strength * (read_ini_percent(section, L"MainMotors", 100) * .01f);
+        routing::pad_triggers = strength * (read_ini_percent(section, L"TriggerMotors", 100) * .01f);
+      }
+      if (multi) {
+        for (unsigned i = 0; i < routing::plan.count; ++i) {
+          const std::string_view id(routing::plan.rows[i].id);
+          if (IsGameInputRumbleId(id) || IsLinuxControllerId(id))
+            load_levels(routing::route_levels[i], L"Gamepad." + std::wstring(id.begin(), id.end()), 4);
+        }
+      }
+      for (unsigned i = 0; i < std::size(kFlightStickModels); ++i) {
+        const auto& model = kFlightStickModels[i];
+        if (multi ? routing::plan.Find(model.id) >= 0 :
+            flight_stick == &model || (flight_stick == &kWinwingAll && model.winwing())) {
+          std::string_view section(model.section);
+          load_levels(routing::stick_levels[i], std::wstring(section.begin(), section.end()), model.single() ? 1 : 2);
+        }
+      }
+    };
+    reload_motor_tuning();
 #endif
     const bool explicit_controller = controller_id != "auto";
-    const bool gameinput_controller = multi || IsGameInputRumbleId(controller_id) || IsGameInputFfbId(controller_id);
+    const bool linux_multi = multi && IsLinuxControllerId(config.routes.rows[0].id);
+    const bool gameinput_controller = (multi && !linux_multi) || IsGameInputRumbleId(controller_id) || IsGameInputFfbId(controller_id);
     const bool gameinput_ffb_mirror = !IsGameInputFfbId(controller_id) && IsGameInputFfbId(ffb_mirror_id);
     GameInputOutputConfigure(controller_id, directory);
     std::array<wchar_t,16> output_mode{};
@@ -813,7 +906,7 @@ DWORD WINAPI Run(void*) noexcept {
     bool ship_allowed = ship_requested;
     bool sco_allowed = sco_requested;
     const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
-    const bool wwise_sources_requested = multi || routing::seat_enabled || supplemental_requested || telemetry_requested;
+    const bool wwise_sources_requested = multi || routing::track_motors || routing::seat_enabled || supplemental_requested || telemetry_requested;
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
     // onfoot_event_trace is always the single owner of Wwise SetState
     // and authored_trigger_trace attaches via OnFootEventTraceSetStateObserver.
@@ -936,19 +1029,15 @@ DWORD WINAPI Run(void*) noexcept {
       bool connected = explicit_controller ? false : (slot_mask & 1u) != 0;
       bool ffb_connected = false;
 #ifndef ED_CROSSOVER_COMPAT
+      // Device readiness comes from the previous poll so all outputs consume this tick's mix together below.
       if (multi) {
-        // Device readiness comes from the last poll. All outputs consume this tick's mix below.
         connected = multi_pads || FlightStickRoute();
         ffb_connected = GameInputOutputFfbActive() || (use_dinput_ffb && DInputFfbActive());
       } else {
-        connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask) || connected;
-        if (flight_stick) connected = FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
-        ffb_connected = GameInputOutputFfbActive();
-        if (use_dinput_ffb) {
-          const bool di_active = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
-          ffb_connected = ffb_connected || di_active;
-          if (dinput_ffb_primary && di_active) connected = true;
-        }
+        connected = single_gi_connected || connected;
+        if (flight_stick) connected = FlightStickRoute() != nullptr;
+        ffb_connected = GameInputOutputFfbActive() || (use_dinput_ffb && single_di_connected);
+        if (use_dinput_ffb && dinput_ffb_primary && single_di_connected) connected = true;
       }
 #endif
       const bool output_connected = vr_connected || connected || ffb_connected;
@@ -968,12 +1057,6 @@ DWORD WINAPI Run(void*) noexcept {
           seat_running = StartLinuxSeat(directory, seat_profile.Encode());
           seat_retry = tick + 10000;
         }
-        const auto status = PollLinuxSeat(seat_focused && !routing::paused);
-        controller_log.seat_connected = status.motors != 0;
-        if (status.timed_out) {
-          StopLinuxSeat();
-          seat_running = false;
-        } else if (status.polled) seat_attempts = 0;
       } else controller_log.seat_connected = seat_output.connected.load();
 #endif
       if (!control_ticks)
@@ -982,6 +1065,13 @@ DWORD WINAPI Run(void*) noexcept {
       constexpr bool seat_ready = false;
 #else
       const bool seat_ready = controller_log.seat_connected && seat_focused;
+      if (!control_ticks) {
+        const bool detailed = DetailedDeviceLogging(parent);
+        if (routing::trace.enabled != detailed) {
+          routing::trace = {detailed};
+          controller_log.outputs = 0;
+        }
+      }
 #endif
       const auto settings_epoch = OnFootEventTraceSettingsExitEpoch();
       if (settings_epoch != last_settings_exit_epoch) {
@@ -995,19 +1085,35 @@ DWORD WINAPI Run(void*) noexcept {
                          sco_allowed && route_ready, seat_ready);
 #ifndef ED_CROSSOVER_COMPAT
       if (routing::seat_enabled) {
-        const int context = seat_ready && !routing::paused ? routing::context : -1;
-        if (linux_seat) PublishLinuxSeat(seat_profile.Mix(routing::seat_effects,context));
-        else seat_output.Submit(routing::seat_effects, context, now);
+        const int context = seat_ready && !routing::paused ? routing::context.load() : -1;
+        if (!linux_seat) seat_output.Submit(routing::seat_effects, context, now);
+        else if (seat_running) {
+          PublishLinuxSeat(seat_profile.Mix(routing::seat_effects,context));
+          const auto status = PollLinuxSeat(seat_focused && !routing::paused);
+          controller_log.seat_connected = status.motors != 0;
+          if (status.timed_out) {
+            StopLinuxSeat();
+            seat_running = false;
+          } else if (status.polled) seat_attempts = 0;
+        }
       }
       if (multi) {
         XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
-        GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
-        if (use_dinput_ffb) DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
-        // Resolve rumble after FFB so a newly acquired device cannot receive both outputs.
-        multi_pads = GameInputPollRoutes(gain.enabled && output_bound && haptic_focused, DInputFfbProduct());
-        GameInputRouteOutputs();
-        if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
+        if (linux_multi) {
+          multi_pads = PollLinuxRoutes(directory,seat_focused && !routing::paused);
+        } else {
+          GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
+          if (use_dinput_ffb) DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
+          // Resolve rumble after FFB so a newly acquired device cannot receive both outputs.
+          multi_pads = GameInputPollRoutes(gain.enabled && output_bound && haptic_focused, DInputFfbProduct());
+          GameInputRouteOutputs();
+        }
+      } else {
+        single_gi_connected = GameInputOutputPoll(gain.enabled && output_bound, desktop_focused, slot_mask);
+        if (use_dinput_ffb) single_di_connected = DInputFfbPoll(gain.enabled && output_bound, desktop_focused);
       }
+      if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
+      if (routing::trace.enabled) LogFeedback(controller_log,seat_profile,seat_ready,now);
 #endif
 #ifdef ED_CROSSOVER_COMPAT
       MacOutputPoll();
@@ -1018,6 +1124,9 @@ DWORD WINAPI Run(void*) noexcept {
         const auto reload_status = LoadHapticsConfigFile(nhoe_config, config_stamp, config, false);
         if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
+#ifndef ED_CROSSOVER_COMPAT
+          reload_motor_tuning();
+#endif
           sync_trigger_routing(config.trigger_handedness, false);
           if (targets.wwise_events_ready && config.comfort.mute_menu_cameras) {
             const auto mute_trace = GetOnFootEventTraceStats();
@@ -1123,18 +1232,18 @@ DWORD WINAPI Run(void*) noexcept {
         } else if (capture_claim) {
           const bool request_active = CaptureRequestActive(onfoot_marker.c_str(), capture_claim);
           bool status_changed = false;
-          if (onfoot_capture_active &&
-              (!request_active || capture.limit_reached || capture.time_limit_reached ||
-               capture.logging_error || onfoot_trace_error.load())) {
-            if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
-            onfoot_capture_active = false;
-            status_changed = true;
-          }
           if (trigger_capture_active &&
               (!request_active || trigger_capture.limit_reached || trigger_capture.time_limit_reached ||
                trigger_capture.logging_error || trigger_capture.stopped)) {
             if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
             trigger_capture_active = false;
+            status_changed = true;
+          }
+          if (onfoot_capture_active &&
+              (!request_active || capture.limit_reached || capture.time_limit_reached ||
+               capture.logging_error || onfoot_trace_error.load())) {
+            if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
+            onfoot_capture_active = false;
             status_changed = true;
           }
           if (!request_active || (!onfoot_capture_active && !trigger_capture_active)) {
@@ -1168,7 +1277,9 @@ DWORD WINAPI Run(void*) noexcept {
 #ifndef ED_CROSSOVER_COMPAT
   DInputFfbStop();
   FlightStickStop();
+  StopLinuxRoutes();
   StopLinuxSeat();
+  seat_output.Stop();
 #endif
 #ifdef ED_CROSSOVER_COMPAT
   MacOutputStop();
@@ -1205,8 +1316,8 @@ DWORD WINAPI Run(void*) noexcept {
     Sleep(20);
   }
   AuthoredTriggersStop();
-  if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
   if (!StopAuthoredTriggerTrace()) trigger_trace_error.store(ERROR_TIMEOUT);
+  if (!StopOnFootEventTrace()) onfoot_trace_error.store(ERROR_TIMEOUT);
   if (capture_claim) RetireCaptureRequest(onfoot_marker.c_str(), capture_claim);
 #ifdef ED_CROSSOVER_COMPAT
   // This only retries a failed frame-slot installation before gain started.

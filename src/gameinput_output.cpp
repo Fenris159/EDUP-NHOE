@@ -253,7 +253,7 @@ bool UpdateFfbSlotLocked(FfbEffectSlot& slot, float mag, float hz, std::uint64_t
     ok = slot.effect->SetParams(&params);
   }
   if (!ok) return false;
-  if (!hardware_running || needs_refresh) {
+  if (!slot.running || needs_refresh) {
     slot.effect->SetState(gi::GameInputFeedbackRunning);
     slot.running = true;
     slot.started_ms = now;
@@ -324,6 +324,7 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   }
   HapticFrame frame{};
   std::uint64_t frame_ms = 0;
+  std::uint64_t frame_now = now;
   bool frame_known = false;
   ForceFeedbackConfig cfg{};
   AcquireSRWLockShared(&ffb_frame_lock);
@@ -331,6 +332,7 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   frame_ms = ffb_frame_ms;
   frame_known = ffb_frame_known;
   cfg = ffb_config;
+  frame_now = GetTickCount64();
   ReleaseSRWLockShared(&ffb_frame_lock);
   cfg.SelectBase(ffb_io_device->GetVendorId(), ffb_io_device->GetProductId());
 
@@ -369,14 +371,14 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
     ffb_io_error = ERROR_SUCCESS;
   }
 
-  const bool fresh = FfbSourceFresh(frame_known, now, frame_ms);
+  const bool fresh = FfbSourceFresh(frame_known, frame_now, frame_ms);
   const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame, cfg) : FfbSignal{};
   bool ok = true;
   if (ffb_single_effect_mode) {
-    ok = UpdateFfbSlotLocked(ffb_low_slot, sig.combined_mag, sig.combined_hz, now);
+    ok = UpdateFfbSlotLocked(ffb_low_slot, sig.combined_mag, sig.combined_hz, frame_now);
   } else {
-    ok = UpdateFfbSlotLocked(ffb_low_slot, sig.low_mag, sig.low_hz, now) &&
-         UpdateFfbSlotLocked(ffb_high_slot, sig.high_mag, sig.high_hz, now);
+    ok = UpdateFfbSlotLocked(ffb_low_slot, sig.low_mag, sig.low_hz, frame_now) &&
+         UpdateFfbSlotLocked(ffb_high_slot, sig.high_mag, sig.high_hz, frame_now);
   }
   if (!ok) {
     ReleaseFfbEffectsLocked();
@@ -439,6 +441,7 @@ gi::IGameInputDevice* UniqueFfbLocked() noexcept {
     gi::IGameInputDevice* vid_pid_candidate = nullptr;
     for (const auto& entry : devices) {
       if (!entry.device || !entry.device->IsConnected()) continue;
+      if (!entry.device->GetForceFeedbackMotorCount()) continue;
       if (entry.device->GetVendorId() != ffb_vendor || entry.device->GetProductId() != ffb_product) continue;
       ++vid_pid_matches;
       vid_pid_candidate = entry.device;
@@ -868,7 +871,8 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
   if (index == 0 && linux_output) {
     const bool focused = DesktopFocused() || VrFocused();
     PublishLinuxControllerOutput(focused ?
-      HapticFrame{vibration.wLeftMotorSpeed / 65535.f, vibration.wRightMotorSpeed / 65535.f, left, right} : HapticFrame{});
+      routing::PadOutput({vibration.wLeftMotorSpeed / 65535.f, vibration.wRightMotorSpeed / 65535.f, left, right},
+                         linux_motors_active.load(),routing::pad_levels,routing::pad_main,routing::pad_triggers) : HapticFrame{});
     return (focused && linux_motors_active.load(std::memory_order_acquire))
                ? GameInputSubmission::Submitted
                : GameInputSubmission::Quiet;
@@ -906,16 +910,10 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
         steam_virtual_fallback = match.steam_virtual;
         vid_pid_fallback = match.vid_pid;
         const auto motors = selected->GetSupportedRumbleMotors();
-        const bool left_supported = (motors & gi::GameInputRumbleLeftTrigger) != 0;
-        const bool right_supported = (motors & gi::GameInputRumbleRightTrigger) != 0;
-        const gi::GameInputRumbleParams value{
-          !(motors & gi::GameInputRumbleLowFrequency) ? 0.f :
-              vibration.wLeftMotorSpeed || left_supported ? vibration.wLeftMotorSpeed / 65535.0f : HapticTriggerFallback(left),
-          !(motors & gi::GameInputRumbleHighFrequency) ? 0.f :
-              vibration.wRightMotorSpeed || right_supported ? vibration.wRightMotorSpeed / 65535.0f : HapticTriggerFallback(right),
-          left_supported ? HapticUnit(left) : 0.0f,
-          right_supported ? HapticUnit(right) : 0.0f,
-        };
+        const auto f = routing::PadOutput({vibration.wLeftMotorSpeed / 65535.f, vibration.wRightMotorSpeed / 65535.f,
+                                           HapticUnit(left),HapticUnit(right)},motors,routing::pad_levels,
+                                           routing::pad_main,routing::pad_triggers);
+        const gi::GameInputRumbleParams value{f.low,f.high,f.left,f.right};
         if (value.leftTrigger || value.rightTrigger) ++trigger_submissions;
         selected->SetRumbleState(&value); ++submissions;
         if (!value.lowFrequency && !value.highFrequency && !value.leftTrigger && !value.rightTrigger) ++stops;

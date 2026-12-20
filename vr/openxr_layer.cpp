@@ -124,8 +124,6 @@ std::atomic<std::uint64_t> fixture_now{1000};
 std::uint64_t Now() noexcept {
 #ifdef ED_OPENXR_FIXTURE
   return fixture_now.load();
-#elif defined(_WIN32)
-  return GetTickCount64();
 #else
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -361,6 +359,9 @@ void Submit(Session& s) noexcept {
   const bool owns=reader(static_cast<VrDword>(kBackend),ready?1:0,&frame)!=0;
   s.claimed=owns; s.reported=ready;
   if(!ready||!owns) {
+    // On transient lock contention inside VrOutputReadFrame (frame.generation == 0),
+    // retain emitting state so a subsequent stop still cancels the active pulse.
+    if(ready&&frame.generation==0) { UpdateStatus(s); return; }
     // Arbitration handles the finite-pulse handoff. Do not send standby zeros.
     s.emitting={}; status_standby.fetch_add(1); UpdateStatus(s); return;
   }
@@ -421,6 +422,7 @@ XrResult XRAPI_CALL LayerDestroyInstance(XrInstance handle) noexcept {
         if(it->second->instance==state) { retired.push_back(it->second); it=sessions.erase(it); } else ++it;
       }
       instances.erase(handle);
+      if(instances.empty()) global_next.store(nullptr,std::memory_order_release);
     } catch(...) { /* Runtime already destroyed instance; keep metadata disabled. */ }
     for(auto& session:retired) { std::lock_guard<std::recursive_mutex> lock(session->mutex); session->closing=true; Release(*session); }
     status_instance.store(0); status_session.store(0); status_focused.store(0);
@@ -478,8 +480,8 @@ XrResult XRAPI_CALL LayerEndFrame(XrSession handle,const XrFrameEndInfo* info) n
   error.Before(); const auto result=original(handle,info); error.After();
   std::lock_guard<std::recursive_mutex> lock(state->mutex);
   if(state->closing) return result;
-  if(result==XR_SUCCESS) Submit(*state);
-  else { Release(*state); state->synchronized=false; }
+  if(XR_SUCCEEDED(result)) Submit(*state);
+  else { StopOwn(*state); Release(*state); state->synchronized=false; UpdateStatus(*state); }
   return result;
 }
 XrResult XRAPI_CALL LayerPollEvent(XrInstance handle,XrEventDataBuffer* data) noexcept {

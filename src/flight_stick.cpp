@@ -213,6 +213,15 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detaile
           viper = {raw, hid.dwProductId, detail, GetTickCount64() + 3000};
         }
       } else if (!model.matches(hid.dwVendorId, hid.dwProductId)) continue;
+      if (model.pxn()) {
+        wchar_t path[1024]{};
+        UINT length = 1024;
+        if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICENAME, path, &length) != UINT(-1)) {
+          const auto* mi = wcsstr(path, L"&MI_");
+          if (!mi) mi = wcsstr(path, L"&mi_");
+          if (mi && wcsncmp(mi + 4, L"00", 2) != 0) continue;
+        }
+      }
       match = model.id;
       found[j] = found[j] ? INVALID_HANDLE_VALUE : devices[i].hDevice;
       break;
@@ -419,9 +428,9 @@ SRWLOCK frame_lock = SRWLOCK_INIT;
 HapticFrame latest{};
 std::uint64_t published = 0;
 
-bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic) {
+bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic, int motor, float gain) {
   if (model.neo()) {
-    const bool ok = HotasNeoTest();
+    const bool ok = HotasNeoTest(gain);
     diagnostic = {ok ? "ready" : "sdk-test-failed"};
     return ok;
   }
@@ -436,11 +445,12 @@ bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnos
     return true;
   };
   bool ok = true;
-  if (!model.single()) {
-    ok = pulse(110, 0) && WriteMotors(out, model, 0, 0);
-    Sleep(200);
+  const auto level = static_cast<BYTE>(110 * gain);
+  if (!model.single() && motor <= 0) {
+    ok = pulse(level, 0) && WriteMotors(out, model, 0, 0);
+    if (ok && motor < 0) Sleep(200);
   }
-  if (ok) ok = pulse(0, 110);
+  if (ok && (model.single() || motor != 0)) ok = pulse(0, level);
   if (!ok) diagnostic = {"pulse-failed", GetLastError()};
   const bool stopped = WriteMotors(out, model, 0, 0);
   if (!stopped) diagnostic = {"stop-failed", GetLastError()};
@@ -469,7 +479,7 @@ std::array<bool, std::size(kFlightStickModels)> FlightStickAvailability() {
   return available;
 }
 
-bool FlightStickTest(const FlightStickModel& selected) {
+bool FlightStickTest(const FlightStickModel& selected, int motor, float gain) {
   status = {};
   current = FindSticks(selected.viperThrottle() || &selected == &kWinwingAll);
   const auto& devices = current.devices;
@@ -481,7 +491,7 @@ bool FlightStickTest(const FlightStickModel& selected) {
       if (devices[i] || &selected == &model) status[i] = {devices[i] ? "ambiguous" : "missing"};
       continue;
     }
-    if (!TestDevice(model, devices[i], status[i])) return false;
+    if (!TestDevice(model, devices[i], status[i], motor, HapticUnit(gain))) return false;
     any = true;
   }
   return any;
@@ -632,9 +642,13 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
     if (running || HapticNonzero(levels)) {
+      const auto& motors = routing::stick_levels[i];
+      const int mode = routing::context;
+      const float base = levels.low * motors.gain(mode,0);
+      const float grip = levels.high * motors.gain(mode,model.single() ? 0 : 1);
       const float scale = model.originalVelocityOne() ? 250.0f : 255.0f;
-      const bool sent = model.neo() ? HotasNeoWrite(levels.high) :
-          WriteMotors(state.out, model, static_cast<BYTE>(levels.low * scale), static_cast<BYTE>(levels.high * scale));
+      const bool sent = model.neo() ? HotasNeoWrite(grip) :
+          WriteMotors(state.out, model, static_cast<BYTE>(base * scale), static_cast<BYTE>(grip * scale));
       if (!sent) {
         status[i] = {"write-failed", model.neo() ? ERROR_WRITE_FAULT : GetLastError()};
         state.Stop(model);

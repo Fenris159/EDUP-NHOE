@@ -1,9 +1,11 @@
 #include "edtrace/authored_triggers.hpp"
 #include "edtrace/authored_trigger_profile.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/ship_weapon_haptics.hpp"
 #include "edtrace/source_identity.hpp"
 #include "MinHook.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -144,7 +146,9 @@ void WINAPI Update(void* self) noexcept {
         std::array<float, 2> values{};
         if (Read(sink.values + 8, values.data(), sizeof(values))) {
           if (std::isfinite(values[0]) && std::isfinite(values[1])) {
-            current = {true, Bound(values[0]), Bound(values[1])};
+            const float left = Bound(values[0]);
+            const float right = Bound(values[1]);
+            current = {true, left <= 0.05f ? 0.0f : left, right <= 0.05f ? 0.0f : right};
             valid_frames.fetch_add(1, std::memory_order_relaxed);
           } else nonfinite_frames.fetch_add(1, std::memory_order_relaxed);
         }
@@ -199,13 +203,30 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
   SetLastError(incoming);
   original_execute.load(std::memory_order_acquire)(self, buffer);
   const DWORD outgoing = GetLastError();
-  if (accepting.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) &&
+  const bool controller = ready.load(std::memory_order_acquire);
+  const bool seat = routing::seat_enabled.load(std::memory_order_relaxed);
+  if (accepting.load(std::memory_order_acquire) && (controller || seat) &&
       verified_image_base && buffer) {
     const auto identity = ObserveSourceIdentity(
         reinterpret_cast<std::uintptr_t>(self), verified_image_base, Read, active_identity_vtables);
     if (identity.status == SourceIdentityStatus::Known) {
       const auto gain = NativeMotionEffectiveGain(identity.sound_id, identity.game_object_id);
-      if (gain.low != 1.0f || gain.high != 1.0f) {
+      const bool scale = controller && (gain.low != 1.0f || gain.high != 1.0f);
+      routing::SeatPeak* peak = nullptr;
+      if (identity.mute_fade_ratio > 0) {
+        switch (ClassifyNativeMotionSound(identity.sound_id)) {
+          case NativeMotionCategory::ShipEnginesAndModules:
+          case NativeMotionCategory::DockingAndStations: peak = &routing::seat_engine; break;
+          case NativeMotionCategory::FsdAndSupercruise: peak = &routing::seat_travel; break;
+          case NativeMotionCategory::ShipImpacts:
+          case NativeMotionCategory::Explosions: peak = &routing::seat_impact; break;
+          case NativeMotionCategory::Srv:
+            if (identity.sound_id == 1029655199u) peak = &routing::seat_jets;
+            break;
+          default: break;
+        }
+      }
+      if (scale || peak) {
         struct MotionBufferHeader {
           std::uintptr_t data;
           std::uint32_t config, state;
@@ -223,9 +244,21 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
               header.data >= 65536 && header.data % alignof(float) == 0 &&
               header.data <= std::numeric_limits<std::uintptr_t>::max() - total_bytes &&
               WritableRange(header.data, total_bytes)) {
-            ScaleNativeMotionBuffer(reinterpret_cast<float*>(header.data), channels,
-                                    header.max_frames, header.valid_frames,
-                                    identity.sound_id, identity.game_object_id);
+            auto* samples = reinterpret_cast<float*>(header.data);
+            if (peak) {
+              const float db = std::clamp(identity.volume_db, -96.0f, 12.0f);
+              const float voice_gain = std::pow(10.0f, db / 20.0f) * HapticUnit(identity.mute_fade_ratio);
+              float level = 0;
+              for (unsigned ch = 0; ch < channels && ch < 2; ++ch) {
+                const auto* plane = samples + ch * header.max_frames;
+                for (unsigned i = 0; i < header.valid_frames; ++i)
+                  level = std::max(level, HapticUnit(std::fabs(plane[i])));
+              }
+              level = HapticUnit(level * voice_gain);
+              if (level > 0.02f) peak->Record(GetTickCount64(), level);
+            }
+            if (scale) ScaleNativeMotionBuffer(samples, channels, header.max_frames, header.valid_frames,
+                                               identity.sound_id, identity.game_object_id);
           }
         }
       }

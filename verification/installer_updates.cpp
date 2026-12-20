@@ -42,6 +42,25 @@ int main() try {
     if (record == log.npos) throw std::runtime_error("Missing controller failure log.");
     std::cout << log.substr(log.find(" installer_version=", record));
     if (!portable_installer()) throw std::runtime_error("Writable installer not recognized.");
+    {
+        const auto tuning_dir = dir / "tuning-check";
+        fs::create_directories(tuning_dir);
+        atomic_write(tuning_dir / "nhoe.ini", "[OnFoot]\r\nEnabled=1\r\nStrength=72\r\n");
+        std::vector<TuningSetting> items = {
+            {"OnFoot", "Enabled", ""},
+            {"OnFoot", "Strength", ""},
+            {"Space", "Enabled", ""},
+            {"SRV", "Strength", ""},
+            {"Space", "FlightDynamics", ""},
+            {"ShipCombat.Weapons", "TriggerStrength", ""},
+        };
+        read_tuning(tuning_dir, items);
+        if (items[0].value != "1" || items[1].value != "72" ||
+            items[2].value != "1" || items[3].value != "72" ||
+            !items[4].value.empty() || !items[5].value.empty())
+            throw std::runtime_error("read_tuning did not preserve inherited vs absent INI entries.");
+        fs::remove_all(tuning_dir);
+    }
     try {
         restart_installer(read(dir / "candidate"), "0.13.0-preview.2");
     } catch (const std::runtime_error& e) {

@@ -1,8 +1,20 @@
 #pragma once
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
 namespace edtrace {
+struct MotorLevels {
+  using Row = std::array<int,8>;
+  static constexpr Row full{100,100,100,100,100,100,100,100};
+  std::array<Row,3> activity{full,full,full};
+  float gain(int mode, unsigned i) const {
+    const int level = mode >= 0 && mode < 3 ? activity[mode][i] :
+        std::min(activity[0][i],std::min(activity[1][i],activity[2][i]));
+    return level * .01f;
+  }
+};
 struct SeatEffects {
   float engine = 0, boost = 0, weapons = 0, equipment = 0, impacts = 0;
   float srv = 0, turret = 0, landing = 0, hit = 0;

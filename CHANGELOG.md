@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.19.1
+
+- **Haptic seat & multi-device timing parity:**
+  - Synchronize engine, boost, supercruise, hyperspace, collision, and shield feedback across gamepads, flight controls, and all six haptic seat profiles. Follow Frontier's native Wwise Motion timing whenever present, use a 40 ms grace window so synthetic fallbacks never cause tick-0 spikes when native Motion arrives, and hold running HF8 motors at 1% through fractional fade tails until the effect stops.
+  - Eliminate duplicate hyperspace exit pulses and trailing post-arrival seat rumble, preserve boost pan/back asymmetry during native boosts, and extend the untagged jump lease to 45 s.
+  - Fix stuck SRV surface-mining thruster vibration by separating vertical, pitch, and roll expiration timers so repeated zero pitch/roll updates cannot keep an old vertical thrust alive, and add dedicated MEV Rhino mining rig feedback to haptic seats.
+  - Add tunable `[Space] FlightDynamics=100` cues (acceleration, gravity changes, and engine shake) scaled independently for controllers and seats, with strict `[Space] Enabled=0` provenance separation.
+- **Interactive installer tuning windows & Linux multi-device parity:**
+  - Add a searchable **Game effects** tuning window for global `nhoe.ini` settings and per-device gear buttons with interactive motor maps for gamepads, flight sticks, throttles, and haptic seats, including per-activity (**Ship**, **SRV**, **On foot**) individual motor strength popups, an **ALL** checkbox, numeric entry, test pulses, and auto-sized dropdowns.
+  - Color-code seat pan (**yellow**) and back (**cyan**) zones consistently; default incoming on-foot hits to 0% on pan-only ButtKicker/Dayton setups while allowing users to raise the slider to feel hits on the pan.
+  - Bring simultaneous **Multiple devices (experimental)** controller configuration, routing, per-motor tuning, and runtime log links to Linux/Proton in parity with Windows (requiring 0.19.1 mod files).
+- **Runtime, VR, macOS, and installer hardening:**
+  - Fix mid-batch Pause/unpause transitions, `StopLoop` fade clipping near watchdog deadlines, `ManifestScan` and `SCO` zero-value watchdog renewals, Thargoid vessel-shutdown ship-weapon cancellation, unphased `ChargedModuleActivation_e` neutraliser stops, and `ExtractXmlAttribute` malformed-XML loops.
+  - Harden output backends and protocols: block disconnected +96 dB Wwise slot-1 leaks, fix 2-motor `MainMotors=0` trigger-fallback leaks, clamp Linux relay poll deadlines to the 120 ms stop timeout, add HF8 serial `POLLOUT`/partial-write retries, full PulseAudio symbol validation, GameInput FFB stop-update-restart recovery, Sensa zero-stop ordering, and separate `feedback-timing.log` diagnostics.
+  - Improve VR and macOS stability: use `steady_clock` and handle `XR_FAILED`/lock contention in the OpenXR layer, deduplicate SteamVR idle stops, enforce loopback UDP peer leases and replay rejection on the Windows VR relay, synchronize Meta runtime polling, and back off unhealthy macOS Core Haptics motors cleanly.
+  - Expand automated verification with `seat_and_routing`, multi-device controller/HOTAS/6-seat timing parity simulation, and 61 on-foot policy mutation checks.
+
 ## 0.19.0
 
 - Add an opt-in Haptic seats tab on Windows and Linux/Proton with channel tests, seat pan and back assignments, eight effect sliders and adjustable shaker tone.

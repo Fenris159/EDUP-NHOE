@@ -28,12 +28,17 @@ public:
 #endif
 #ifdef _WIN32
     socket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    u_long nonblocking=1;
 #else
-    socket_=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,IPPROTO_UDP);
+    socket_=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP);
 #endif
     sockaddr_in address{}; address.sin_family=AF_INET;
     address.sin_port=htons(kPort); address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    if(!Valid()||connect(socket_,reinterpret_cast<sockaddr*>(&address),sizeof(address))!=0) {
+    if(!Valid()
+#ifdef _WIN32
+       ||ioctlsocket(socket_,FIONBIO,&nonblocking)!=0
+#endif
+       ||connect(socket_,reinterpret_cast<sockaddr*>(&address),sizeof(address))!=0) {
       Close(); throw std::runtime_error("Loopback socket unavailable");
     }
   }
@@ -61,9 +66,18 @@ public:
       unsigned char bytes[kPacketSize+1]{};
       const auto count=recv(socket_,reinterpret_cast<char*>(bytes),sizeof(bytes),0);
 #ifdef _WIN32
-      if(count==SOCKET_ERROR&&WSAGetLastError()==WSAECONNRESET) return false;
+      if(count==SOCKET_ERROR) {
+        const int err=WSAGetLastError();
+        if(err==WSAEWOULDBLOCK) continue;
+        if(err==WSAECONNRESET) return false;
+        continue;
+      }
 #else
-      if(count<0&&errno==ECONNREFUSED) return false;
+      if(count<0) {
+        if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR) continue;
+        if(errno==ECONNREFUSED) return false;
+        continue;
+      }
 #endif
       Message message{};
       const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();

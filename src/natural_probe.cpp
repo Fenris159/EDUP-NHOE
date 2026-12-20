@@ -277,9 +277,20 @@ DWORD NaturalProbeStart(std::uintptr_t base, bool verified, const std::wstring& 
         !Resolve(unload_bank, "?UnloadBank@SoundEngine@AK@@YA?AW4AKRESULT@@KPEBX@Z") ||
         !Resolve(post_event, "?PostEvent@SoundEngine@AK@@YAKK_KKP6AXW4AkCallbackType@@PEAUAkCallbackInfo@@@ZPEAXKPEAUAkExternalSourceInfo@@K@Z")) return ERROR_PROC_NOT_FOUND;
     stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr); done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!stop_event || !done_event) return GetLastError();
+    if (!stop_event || !done_event) {
+      const DWORD failure = GetLastError();
+      if (stop_event) { CloseHandle(stop_event); stop_event = nullptr; }
+      if (done_event) { CloseHandle(done_event); done_event = nullptr; }
+      return failure;
+    }
     worker = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr);
-    return worker ? ERROR_SUCCESS : GetLastError();
+    if (!worker) {
+      const DWORD failure = GetLastError();
+      CloseHandle(stop_event); stop_event = nullptr;
+      CloseHandle(done_event); done_event = nullptr;
+      return failure;
+    }
+    return ERROR_SUCCESS;
   } catch (...) { return ERROR_NOT_ENOUGH_MEMORY; }
 }
 bool NaturalProbePollStop(DWORD& result) noexcept {

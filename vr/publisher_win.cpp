@@ -13,6 +13,12 @@ HapticFrame latest{};
 std::uint64_t latest_written=0;
 bool latest_known=false;
 vrbridge::RoutePolicy policy;
+struct UdpPeer {
+  bool bound=false;
+  unsigned short port=0;
+  std::uint64_t nonce=0,sequence=0,last_ms=0;
+};
+UdpPeer udp_peers[2]{};
 std::atomic<DWORD> error{ERROR_NOT_READY},backend{0};
 std::atomic<bool> enabled{false},listening{false},accepting{false},gain_ready{false},focused{false};
 std::atomic<std::uint64_t> polls{0},replies{0},frames{0},generation{0};
@@ -84,6 +90,20 @@ bool VrOutputPoll(bool gain_enabled,bool desktop_focused) noexcept {
     if(length!=sizeof(peer)||peer.sin_family!=AF_INET||peer.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||
        !vrbridge::Decode(bytes,static_cast<std::size_t>(count),poll)||
        (poll.kind!=vrbridge::Kind::Poll&&poll.kind!=vrbridge::Kind::NativeOpenXRPoll)) continue;
+    const unsigned slot=poll.kind==vrbridge::Kind::NativeOpenXRPoll?1u:0u;
+    const auto now=GetTickCount64();
+    auto& active_peer=udp_peers[slot];
+    const bool peer_live=active_peer.bound&&now>=active_peer.last_ms&&
+                         now-active_peer.last_ms<vrbridge::RoutePolicy::lease_ms;
+    if(peer_live) {
+      if(peer.sin_port!=active_peer.port||poll.nonce!=active_peer.nonce) continue;
+      if(poll.sequence<=active_peer.sequence) continue;
+    } else {
+      active_peer={true,peer.sin_port,poll.nonce,poll.sequence,now};
+    }
+    active_peer.sequence=poll.sequence;
+    active_peer.last_ms=now;
+    if(!poll.active) active_peer.bound=false;
     polls.fetch_add(1,std::memory_order_relaxed);
     VrBridgeFrame sample{};
     const DWORD route=poll.kind==vrbridge::Kind::NativeOpenXRPoll?4:static_cast<DWORD>(VrBackend::SteamVR);
@@ -105,7 +125,7 @@ void VrOutputStop() noexcept {
   accepting.store(false,std::memory_order_release); gain_ready.store(false,std::memory_order_release);
   if(socket_handle!=INVALID_SOCKET) { closesocket(socket_handle); socket_handle=INVALID_SOCKET; }
   if(winsock) { WSACleanup(); winsock=false; }
-  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
+  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; udp_peers[0]={}; udp_peers[1]={}; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
 }
 VrOutputStats VrOutputGetStats() noexcept {
   return {error.load(),listening.load(),polls.load(),replies.load(),frames.load(),enabled.load(),focused.load(),backend.load(),generation.load()};

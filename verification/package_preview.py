@@ -75,7 +75,8 @@ class PackageContract(unittest.TestCase):
         (app / "MacOS").mkdir(parents=True)
         (app / "_CodeSignature").mkdir()
         (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier":"org.fenris159.edup-nhoe.haptics",
-            "CFBundleExecutable":"ed-macos-haptics","CFBundleVersion":"0.18.0"}))
+            "CFBundleExecutable":"ed-macos-haptics","CFBundleVersion":"0.19.1",
+            "CFBundleShortVersionString":"0.19.1"}))
         (app / "_CodeSignature/CodeResources").write_bytes(plistlib.dumps({"files2":{}}))
         macho=bytearray(112)
         struct.pack_into(">II",macho,0,0xcafebabe,2)
@@ -146,7 +147,23 @@ class PackageContract(unittest.TestCase):
         info = plistlib.loads(path.read_bytes())
         info["CFBundleVersion"] = "0.12.0"
         path.write_bytes(plistlib.dumps(info))
-        with self.assertRaisesRegex(ValueError, "Expected native Mac companion 0.18.0"):
+        with self.assertRaisesRegex(ValueError, "Expected native Mac companion 0.19.1"):
+            self.assemble()
+        self.assertFalse(self.output.exists())
+
+    def test_mismatched_mac_short_version_rejected(self):
+        path = self.native_mac / "ed-macos-haptics.app/Contents/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        info["CFBundleShortVersionString"] = "0.17.0"
+        path.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "Expected native Mac companion 0.19.1"):
+            self.assemble()
+        self.assertFalse(self.output.exists())
+
+    def test_truncated_pe_header_raises_value_error(self):
+        path = self.gamepad / "crossover-dinput8/dinput8.dll"
+        path.write_bytes(b"MZ" + b"\0" * 16)
+        with self.assertRaisesRegex(ValueError, "Expected x64"):
             self.assemble()
         self.assertFalse(self.output.exists())
 

@@ -76,6 +76,15 @@ inline const char* ObservedTraceParameterName(std::uint32_t parameter) noexcept 
     case 570145812u: return "player_is_humanoid_srv_ship";
     case 1497268741u: return "attachedToPlayer";
     case 103566125u: return "PlayerInsideAndEmitterAttached";
+    case 2768911319u: return "spaceship_accel_self";
+    case 2658624464u: return "spaceship_accel_normalised_self";
+    case 3034663837u: return "spaceship_accel_directional_normalised_self";
+    case 3353101338u: return "GravityAccel_SelfShip";
+    case 1587172898u: return "EngineShake_SelfShip";
+    case 1192416683u: return "TriggerThruster";
+    case 269521198u: return "PitchWheelThruster";
+    case 4277479149u: return "RollWheelThruster";
+    case 4196473400u: return "wheelsOnGround_selfVehicle";
     case 2410709172u: return "Humanoid_speed";
     case 1326349511u: return "shield_strength_self";
     case 2581359525u: return "hull_strength_self";

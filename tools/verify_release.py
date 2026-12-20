@@ -72,7 +72,8 @@ def verify(directory, expected_commit=None, require_clean_source=False):
                 raise ValueError(f"Package member mismatch: {path.name}")
             if platform == "macos-crossover-x64":
                 info = plistlib.loads(archive.read("Copy-to-game/ed-macos-haptics.app/Contents/Info.plist"))
-                if info.get("CFBundleVersion") != MAC_COMPANION_VERSION:
+                if (info.get("CFBundleVersion") != MAC_COMPANION_VERSION or
+                        info.get("CFBundleShortVersionString") != MAC_COMPANION_VERSION):
                     raise ValueError(f"Expected native Mac companion {MAC_COMPANION_VERSION}")
         assets.extend((path, checksum))
     if len(manifest_commits) != 1:
@@ -166,7 +167,8 @@ def publish(directory, notes, dry_run=False):
     checks = [check for page in pages for check in page["check_runs"]]
     for name in ("native", "windows", "macos", "installer-linux", "release-packages"):
         matches = [check for check in checks if check["name"] == name]
-        if not matches or any(check["conclusion"] != "success" for check in matches):
+        latest = max(matches, key=lambda check: check.get("id", 0)) if matches else None
+        if not latest or latest.get("status") != "completed" or latest.get("conclusion") != "success":
             raise ValueError(f"Required CI check has not succeeded: {name}")
     for asset in assets:
         subprocess.run(["gh", "attestation", "verify", str(asset), "--repo", REPOSITORY,
