@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <condition_variable>
 #include <thread>
 #include <vector>
 
@@ -418,15 +419,65 @@ bool WriteMotors(Output out, const FlightStickModel& model, BYTE base, BYTE grip
   return WriteReport(file, report, model.report_size) && first;
 }
 
+// A two-report HID write may take longer than the entire control tick.
+// Keep only the latest levels and one unseen peak for each motor.
+struct StickWriter {
+  std::mutex mutex;
+  std::condition_variable wake;
+  std::atomic<DWORD> error{0};
+  bool quit=false, pending=false;
+  HapticFrame latest{};
+  routing::PulseWindow peaks;
+  std::thread thread;
+
+  StickWriter(Output out,const FlightStickModel& model) : thread([this,out,&model] {
+    std::unique_lock<std::mutex> lock(mutex);
+    while (!quit) {
+      wake.wait(lock,[&]{return quit || pending;});
+      if (quit) break;
+      auto f=peaks.Take(latest,GetTickCount64());
+      const bool transient=f.low>latest.low || f.high>latest.high;
+      pending=false;
+      lock.unlock();
+      if (!WriteMotors(out,model,static_cast<BYTE>(f.low*255),static_cast<BYTE>(f.high*255))) {
+        const auto code=GetLastError();
+        error=code ? code : ERROR_WRITE_FAULT;
+        return;
+      }
+      lock.lock();
+      if (transient && !wake.wait_for(lock,std::chrono::milliseconds(8),[&]{return quit || pending;}))
+        pending=true;
+    }
+  }) {}
+  ~StickWriter() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      quit=true;
+    }
+    wake.notify_one();
+    thread.join();
+  }
+  void Send(BYTE base,BYTE grip,bool mute) {
+    std::lock_guard<std::mutex> lock(mutex);
+    latest={base/255.f,grip/255.f};
+    if (mute) peaks={};
+    peaks.Record(latest,GetTickCount64());
+    pending=true;
+    wake.notify_one();
+  }
+};
+
 struct StickState {
+  std::unique_ptr<StickWriter> writer;
   Output out{};
   HANDLE raw = nullptr;
-  bool active = false, sampling = false;
+  bool active = false, sampling = false, silenced = false;
   ComfortLimiter limiter;
   HapticFrame levels{};
 
   void Stop(const FlightStickModel& model) {
     if (model.neo()) HotasNeoStop();
+    writer.reset();
     if (out.file != INVALID_HANDLE_VALUE) {
       WriteMotors(out, model, 0, 0);
       CloseHandle(out.file);
@@ -440,6 +491,7 @@ std::uint64_t next_scan = 0, last_poll = 0;
 std::atomic<const char*> route{nullptr};
 SRWLOCK frame_lock = SRWLOCK_INIT;
 HapticFrame latest{};
+routing::PulseWindow pulses;
 std::uint64_t published = 0;
 
 bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic, int motor, float gain) {
@@ -542,6 +594,7 @@ void FlightStickPublish(HapticFrame frame) noexcept {
   if (FlightStickRoute()) {
     latest = frame;
     published = GetTickCount64();
+    pulses.Record(frame,published);
   }
   ReleaseSRWLockExclusive(&frame_lock);
 }
@@ -557,7 +610,7 @@ void FlightStickStop() noexcept {
   next_scan = 0;
 }
 
-bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const HapticsConfig& config, std::uint32_t di_product) {
+bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const HapticsConfig& config, std::uint32_t di_product, bool muted) {
   const auto* sample = FlightStickForId(routing::pulse_id);
   if (!enabled && !sample) {
     if (next_scan) FlightStickStop();
@@ -583,23 +636,26 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     const auto* throttle = FlightStickForId(kViperThrottleId);
     const bool probe = config.sticks[throttle - kFlightStickModels].enabled &&
         (routing::enabled.load() ? routing::plan.Find(throttle->id) >= 0 : Selected(selected, *throttle));
-    if (probe) {
+    {
       // Only this task owns the query handles and buffers. Never wait for USB on the control worker.
-      std::packaged_task<StickScan()> task([previous = current.viper] { return FindSticks(true, previous); });
+      std::packaged_task<StickScan()> task([probe, previous = current.viper] { return FindSticks(probe, previous); });
       pending_scan = task.get_future();
       discard_scan = false;
-      std::thread(std::move(task)).detach();
-    } else {
-      current = FindSticks(false);
-      scan = true;
+      try { std::thread(std::move(task)).detach(); }
+      catch (const std::system_error&) {
+        pending_scan={};
+        current.inventory=" scan_error=thread-failed";
+      }
     }
   }
   const auto& devices = current.devices;
   const float elapsed = static_cast<float>(now - last_poll);
   last_poll = now;
-  AcquireSRWLockShared(&frame_lock);
-  const HapticFrame frame = FfbSourceFresh(published != 0, GetTickCount64(), published) ? latest : HapticFrame{};
-  ReleaseSRWLockShared(&frame_lock);
+  AcquireSRWLockExclusive(&frame_lock);
+  const auto poll=GetTickCount64();
+  if (!enabled || routing::paused || muted) { pulses={}; latest={}; }
+  const auto frame=pulses.Take(FfbSourceFresh(published!=0,poll,published) ? latest : HapticFrame{},poll);
+  ReleaseSRWLockExclusive(&frame_lock);
   bool connected = false;
   for (std::size_t i = 0; i < std::size(sticks); ++i) {
     const auto& model = kFlightStickModels[i];
@@ -646,11 +702,27 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       }
     } else if (state.out.file == INVALID_HANDLE_VALUE) continue;
     if (!state.active) {
+      if (!model.neo()) {
+        try { state.writer=std::make_unique<StickWriter>(state.out,model); }
+        catch (const std::system_error&) {
+          status[i]={"thread-failed"};
+          state.Stop(model);
+          continue;
+        }
+      }
       status[i] = {"connected", 0, state.out.report_id};
       state.active = connected = true;
       continue;
     }
-    const auto source = multi ? routing::For(model.id) : frame;
+    if (state.writer && state.writer->error) {
+      status[i]={"write-failed",state.writer->error.load()};
+      state.Stop(model);
+      continue;
+    }
+    const bool silence=(muted || routing::paused) && sample!=&model;
+    const bool flush=silence && !state.silenced;
+    state.silenced=silence;
+    const auto source = silence ? HapticFrame{} : multi ? routing::For(model.id) : frame;
     auto& levels = state.levels;
     const bool running = HapticNonzero(levels);
     state.limiter.SetConfig(config.comfort);
@@ -658,7 +730,7 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
                                  TranslateStickMotor(profile.grip, source, levels.high, elapsed)};
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
-    if (running || HapticNonzero(levels) || sample == &model || state.sampling) {
+    if (flush || running || HapticNonzero(levels) || sample == &model || state.sampling) {
       const auto& motors = routing::stick_levels[i];
       const int mode = routing::context;
       state.sampling = sample == &model;
@@ -666,8 +738,15 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       const float base = state.sampling ? pulse.low : levels.low * motors.gain(mode,0);
       const float grip = state.sampling ? (model.single() ? pulse.low : pulse.high) : levels.high * motors.gain(mode,model.single() ? 0 : 1);
       const float scale = model.originalVelocityOne() ? 250.0f : 255.0f;
-      const bool sent = model.neo() ? HotasNeoWrite(grip) :
-          WriteMotors(state.out, model, static_cast<BYTE>(base * scale), static_cast<BYTE>(grip * scale));
+      const auto encode=[scale](float v) { return static_cast<BYTE>(v>0 ? std::max(1.f,v*scale) : 0.f); };
+      const BYTE a=encode(base);
+      BYTE b=encode(grip);
+      if (model.vendor==0x0079 && b && b<16 && profile.grip.maximum>=16.f/255 &&
+          (!config.comfort.enabled || config.comfort.peak_ceiling>=16.f/255) && !state.sampling) b=16;
+      const bool sent=!model.neo() || HotasNeoWrite(grip);
+      if (state.writer) state.writer->Send(a,b,muted || routing::paused || state.sampling);
+      if (routing::trace.enabled)
+        routing::trace.sticks[i]={source,a,b,sent};
       if (!sent) {
         status[i] = {"write-failed", model.neo() ? ERROR_WRITE_FAULT : GetLastError()};
         state.Stop(model);
@@ -681,6 +760,7 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
   if (connected && !FlightStickRoute()) {
     AcquireSRWLockExclusive(&frame_lock);
     published = 0;
+    pulses = {};
     ReleaseSRWLockExclusive(&frame_lock);
   }
   route.store(connected ? output : nullptr, std::memory_order_release);

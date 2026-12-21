@@ -216,6 +216,7 @@ bool ForwardedRtpc(U32 parameter) noexcept {
     case 570145812u:  // player_is_humanoid_srv_ship
     case 1497268741u: case 103566125u: case 3377597109u:
     case 1459991788u: case 3661999171u:
+    case 617468459u: case 1411114275u: case 4016730644u: case 1427199980u:
     // Local ship acceleration, gravity and engine shake
     case 2768911319u: case 2658624464u: case 3034663837u: case 3353101338u: case 1587172898u:
     // Locomotion, terrain & gravity
@@ -512,7 +513,7 @@ DWORD WINAPI Writer(void*) noexcept {
            << ",\"capture_start_qpc\":" << capture_start_qpc.QuadPart
            << ",\"image_size\":" << image_size << ",\"queue_helper_rva\":" << active_queue_rva
            << ",\"selector_requests_are_applied_state\":false,\"observed_selector_ids\":[1497268741,103566125,1979902012]"
-           << ",\"native_motion_route_schema\":1,\"observed_rtpc_ids\":[570145812,2768911319,2658624464,3034663837,3353101338,1587172898,1192416683,269521198,4277479149,4196473400,1497268741,103566125,2410709172,1326349511,2581359525,1951144523,4274346379]"
+           << ",\"native_motion_route_schema\":1,\"observed_rtpc_ids\":[570145812,617468459,1411114275,4016730644,1427199980,2768911319,2658624464,3034663837,3353101338,1587172898,1192416683,269521198,4277479149,4196473400,1497268741,103566125,2410709172,1326349511,2581359525,1951144523,4274346379]"
            << ",\"max_file_bytes\":" << file_limit << ",\"controlled_fixture\":" << (controlled_fixture.load() ? "true" : "false")
            << ",\"max_capture_ms\":" << observation_window.DurationMs()
            << ",\"verified_game_sha256\":";

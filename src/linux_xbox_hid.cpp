@@ -152,7 +152,6 @@ bool LinuxXboxHid::Apply(HapticFrame frame, unsigned milliseconds, bool force) {
   const auto now = Now();
   if (!force && report == previous_ && (!report[6] || now - last_write_ < std::max<unsigned>(50u, milliseconds / 2)))
     return true;
-  if (!force && previous_[6] && report[6] && now - last_write_ < 50u) return true;
   for (unsigned attempt = 0; attempt < 3; ++attempt) {
     const ssize_t written = write(fd_, report.data(), report.size());
     if (written == static_cast<ssize_t>(report.size())) {

@@ -7,9 +7,7 @@
 #include "edtrace/feedback_mix.hpp"
 #include "edtrace/motor_headroom.hpp"
 #include "edtrace/onfoot_runtime.hpp"
-#ifdef ED_CROSSOVER_COMPAT
 #include "edtrace/output_slot_router.hpp"
-#endif
 #include "mock_api.hpp"
 #include "result_file.hpp"
 #include <array>
@@ -63,7 +61,6 @@ Set Stub(BYTE* image, std::uintptr_t return_rva, Set target) {
   Set function{}; std::memcpy(&function, &code, sizeof(function)); return function;
 }
 #endif
-#ifdef ED_CROSSOVER_COMPAT
 Set SlotStub(BYTE* image, std::uintptr_t return_rva, void* slot) {
   BYTE* code = image + return_rva - 16;
   const BYTE prologue[]{0x48,0x83,0xec,0x28,0x48,0xb8};
@@ -71,6 +68,16 @@ Set SlotStub(BYTE* image, std::uintptr_t return_rva, void* slot) {
   const BYTE tail[]{0xff,0x10,0x48,0x83,0xc4,0x28,0xc3};
   std::memcpy(code+14,tail,sizeof(tail)); FlushInstructionCache(GetCurrentProcess(),code,21);
   Set function{}; std::memcpy(&function,&code,sizeof(function)); return function;
+}
+#ifndef ED_CROSSOVER_COMPAT
+unsigned proxy_calls;
+DWORD proxy_index;
+XINPUT_VIBRATION proxy_last;
+DWORD WINAPI Proxy(DWORD index, XINPUT_VIBRATION* v) {
+  ++proxy_calls;
+  proxy_index = index;
+  proxy_last = *v;
+  return ERROR_SUCCESS;
 }
 #endif
 }
@@ -116,6 +123,35 @@ int wmain(int argc, wchar_t** argv) {
   *import_slot=alias_at_start ? alternate : set;
   *audio_slot=alias_at_start ? set : nullptr;
 #else
+  if (!std::wcscmp(argv[2],L"proxy")) {
+    using namespace edtrace;
+    auto* game = reinterpret_cast<Set*>(image+kMotorImportSlotRva);
+    auto* audio = reinterpret_cast<Set*>(image+kMotorWwiseSlotRva);
+    *game=Proxy; *audio=set;
+    const auto play=SlotStub(image,kWwiseReturnRva,audio);
+    Check(!XInputOutputStart(Proxy,reinterpret_cast<std::uintptr_t>(image),size,true,set) &&
+          XInputOutputRefresh(),"Windows proxy route starts");
+    reset();
+    XInputOutputSetReady(true,true);
+    XINPUT_VIBRATION v{12000,30000};
+    MockSnapshot out{};
+    play(1,&v);
+    read(&out);
+    Check(!proxy_calls && out.index==0 && out.right==30000,"managed slot zero bypasses the proxy");
+    (*game)(2,&v);
+    Check(proxy_calls==1 && proxy_index==2 && proxy_last.wLeftMotorSpeed==12000,"unrelated writes retain the game proxy");
+    XInputOutputSetReady(false,true);
+    read(&out);
+    Check(out.set_calls>=2 && !out.left && !out.right && proxy_calls==1,"managed stop uses system XInput");
+    play(1,&v);
+    Check(proxy_calls==2 && proxy_index==1 && proxy_last.wRightMotorSpeed==30000,"inactive slot one retains the proxy");
+    XInputOutputBeginShutdown();
+    Check(!XInputOutputServiceShutdown() && proxy_calls==3 && !proxy_last.wLeftMotorSpeed && !proxy_last.wRightMotorSpeed &&
+          proxy_index==1,"shutdown clears the same proxy slot");
+    Check(!OutputSlotsStop() && *game==Proxy && *audio==set,"both game bindings restored");
+    Check(VerificationResult("PASS"),"proxy result written");
+    return 0;
+  }
   constexpr std::uintptr_t wwise_slot_rva = edtrace::MotionSinkTargets{}.motor_wwise_slot_rva;
   auto* audio_slot = reinterpret_cast<Set*>(image + wwise_slot_rva);
   const auto alternate = Symbol<Set>(library, "MockAlternateSet");

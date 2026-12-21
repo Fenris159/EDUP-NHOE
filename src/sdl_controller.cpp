@@ -364,8 +364,8 @@ bool SdlOutput::Apply(HapticFrame frame, unsigned milliseconds) {
   }
   auto* pad = device_->pad.get();
   const bool had_triggers = (device_->motors & 12u) != 0;
-  const float initial_low = frame.low || had_triggers ? frame.low : HapticTriggerFallback(frame.left);
-  const float initial_high = frame.high || had_triggers ? frame.high : HapticTriggerFallback(frame.right);
+  const float initial_low = had_triggers ? frame.low : std::max(frame.low,HapticTriggerFallback(frame.left));
+  const float initial_high = had_triggers ? frame.high : std::max(frame.high,HapticTriggerFallback(frame.right));
   const Uint16 left_level = Level(frame.left);
   const Uint16 right_level = Level(frame.right);
   const bool zero = !milliseconds ||
@@ -376,8 +376,8 @@ bool SdlOutput::Apply(HapticFrame frame, unsigned milliseconds) {
     device_->motors &= 3u;
   }
   const bool triggers = (device_->motors & 12u) != 0;
-  const float low = frame.low || triggers ? frame.low : HapticTriggerFallback(frame.left);
-  const float high = frame.high || triggers ? frame.high : HapticTriggerFallback(frame.right);
+  const float low = triggers ? frame.low : std::max(frame.low,HapticTriggerFallback(frame.left));
+  const float high = triggers ? frame.high : std::max(frame.high,HapticTriggerFallback(frame.right));
   const bool ok = Sdl().Rumble(pad, zero ? 0u : Level(low), zero ? 0u : Level(high), zero ? 0u : milliseconds) == 0;
   if (ok) device_->vibrating = !zero;
   return ok;

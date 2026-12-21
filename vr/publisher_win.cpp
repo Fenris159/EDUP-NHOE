@@ -11,6 +11,8 @@ SOCKET socket_handle=INVALID_SOCKET;
 bool winsock=false;
 SRWLOCK lock=SRWLOCK_INIT;
 HapticFrame latest{};
+routing::PulseWindow peaks;
+std::atomic<bool> pending_stop{false};
 std::uint64_t latest_written=0;
 bool latest_known=false;
 vrbridge::RoutePolicy policy;
@@ -53,9 +55,15 @@ DWORD VrOutputStart(bool requested) noexcept {
   error.store(failure); return failure;
 }
 void VrOutputPublish(HapticFrame frame) noexcept {
-  if(!enabled.load(std::memory_order_acquire)||!accepting.load(std::memory_order_acquire)||!TryAcquireSRWLockExclusive(&lock)) return;
+  if(!enabled.load(std::memory_order_acquire)||!accepting.load(std::memory_order_acquire)) return;
+  if(!TryAcquireSRWLockExclusive(&lock)) {
+    if(!HapticNonzero(frame)) pending_stop.store(true);
+    return;
+  }
   if(!accepting.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lock); return; }
+  if(pending_stop.exchange(false)) peaks={};
   latest=HapticScale(frame,1); latest_written=GetTickCount64(); latest_known=true;
+  peaks.Record(latest,latest_written);
   ReleaseSRWLockExclusive(&lock); frames.fetch_add(1,std::memory_order_relaxed);
 }
 BOOL WINAPI VrOutputReadFrame(DWORD route,BOOL session_ready,VrBridgeFrame* output) noexcept {
@@ -69,7 +77,8 @@ BOOL WINAPI VrOutputReadFrame(DWORD route,BOOL session_ready,VrBridgeFrame* outp
   output->generation=policy.Generation();
   const bool owned=gain_ready.load(std::memory_order_acquire)&&session_ready&&policy.Owns(route,now);
   if(owned) {
-    output->frame=vrbridge::FreshFrame(latest,true,now,latest_written,latest_known);
+    if(pending_stop.exchange(false) || routing::Muted()) { peaks={}; latest_known=false; }
+    output->frame=peaks.Take(vrbridge::FreshFrame(latest,true,now,latest_written,latest_known),now);
     const auto mode=routing::context.load(std::memory_order_relaxed);
     const int gain=routing::VrActivityGain(mode);
     output->frame=HapticScale(output->frame,gain*.01f);
@@ -119,9 +128,9 @@ bool VrOutputPoll(bool gain_enabled,bool desktop_focused) noexcept {
   AcquireSRWLockExclusive(&lock);
   policy.Refresh(GetTickCount64()); PublishSelection();
   const bool ready=policy.Selected()!=0;
-  const bool can_publish=gain_enabled&&(desktop_focused||ready);
+  const bool can_publish=gain_enabled&&routing::vr_enabled.load()&&(desktop_focused||ready);
   const bool was_accepting=accepting.exchange(can_publish,std::memory_order_acq_rel);
-  if(!can_publish||!was_accepting) { latest={}; latest_known=false; }
+  if(!can_publish||!was_accepting||routing::Muted()) { latest={}; latest_known=false; peaks={}; }
   ReleaseSRWLockExclusive(&lock); return ready;
 }
 void VrOutputStop() noexcept {
@@ -129,7 +138,7 @@ void VrOutputStop() noexcept {
   accepting.store(false,std::memory_order_release); gain_ready.store(false,std::memory_order_release);
   if(socket_handle!=INVALID_SOCKET) { closesocket(socket_handle); socket_handle=INVALID_SOCKET; }
   if(winsock) { WSACleanup(); winsock=false; }
-  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; udp_peers[0]={}; udp_peers[1]={}; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
+  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; peaks={}; udp_peers[0]={}; udp_peers[1]={}; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
 }
 VrOutputStats VrOutputGetStats() noexcept {
   return {error.load(),listening.load(),polls.load(),replies.load(),frames.load(),enabled.load(),focused.load(),backend.load(),generation.load()};

@@ -1,26 +1,35 @@
-## EDUP-NHOE 0.19.6
+## EDUP-NHOE 0.20.0
 
-**Tune vibration while you play.** Save a change, switch back to Elite and feel the result without restarting the game. This release also updates the installer alongside the mod and improves Steam Controller detection.
+**Feel weapon recoil over engine rumble, follow the FSD from charge to arrival, and tune each shaker while you play.** This release improves how gamepads, flight controls, seats and shakers share short and overlapping effects.
 
-[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-x86_64.AppImage) · [Debian / Ubuntu](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/edup-nhoe-installer_0.19.6_amd64.deb) · [Portable Linux](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-linux-x86_64.tar.gz) · [Arch recipe](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-aur.tar.gz)
+[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-x86_64.AppImage) · [Debian / Ubuntu](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/edup-nhoe-installer_0.20.0_amd64.deb) · [Portable Linux](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-linux-x86_64.tar.gz) · [Arch recipe](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-aur.tar.gz)
 
-### Updating from an older installer
+### Updating
 
-Close Elite and its launcher. **Download and run or install the 0.19.6 installer once**, then choose **Installation → Update mod** if offered. Older installers could update the game files while leaving their own version behind. Check the version at the top of the installer.
+Close Elite and the Frontier launcher. In installer **0.19.6**, select **Update available** and confirm. If you have an older installer, download **0.20.0** above and choose **Installation → Update mod**. Update both the installer and the mod to use live meters, effect previews and the VR switch. Your saved tuning carries over.
 
-From 0.19.6 onward, the installer checks GitHub on launch. Click **Update available** at the bottom right to review both versions. Confirm once to update whichever components are behind. The installer reopens automatically when it updates itself. Saved tuning is preserved.
+Manual installs for [Windows](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-windows-x64.zip), [Linux/Proton](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-linux-proton-x64.zip) and [macOS/CrossOver](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-macos-crossover-x64.zip) include platform instructions. Mac support covers gamepads.
 
-Windows, AppImage and portable Linux copies need a writable location. Debian and Ubuntu use APT. Arch builds the release recipe with makepkg and installs it with pacman. System packages require a desktop authorization prompt.
+### In flight and on the ground
 
-### Live tuning on Windows and Linux/Proton
+- Short shots and impacts can survive between device polls. Recoil comes through more clearly during sustained engine vibration, and simultaneous outputs share the same start and stop decisions.
+- Added FSD charging and countdown feedback. Improved continuity through supercruise engagement, hyperspace entry, arrival and cancelled jumps.
+- Improved boost, hull and shield impacts, SRV touchdown, suspension, turret fire and collision timing. Fixed cases where a native hit could produce a second pulse.
+- Muting feedback now clears queued pulses so they cannot replay when you return. Two-motor XInput pads keep the intended recoil strength when a shot also drives a trigger.
+- Seats and shakers now receive more fuel scooping, refuelling, neutron supercharging, SRV shield, cargo scoop and Scorpion boarding effects. On foot, optional landing thumps and brief damage pings stay separate from walking, weapons and tools.
+- Improved weak effects on HF8 and JetPad, single-zone boost levels, Steam Controller refresh timing, Linux URSA MINOR output and delivery to VR and CrossOver controllers. Reduced audio buffering on Windows and Linux.
 
-- Use **Game effects → Apply** for global changes. Open the gear beside a device to adjust its motor levels.
-- Drag an individual motor slider and release it to sample the new strength for **1.5 seconds** before saving. During play, only active outputs can respond. Seat samples respect overall strength.
-- Use **Save selection** for the multi-device mix. For seats and audio shakers, choose **Apply** in the tuning window, then **Save outputs**.
-- Close Elite and its launcher before changing devices, rewiring channels or installing files.
+### Tune your rig on Windows and Linux/Proton
 
-### Steam Controller and Steam Frame
+- Open **Frequencies** in shaker tuning to set strength and tone for 11 effects. Use **Play** to hear and feel each effect through its assigned channels. Save the output first when Elite is running.
+- Check assigned effects and live output meters to see which seat or shaker is receiving a command. Look for **EDUP-NHOE shakers** in your audio mixer.
+- Save tuning during play and watch for confirmation that Elite loaded it. Close Elite to change devices or channel routing.
+- Under **Controller → VR levels**, turn off **Enable VR controller haptics** to mute NHOE on SteamVR, OpenXR and Meta while keeping your saved activity levels and other outputs.
 
-- Windows now checks the individual grip and trackpad reports even when the device advertises a larger output buffer. Windows and Linux logs include more detail about which reports were found and why an interface was skipped.
-- If rumble works in Elite but the installer shows no controller, open **Controller → Refresh** while playing. Steam Input slots visible inside Elite appear separately, with the selected slot marked. These entries are informational. Leave **Automatic** selected to follow slot 0 alongside SteamVR.
-- We replayed 120 recorded feedback levels in simulation. Gamepad and VR output matched across all samples, including 10 stops. Native hardware feedback is welcome. If detection still fails, share **installer-devices.log** and **controller-routing.log** with your connection type in a [hardware report](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose).
+### Compatibility and diagnostics
+
+If the installer test worked but Elite stayed quiet with **EDUP Next** or another compatible XInput proxy, try your existing controller selection again. NHOE can now send its own rumble and stops directly to system XInput without requiring a particular proxy version or publisher. This change adds no new DirectInput gamepad profiles.
+
+For missed or lingering effects, enable **Detailed device logging (24 hours)**, reproduce one action and share the relevant part of `feedback-timing.log` in a [hardware report](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose). Include `controller-routing.log` for detection issues.
+
+**Testing** — 1,800 simulated scenarios covered 30 events, 20 timing offsets and three output configurations. The checks compared software commands against expected timing, including the shorter on-foot seat ping. Physical response varies by hardware. Feedback on VelocityOne, 8BitDo and multi-soundcard setups is especially welcome.

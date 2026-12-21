@@ -206,9 +206,9 @@ struct Audio {
     for (unsigned i=0; i<found.size(); ++i) {
       if (!p.Matches(found[i])) continue;
       const pa_sample_spec spec{PA_SAMPLE_FLOAT32NE,48000,maps[i].channels};
-      stream = stream_new(context,"Seat effects",&spec,&maps[i]);
+      stream = stream_new(context,"EDUP-NHOE shakers",&spec,&maps[i]);
       const unsigned frame = sizeof(float)*spec.channels;
-      const pa_buffer_attr buffer{frame*2880,frame*1920,0,frame*480,UINT32_MAX};
+      const pa_buffer_attr buffer{frame*1920,frame*1440,0,frame*480,UINT32_MAX};
       return stream && stream_connect_playback(stream,found[i].path.c_str(),&buffer,
           static_cast<pa_stream_flags_t>(PA_STREAM_DONT_MOVE | PA_STREAM_NO_REMIX_CHANNELS | PA_STREAM_ADJUST_LATENCY),
           nullptr,nullptr) >= 0 && Wait([&]{ return stream_get_state(stream)==PA_STREAM_READY; });
@@ -347,15 +347,19 @@ bool Output::Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse) {
   device = nullptr;
   return false;
 }
-bool Output::Test(const Profile& p,int channel,Digest,int level) {
+bool Output::Test(const Profile& p,int channel,Digest,int level,int voice) {
   Native output;
   if (channel < 0 || channel >= static_cast<int>(p.zones.size()) || !output.Open(p)) return false;
   const auto start = Clock::now();
-  const auto duration = std::chrono::milliseconds(level < 0 ? 220 : kMotorPulseMs);
+  const auto duration = std::chrono::milliseconds(level < 0 ? 220 : PreviewDuration(voice));
   while (Clock::now()-start < duration + std::chrono::milliseconds(130)) {
     Levels levels{};
-    if (Clock::now()-start < duration) levels[channel] = p.gain*(level < 0 ? 100 : level)*.0001f;
-    if (!output.Render(p,levels)) return false;
+    HapticFrame audio{};
+    if (Clock::now()-start < duration) {
+      if (voice>=0) audio=p.Preview(voice);
+      else levels[channel] = p.gain*(level < 0 ? 100 : level)*.0001f;
+    }
+    if (!output.Render(p,levels,voice>=0 ? &audio : nullptr)) return false;
     usleep(10000);
   }
   return true;

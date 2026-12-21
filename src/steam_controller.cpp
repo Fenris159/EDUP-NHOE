@@ -1,4 +1,5 @@
 #include "edtrace/steam_controller.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -107,12 +108,12 @@ struct MotorWriter {
     for (unsigned side = 0; side < 2; ++side) {
       const auto level = HapticUnit(side ? frame.right : frame.left);
       if (!level) continue;
-      // Pulse side is reversed on 0x81. Four 4ms periods expire before the next refresh.
+      // Pulse side is reversed on 0x81. Five 4ms periods cover one refresh.
       Report pulse{0x81,static_cast<unsigned char>(side ^ 1)};
       const unsigned on = 1 + static_cast<unsigned>(level * 1499);
       Word(pulse,2,on);
       Word(pulse,4,4000-on);
-      Word(pulse,6,4);
+      Word(pulse,6,5);
       if (!device.write(pulse)) return false;
     }
     return true;
@@ -399,7 +400,9 @@ struct SteamControllerOutput::Worker {
   std::condition_variable wake;
   std::atomic<unsigned> mask{0},epoch{0},error{0};
   HapticFrame latest{};
-  Clock::time_point expires{};
+  routing::PulseWindow peaks;
+  bool pending_frame=false;
+  Clock::time_point expires{}, hold_until{};
   bool quit=false;
   std::thread thread;
 
@@ -416,6 +419,9 @@ struct SteamControllerOutput::Worker {
         continue;
       }
       latest={};
+      peaks={};
+      pending_frame=false;
+      hold_until={};
       error=0;
       mask=SteamMotorMask(id);
       ++epoch;
@@ -426,12 +432,16 @@ struct SteamControllerOutput::Worker {
       bool active=false;
       while (!quit) {
         auto now=Clock::now();
+        if (now<hold_until) { const auto deadline=hold_until; wake.wait_until(lock,deadline); continue; }
         const bool fresh=now<expires && HapticNonzero(latest);
-        if ((active && !fresh) || (fresh && (!active || now>=next))) {
-          active=fresh;
+        if (((active || pending_frame) && !fresh) || (fresh && (!active || now>=next))) {
+          pending_frame=false;
+          if (now>=expires) peaks={};
           receiver_check=now+10s;
-          const auto frame=active ? latest : HapticFrame{};
-          next=now+25ms;
+          const auto frame=peaks.Take(fresh ? latest : HapticFrame{},std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+          active=HapticNonzero(frame);
+          if (active && !fresh) hold_until=now+8ms;
+          next=now+20ms;
           lock.unlock();
           const bool ok=writer.Send(*device,frame);
           lock.lock();
@@ -482,9 +492,14 @@ bool SteamControllerOutput::Apply(HapticFrame frame, unsigned duration) {
   if (!worker_) return false;
   std::lock_guard<std::mutex> lock(worker_->mutex);
   if (!MotorMask()) return false;
-  if ((!duration || !HapticNonzero(frame)) && !HapticNonzero(worker_->latest)) return true;
+  if (duration && !HapticNonzero(frame) && !HapticNonzero(worker_->latest)) return true;
+  if (!duration || HapticNonzero(frame)) worker_->hold_until={};
   worker_->latest=duration ? frame : HapticFrame{};
-  worker_->expires=Clock::now()+std::chrono::milliseconds(std::min(duration,120u));
+  if (!duration) { worker_->peaks={}; worker_->pending_frame=false; }
+  else if (HapticNonzero(frame)) worker_->pending_frame=true;
+  const auto now=Clock::now();
+  worker_->peaks.Record(worker_->latest,std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+  worker_->expires=now+std::chrono::milliseconds(std::min(duration,120u));
   worker_->wake.notify_one();
   return true;
 }

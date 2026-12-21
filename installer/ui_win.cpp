@@ -15,6 +15,18 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 namespace nhoe {
+bool read_live(const fs::path& path,void* data,unsigned size) {
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return false;
+    DWORD bytes{};
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok=GetFileInformationByHandle(file,&info) && !info.nFileSizeHigh && info.nFileSizeLow==size &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        ReadFile(file,data,size,&bytes,nullptr) && bytes==size;
+    CloseHandle(file);
+    return ok;
+}
 namespace {
 
 struct ReleaseCom {

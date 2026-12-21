@@ -163,6 +163,7 @@ def main():
             run("output_" + mode, build / "xinput_output_verification.exe", [backend, mode], result=True)
             run("crossover_output_" + mode, build / "crossover_output_verification.exe", [backend, mode], result=True)
         run("crossover_output_alias", build / "crossover_output_verification.exe", [backend, "alias"], result=True)
+        run("output_proxy", build / "xinput_output_verification.exe", [backend, "proxy"], result=True)
         run("output_shutdown", build / "xinput_output_verification.exe", [backend, "shutdown"], result=True)
         run("crossover_output_shutdown", build / "crossover_output_verification.exe", [backend, "shutdown"], result=True)
         run("page_protection_copy_on_write", build / "page_protection_verification.exe", result=True)

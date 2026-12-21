@@ -157,8 +157,8 @@ unsigned LinuxUrsaOutput::Select(std::string_view id) {
 
 bool LinuxUrsaOutput::Apply(HapticFrame frame, unsigned milliseconds) {
   if (fd_ < 0) return false;
-  const auto level = static_cast<unsigned char>(milliseconds ? HapticUnit(frame.low) * 255 : 0);
-  if (level == level_) return true;
+  const auto level = static_cast<unsigned char>(milliseconds && HapticUnit(frame.low)>0 ? std::max(1.f,HapticUnit(frame.low)*255) : 0);
+  if (!level && !level_) return true;
   if (!Send(fd_, *model_, level)) { Close(); return false; }
   level_ = level;
   return true;

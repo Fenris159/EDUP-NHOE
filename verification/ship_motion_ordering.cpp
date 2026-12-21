@@ -1,4 +1,5 @@
 #include "edtrace/feedback_mix.hpp"
+#include "edtrace/flight_stick.hpp"
 #include "edtrace/haptics_config.hpp"
 #include "edtrace/odyssey_haptics_catalog.hpp"
 #include "edtrace/onfoot_runtime.hpp"
@@ -46,7 +47,9 @@ void Publish(edtrace::OnFootInput input) {
 void ClearSeatPeaks() {
   using namespace edtrace::routing;
   seat_grip.sample.store(0);
+  seat_onset.sample.store(0);
   seat_engine.sample.store(0);
+  seat_weapon.sample.store(0);
   seat_travel.sample.store(0);
   seat_impact.sample.store(0);
   seat_jets.sample.store(0);
@@ -133,6 +136,56 @@ void TestRuntimeParityAndSync() {
     Check(routing::context.load() == 0, "simulation enters Ship context cleanly");
   };
 
+  for (bool multi : {false,true}) {
+    HapticsConfig cfg{};
+    cfg.space_enabled=true;
+    cfg.space_strength=1;
+    seat::Profile shaker{};
+    shaker.model=seat::Custom;
+    shaker.zones="P";
+    for (auto id : {617468459u,1411114275u,4016730644u,1427199980u}) {
+      configure(cfg,true,multi);
+      QueueOnFootInput({Kind::Parameter,kGlobal,200,id,0,0,1,.8f});
+      TickOnFootFeedback(true,200,{},false,false,true);
+      routing::Mix({},last_frame,true);
+      const auto stick=multi ? routing::For("winwing-fighter-r") : last_frame;
+      Check(last_frame.low>0 && TranslateStickMotor(cfg.sticks[0].base,stick,0,20)>0 &&
+            shaker.Peak(routing::seat_effects,0)>0 && seats[0].Peak(routing::seat_effects,0)>0,
+            "local charge reaches pad, stick, seat and shaker on the same tick");
+      QueueOnFootInput({Kind::Post,kShip,220,367594288u,0,3});
+      TickOnFootFeedback(true,220,{},false,false,true);
+      Check(!HapticNonzero(last_frame) && !shaker.Peak(routing::seat_effects,0),"cancellation clears charge immediately");
+    }
+  }
+  {
+    HapticsConfig cfg{};
+    cfg.space_enabled=true;
+    cfg.space_strength=1;
+    configure(cfg,true,true);
+    QueueOnFootInput({Kind::Post,kShip,200,kShipImpactEvent,0,2});
+    TickOnFootFeedback(true,240,{},false,false,true);
+    Check(last_frame.low>.8f && routing::seat_effects.impacts>.8f,"cockpit impact starts a shared pulse");
+    TickOnFootFeedback(true,340,{},false,false,true);
+    Check(!HapticNonzero(last_frame) && !routing::seat_effects.impacts,"cockpit impact ends at 100 ms");
+    routing::seat_weapon.Record(401,.9f);
+    routing::seat_onset.Record(402,.5f,true);
+    routing::seat_grip.Record(407,0,true);
+    TickOnFootFeedback(true,420,{},false,false,true);
+    Check(routing::seat_effects.weapons>.49f && routing::seat_effects.weapons<=.5f,
+          "between-poll native weapon pulse reaches seat at the grip ceiling");
+    TickOnFootFeedback(true,440,{},false,false,true);
+    Check(!routing::seat_effects.weapons,"short native pulse is never replayed");
+    routing::seat_grip.Record(500,.2f,true);
+    TickOnFootFeedback(true,500,{},false,false,true);
+    routing::seat_weapon.Record(505,.85f);
+    routing::seat_onset.Record(506,.8f);
+    routing::seat_onset.Record(510,.2f);
+    routing::seat_grip.Record(510,.2f,true);
+    TickOnFootFeedback(true,520,{},false,false,true);
+    Check(routing::seat_effects.weapons>.79f,"weapon onset is not masked by a quieter engine between polls");
+    TickOnFootFeedback(true,540,{},false,false,true);
+    Check(!routing::seat_effects.weapons,"engine rumble cannot extend weapon recoil");
+  }
   // 1. Provenance separation: [Space] Enabled=0 with Seat ON never injects synthetic fallback into controller!
   {
     HapticsConfig cfg{};
@@ -318,6 +371,22 @@ void TestRuntimeParityAndSync() {
     for (std::size_t s = 0; s < 6; ++s) {
       Check(seat_stop[s] == 61300, "all 6 seat profiles stop SRV thrusters at exact 1.2 s parity with controller");
     }
+
+    QueueOnFootInput({Kind::Parameter,kSrv,63200,odyssey::kRtpcSrvWheelsOnGround,0,0,1,0});
+    QueueOnFootInput({Kind::Parameter,kSrv,63220,odyssey::kRtpcSrvWheelsOnGround,0,0,1,6});
+    TickOnFootFeedback(true,63220,{},true,true,true);
+    routing::Mix({},last_frame,true);
+    Check(last_frame.low>0 && routing::For("winwing-fighter-r").low>0 && routing::seat_effects.srv>0,
+          "SRV touchdown reaches controller, HOTAS and seat without a native frame");
+    TickOnFootFeedback(true,63380,{},true,true,true);
+    Check(!HapticNonzero(last_frame) && !routing::seat_effects.srv,"touchdown ends after 160 ms");
+    routing::seat_grip.Record(63400,.7f,true);
+    QueueOnFootInput({Kind::Post,kSrv,63400,597193552u,0,39});
+    TickOnFootFeedback(true,63400,{},true,true,true);
+    Check(!HapticNonzero(last_frame) && routing::seat_effects.srv>0,"native SRV impact needs no second controller pulse");
+    routing::seat_grip.Record(63420,0,true);
+    TickOnFootFeedback(true,63420,{},true,true,true);
+    Check(!HapticNonzero(last_frame),"a native stop cannot restart an SRV impact");
 
     // Rhino Mining Rig parity across controller, HOTAS, and seats
     QueueOnFootInput({Kind::Post, kSrv, 65000, odyssey::kEvMiningRigSpawned, 0, 40, 1, 0.0f, {}, 4.0f, 0.0f});

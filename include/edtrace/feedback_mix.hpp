@@ -17,11 +17,43 @@ struct EffectTrace {
   std::uint32_t event = 0;
   std::uint64_t time = 0, expires = 0, expired_holds = 0;
   float travel = 0, dynamics = 0;
+  const char* phase = "idle";
+  struct Stick { HapticFrame source{}; unsigned base=0, grip=0; bool sent=false; };
+  Stick sticks[std::size(kFlightStickModels)]{};
 };
 inline EffectTrace trace{};
+// A native pulse can start and stop between two worker polls. Deliver an
+// unseen onset once, never prolong a signal already observed by the worker.
+struct PulseWindow {
+  struct Channel {
+    float previous = 0, peak = 0;
+    std::uint64_t at = 0;
+    void Record(float value, std::uint64_t now) noexcept {
+      if (value > previous && (value >= peak || now-at > 40)) {
+        peak = value;
+        at = now;
+      }
+      previous = value;
+    }
+    float Take(float value, std::uint64_t now) noexcept {
+      const float result = now-at <= 40 ? std::max(peak,value) : value;
+      peak = 0;
+      previous = value;
+      return result;
+    }
+  } low, high, left, right;
+  void Record(HapticFrame f, std::uint64_t now) noexcept {
+    low.Record(f.low,now); high.Record(f.high,now);
+    left.Record(f.left,now); right.Record(f.right,now);
+  }
+  HapticFrame Take(HapticFrame f, std::uint64_t now) noexcept {
+    return {low.Take(f.low,now),high.Take(f.high,now),left.Take(f.left,now),right.Take(f.right,now)};
+  }
+};
 // The Motion generator identifies the effect before mixing. The Wwise grip
 // submission supplies the final ceiling after attenuation and the noise gate.
 struct SeatPeak {
+  bool consumed = false;
   std::atomic<std::uint64_t> sample{0};
   void Record(std::uint64_t now, float level, bool overwrite = false) noexcept {
     const auto value = static_cast<std::uint64_t>(HapticUnit(level) * 65535);
@@ -33,10 +65,15 @@ struct SeatPeak {
     for (;;) {
       const auto prev_time = prev >> 16;
       const auto prev_val = prev & 65535;
-      if (prev_time > now) return;
-      const auto merged = (now - prev_time < 25) ? std::max(prev_val, value) : value;
+      if (prev_time > now || (consumed && now-prev_time<25 && prev_val>value)) return;
+      const auto merged = (now/25 == prev_time/25) ? std::max(prev_val, value) : value;
       if (sample.compare_exchange_weak(prev, (now << 16) | merged, std::memory_order_relaxed)) return;
     }
+  }
+  float Take(std::uint64_t now,std::uint64_t since) noexcept {
+    const auto value=sample.exchange(0,std::memory_order_relaxed);
+    const auto time=value>>16;
+    return time>=since && time<=now+20 && now<time+40 ? (value&65535)/65535.f : 0.f;
   }
   std::uint64_t Time() const noexcept {
     return sample.load(std::memory_order_relaxed) >> 16;
@@ -47,11 +84,10 @@ struct SeatPeak {
     return time >= since && time <= now + 20 && now < time + lease ? (value & 65535) / 65535.f : 0.f;
   }
 };
-inline SeatPeak seat_grip, seat_engine, seat_travel, seat_impact, seat_jets;
+inline SeatPeak seat_grip, seat_onset{true}, seat_engine, seat_weapon{true}, seat_travel, seat_impact, seat_jets, seat_srv, seat_environment;
 inline std::atomic<bool> enabled{false};
-inline std::atomic<unsigned> stop_epoch{0};
-inline unsigned frame_epoch = 0;
 inline std::atomic<int> context{-1};
+inline std::atomic<bool> vr_enabled{true};
 inline std::array<std::atomic<int>,3> vr_activity{100,100,100};
 inline void SetVrActivity(int ship, int srv, int onfoot) noexcept {
   vr_activity[0].store(ship, std::memory_order_relaxed);
@@ -64,6 +100,7 @@ inline bool VrActivityDefault() noexcept {
          vr_activity[2].load(std::memory_order_relaxed) == 100;
 }
 inline int VrActivityGain(int mode) noexcept {
+  if (!vr_enabled.load(std::memory_order_relaxed)) return 0;
   const int ship = vr_activity[0].load(std::memory_order_relaxed);
   const int srv = vr_activity[1].load(std::memory_order_relaxed);
   const int onfoot = vr_activity[2].load(std::memory_order_relaxed);
@@ -74,32 +111,45 @@ inline std::atomic<bool> track_motors{false};
 inline HapticFrame PadOutput(HapticFrame f, unsigned mask, const MotorLevels& levels,
                              float main_gain = 1.f, float trigger_gain = 1.f) {
   const int mode = context.load(std::memory_order_relaxed);
-  const float raw_low = f.low, raw_high = f.high;
   f.low = HapticUnit(f.low * main_gain);
   f.high = HapticUnit(f.high * main_gain);
   f.left = HapticUnit(f.left * trigger_gain);
   f.right = HapticUnit(f.right * trigger_gain);
-  if (!(mask & 4) && !raw_low && main_gain > 0.f) f.low = HapticTriggerFallback(f.left);
-  if (!(mask & 8) && !raw_high && main_gain > 0.f) f.high = HapticTriggerFallback(f.right);
+  if (!(mask & 4)) f.low = std::max(f.low,HapticUnit(main_gain)*HapticTriggerFallback(f.left));
+  if (!(mask & 8)) f.high = std::max(f.high,HapticUnit(main_gain)*HapticTriggerFallback(f.right));
   return {mask & 1 ? f.low * levels.gain(mode,0) : 0.f, mask & 2 ? f.high * levels.gain(mode,1) : 0.f,
           mask & 4 ? f.left * levels.gain(mode,2) : 0.f, mask & 8 ? f.right * levels.gain(mode,3) : 0.f};
 }
-inline bool paused = false;
-inline HapticFrame categories[4]{}, frames[FeedbackRoutes::capacity]{};
+inline std::atomic<bool> paused{false}, camera_muted{false};
+inline bool Muted() noexcept { return paused.load() || camera_muted.load(); }
+inline HapticFrame categories[4]{}, frames[FeedbackRoutes::capacity]{}, supplemental{};
+// The control thread knows which quiet samples are part of a generated effect.
+inline HapticFrame FfbCue(bool direct) {
+  if (!enabled.load()) return supplemental;
+  HapticFrame cue{};
+  for (unsigned i=0;i<plan.count;++i) {
+    const auto& row=plan.rows[i];
+    if (!(direct ? IsDirectInputFfbId(row.id) : IsGameInputFfbId(row.id))) continue;
+    for (unsigned k=0;k<4;++k)
+      if (row.gain[4+k]) cue=HapticMaximum(cue,categories[k]);
+  }
+  return cue;
+}
 inline void Configure(const FeedbackRoutes& routes) {
   plan = routes;
+  supplemental={};
   context = -1;
   paused = false;
+  camera_muted = false;
   for (auto& frame : frames) frame = {};
   for (auto& frame : categories) frame = {};
   enabled.store(plan.count != 0);
 }
 inline HapticFrame For(std::string_view id) {
   const int index = plan.Find(id);
-  return index < 0 || frame_epoch != stop_epoch.load() ? HapticFrame{} : frames[index];
+  return index < 0 ? HapticFrame{} : frames[index];
 }
 inline void Mix(HapticFrame native, HapticFrame ceiling, bool ready) {
-  frame_epoch = stop_epoch.load();
   for (unsigned i=0; i<plan.count; ++i) {
     const auto* g = plan.rows[i].gain;
     const int gain = context >= 0 ? g[context] : std::min({g[0],g[1],g[2]});

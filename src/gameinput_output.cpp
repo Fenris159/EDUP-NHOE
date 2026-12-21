@@ -77,6 +77,7 @@ bool auto_rumble_allowed = true;
 std::atomic<bool> ffb_configured_atomic{false};
 std::atomic<bool> ffb_active_atomic{false};
 HapticFrame ffb_latest_frame{};
+routing::PulseWindow ffb_peaks;
 std::uint64_t ffb_frame_ms = 0;
 bool ffb_frame_known = false;
 ForceFeedbackConfig ffb_config{};
@@ -126,6 +127,7 @@ bool VrFocused() noexcept {
 void ClearFfbFrame() noexcept {
   AcquireSRWLockExclusive(&ffb_frame_lock);
   ffb_latest_frame = {};
+  ffb_peaks = {};
   ffb_frame_ms = 0;
   ffb_frame_known = false;
   ReleaseSRWLockExclusive(&ffb_frame_lock);
@@ -135,6 +137,7 @@ void RecordFfbFrame(HapticFrame frame) noexcept {
   const auto now = GetTickCount64();
   AcquireSRWLockExclusive(&ffb_frame_lock);
   ffb_latest_frame = frame;
+  ffb_peaks.Record(frame,now);
   ffb_frame_ms = now;
   ffb_frame_known = true;
   ReleaseSRWLockExclusive(&ffb_frame_lock);
@@ -327,13 +330,14 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   std::uint64_t frame_now = now;
   bool frame_known = false;
   ForceFeedbackConfig cfg{};
-  AcquireSRWLockShared(&ffb_frame_lock);
-  frame = ffb_latest_frame;
+  AcquireSRWLockExclusive(&ffb_frame_lock);
   frame_ms = ffb_frame_ms;
   frame_known = ffb_frame_known;
   cfg = ffb_config;
   frame_now = GetTickCount64();
-  ReleaseSRWLockShared(&ffb_frame_lock);
+  if (routing::Muted()) { ffb_peaks={}; ffb_latest_frame={}; }
+  frame = ffb_peaks.Take(ffb_latest_frame,frame_now);
+  ReleaseSRWLockExclusive(&ffb_frame_lock);
   cfg.SelectBase(ffb_io_device->GetVendorId(), ffb_io_device->GetProductId());
 
   if (!ffb_low_slot.effect) {
@@ -372,7 +376,7 @@ FfbPollResult ServiceGameInputFfb(gi::IGameInputDevice* candidate) noexcept {
   }
 
   const bool fresh = FfbSourceFresh(frame_known, frame_now, frame_ms);
-  const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame, cfg) : FfbSignal{};
+  const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame,cfg,routing::FfbCue(false)) : FfbSignal{};
   bool ok = true;
   if (ffb_single_effect_mode) {
     ok = UpdateFfbSlotLocked(ffb_low_slot, sig.combined_mag, sig.combined_hz, frame_now);

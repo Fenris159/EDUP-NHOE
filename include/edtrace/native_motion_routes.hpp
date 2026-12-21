@@ -76,6 +76,10 @@ inline const char* ObservedTraceParameterName(std::uint32_t parameter) noexcept 
     case 570145812u: return "player_is_humanoid_srv_ship";
     case 1497268741u: return "attachedToPlayer";
     case 103566125u: return "PlayerInsideAndEmitterAttached";
+    case 617468459u: return "hyperdrive_charge_self";
+    case 1411114275u: return "supercruise_charge_self";
+    case 4016730644u: return "hyperdrive_countdown_self";
+    case 1427199980u: return "supercruise_countdown_self";
     case 2768911319u: return "spaceship_accel_self";
     case 2658624464u: return "spaceship_accel_normalised_self";
     case 3034663837u: return "spaceship_accel_directional_normalised_self";

@@ -18,7 +18,7 @@ void GameInputCompatHidPoll() noexcept {}
 bool GameInputCompatHidReady() noexcept { return false; }
 bool GameInputCompatHidExclusivePhysicalXbox() noexcept { return false; }
 bool GameInputCompatHidProbeExclusiveXbox() noexcept { return false; }
-bool GameInputCompatHidSubmit(float, float, float, float) noexcept { return false; }
+bool GameInputCompatHidSubmit(float, float, float, float, bool) noexcept { return false; }
 void GameInputCompatHidStop() noexcept {}
 GameInputCompatHidStats GameInputCompatHidGetStats() noexcept {
   GameInputCompatHidStats value; value.error = ERROR_NOT_SUPPORTED; value.last_write_error = ERROR_NOT_SUPPORTED; return value;

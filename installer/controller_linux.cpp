@@ -88,9 +88,12 @@ ControllerTestResult test_controller(const fs::path&, std::string_view, std::str
         if (!stick.Select(target)) throw std::runtime_error("Check the WINWING connection and USB hidraw write access.");
         if (motor > 0) throw std::runtime_error("This stick has one grip motor.");
         const auto duration = motor < 0 ? 240u : edtrace::kMotorPulseMs;
-        if (!stick.Apply({edtrace::HapticUnit(gain) * (motor < 0 ? 110.f / 255.f : 1.f)}, duration))
-            throw std::runtime_error("The WINWING grip rejected the vibration test.");
-        SDL_Delay(duration);
+        const auto start = SDL_GetTicks();
+        do {
+            if (!stick.Apply({edtrace::HapticUnit(gain) * (motor < 0 ? 110.f / 255.f : 1.f)}, duration))
+                throw std::runtime_error("The WINWING grip rejected the vibration test.");
+            SDL_Delay(20);
+        } while (SDL_GetTicks()-start < duration);
         if (!stick.Apply({}, 0)) throw std::runtime_error("Could not stop the WINWING vibration test.");
         log_devices("test-sent id=" + target + " motor_mask=1", versions);
         return {std::move(target), 1};

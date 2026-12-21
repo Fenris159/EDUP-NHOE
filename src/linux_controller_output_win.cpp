@@ -39,6 +39,7 @@ struct Relay {
   SOCKET channel = INVALID_SOCKET;
   macbridge::Token token{};
   HapticFrame latest{};
+  routing::PulseWindow pulses;
   std::uint64_t latest_at = 0;
   bool latest_known = false;
   std::atomic<bool> pending_stop{false};
@@ -69,6 +70,7 @@ struct Relay {
     peer_port = 0;
     AcquireSRWLockExclusive(&state_lock);
     active = false;
+    pulses = {};
     latest = {};
     pending_stop.store(false, std::memory_order_relaxed);
     latest_at = 0;
@@ -166,8 +168,9 @@ LinuxControllerStatus Relay::Poll(bool wanted, MotorPulse sample) noexcept {
   } guard{io_lock};
   if (channel == INVALID_SOCKET) return {};
   AcquireSRWLockExclusive(&state_lock);
-  active = wanted;
+  active = wanted && (pad_id.empty() || !routing::Muted());
   if (!active) {
+    pulses = {};
     latest = {};
     latest_known = false;
   }
@@ -206,13 +209,15 @@ LinuxControllerStatus Relay::Poll(bool wanted, MotorPulse sample) noexcept {
     AcquireSRWLockExclusive(&state_lock);
     const auto frame_now = GetTickCount64();
     if (reset_frame || pending_stop.exchange(false, std::memory_order_acq_rel)) {
+      pulses = {};
       latest = {};
       latest_known = false;
     }
     if (latest_known && frame_now >= latest_at && frame_now - latest_at < macbridge::kSourceLeaseMs) {
-      frame = latest;
+      frame = pad_id.empty() ? latest : pulses.Take(latest,frame_now);
       frame_fresh = true;
     } else {
+      pulses = {};
       latest = {};
       latest_known = false;
     }
@@ -267,8 +272,9 @@ void Relay::Publish(HapticFrame frame) noexcept {
     return;
   }
   const auto now = GetTickCount64();
-  pending_stop.store(false, std::memory_order_relaxed);
-  if (active && motors_state && !output_error_state && now - last_poll_state < macbridge::kClientLeaseMs) {
+  if (pending_stop.exchange(false)) pulses={};
+  if ((active || pad_id.empty()) && motors_state && !output_error_state && now - last_poll_state < macbridge::kClientLeaseMs) {
+    if (!pad_id.empty()) pulses.Record(frame,now);
     latest = frame;
     latest_at = now;
     latest_known = true;
@@ -318,7 +324,10 @@ bool PollLinuxRoutes(const std::wstring& directory, bool active, const HapticsCo
         route.last_mix = 0;
         route.limiter = {};
       }
-      route.output.Publish({route.grip * routing::route_levels[i].gain(routing::context, 0)});
+      const float output=route.grip * routing::route_levels[i].gain(routing::context, 0);
+      route.output.Publish({output});
+      if (routing::trace.enabled && output>0)
+        routing::trace.sticks[stick-kFlightStickModels]={routing::For(id),0,static_cast<unsigned>(output*255),false};
     } else if (route.status.motors)
       route.output.Publish(routing::PadOutput(routing::For(id),route.status.motors,routing::route_levels[i]));
     route.status = route.output.Poll(active);
@@ -358,7 +367,12 @@ void TuneLinuxSeat(unsigned index, std::string profile) {
   ++relay.revision;
 }
 LinuxControllerStatus PollLinuxSeat(unsigned index, bool wanted, MotorPulse sample) noexcept {
-  return index < cushions.size() ? cushions[index].Poll(wanted,sample) : LinuxControllerStatus{};
+  if (index>=cushions.size()) return {};
+  auto& relay=cushions[index];
+  const auto sequence=relay.sequence;
+  auto status=relay.Poll(wanted,sample);
+  status.polled=sequence!=relay.sequence;
+  return status;
 }
 void PublishLinuxSeat(unsigned index, HapticFrame frame) noexcept {
   if (index < cushions.size()) cushions[index].Publish(frame);

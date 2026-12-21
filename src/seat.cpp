@@ -130,6 +130,15 @@ std::string EncodeOutputs(const std::vector<Profile>& profiles) {
   return text.empty() ? "off" : text;
 }
 
+SeatEffects PreviewEffects(int voice) {
+  SeatEffects effects{};
+  float* levels[]{&effects.engine,&effects.weapons,&effects.equipment,&effects.impacts,
+                  &effects.srv,&effects.turret,&effects.landing,&effects.hit,
+                  &effects.boost,&effects.travel,&effects.shields};
+  if (voice>=0 && voice<voices) *levels[voice]=1.f;
+  return effects;
+}
+
 // Eleven event amplitudes and a combined activity/hit byte fit in the four
 // normalized relay floats. Each component carries three exactly representable bytes.
 HapticFrame Profile::AudioFrame(const SeatEffects& e,int mode) const {
@@ -154,6 +163,7 @@ HapticFrame Profile::AudioFrame(const SeatEffects& e,int mode) const {
   for (int i=0;i<voices;++i) {
     const int percent=i==10 ? shield_gain : i==9 ? travel_gain : i==8 ? boost_gain : strength[i];
     data[i]=static_cast<unsigned>(std::lround(HapticUnit(levels[i])*percent*2.55f));
+    if (!data[i] && percent && levels[i]>0) data[i]=1;
     active |= data[i]!=0;
   }
   if (!active) return {};
@@ -184,7 +194,7 @@ static float AudioTargets(const Profile& p,HapticFrame audio,std::array<Levels,v
       if (!data[i] || !(p.events[c] & (1<<i))) continue;
       if (i==6 && zone=='B') continue;
       if (i==7 && (c!=(data[11]>>2) || (zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos))) continue;
-      const float level=data[i]/255.f*gain*(i==8 && zone=='P' ? .45f : 1.f);
+      const float level=data[i]/255.f*gain*(i==8 && zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos ? .45f : 1.f);
       targets[i][c]=level;
       sum+=level;
       peak=std::max(peak,level);
@@ -196,10 +206,13 @@ static float AudioTargets(const Profile& p,HapticFrame audio,std::array<Levels,v
   return maximum;
 }
 
-float Profile::Peak(const SeatEffects& e,int mode) const {
+float Profile::Peak(const SeatEffects& e,int mode,std::uint32_t* voices_active) const {
   if (IsAudio(model)) {
     std::array<Levels,voices> targets{};
-    return AudioTargets(*this,AudioFrame(e,mode),targets);
+    const float peak=AudioTargets(*this,AudioFrame(e,mode),targets);
+    if (voices_active) for (int i=0;i<voices;++i)
+      if (std::any_of(targets[i].begin(),targets[i].end(),[](float v){return v>0;})) *voices_active|=1u<<i;
+    return peak;
   }
   const auto levels=Channels(Mix(e,mode));
   return *std::max_element(levels.begin(),levels.end());
@@ -250,7 +263,7 @@ HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
   float pan = 0, back = 0, hit = 0, index = 0;
   if (mode == 0 && ship) {
     pan = back = std::max({level(0,e.engine),level(1,e.weapons),level(2,e.equipment),level(3,std::max(e.impacts,e.shields))});
-    pan = std::max(pan, level(0,e.boost)*.45f);
+    pan = std::max(pan, level(0,e.boost)*(zones.find_first_of("BA")==zones.npos ? 1.f : .45f));
     back = std::max(back, level(0,e.boost));
   } else if (mode == 1 && srv) {
     pan = back = std::max(level(4,e.srv),level(5,e.turret));
@@ -279,6 +292,8 @@ Levels Profile::Channels(HapticFrame mix) const {
     float value = z == 'P' ? mix.low : z == 'B' ? mix.high : std::max(mix.low,mix.high);
     if (mix.left > 0 && i == static_cast<unsigned>(std::lround(mix.right*8))) value = std::max(value, mix.left);
     levels[i] = HapticUnit(value)*gain*.01f*motors.gain(mode,i);
+    // A routed HF8 event needs at least one whole percent on the serial link.
+    if (model==HF8 && levels[i]>0) levels[i]=std::max(.01f,levels[i]);
   }
   return levels;
 }
@@ -288,7 +303,7 @@ std::array<unsigned char,9> JetPadReport(const Levels& levels) {
   // Left/right pairs from pan to upper back. Leave both service bytes zero.
   std::uint32_t words[2]{};
   for (unsigned i=0;i<6;++i)
-    words[i/4] |= static_cast<std::uint32_t>(std::lround(HapticUnit(levels[i])*255)) << (8*(i%4));
+    words[i/4] |= static_cast<std::uint32_t>(std::max(levels[i]>0 ? 1L : 0L,std::lround(HapticUnit(levels[i])*255))) << (8*(i%4));
   constexpr std::uint32_t constants[]{0x9f3be6c9,0x4502ab6f,0x80944295,0xe0f578ec,
                                       0x1907fa1f,0x439e493a,0x6401749d,0x99447f2b};
   for (unsigned i=0;i<64;++i) {

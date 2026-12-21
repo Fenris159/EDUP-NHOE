@@ -2,6 +2,7 @@
 #include "edtrace/controller_choice.hpp"
 #include <windows.h>
 #include <audioclient.h>
+#include <audiopolicy.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
@@ -181,7 +182,7 @@ struct Shaker {
   ComPtr<IAudioClient> client;
   ComPtr<IAudioRenderClient> render;
   WAVEFORMATEX* format = nullptr;
-  UINT32 capacity = 0;
+  UINT32 capacity = 0, target = 0;
   Tone tone;
   ~Shaker() {
     if (render) client->Stop();
@@ -236,14 +237,24 @@ struct Shaker {
     return result;
   }
   bool Open(const Device& d) {
+    static constexpr GUID shaker_session{0xee95d9bb,0x1bd5,0x4b63,{0x85,0x7f,0xbb,0xdf,0x2d,0xb7,0x14,0x3c}};
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDevice> device;
     const bool opened = SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
            SUCCEEDED(devices->GetDevice(d.path.c_str(), &device)) && Inspect(device.Get()).empty() &&
            format->nChannels == d.channels && Layout()==d.layout &&
-           SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000, 0, format, nullptr)) &&
+           SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000, 0, format, &shaker_session)) &&
            SUCCEEDED(client->GetBufferSize(&capacity)) &&
            SUCCEEDED(client->GetService(IID_PPV_ARGS(&render))) && SUCCEEDED(client->Start());
+    if (opened) {
+      REFERENCE_TIME period=0;
+      if (FAILED(client->GetDevicePeriod(&period,nullptr))) period=200000;
+      const auto frames=static_cast<UINT32>((period*format->nSamplesPerSec+9999999)/10000000);
+      target=std::min(capacity,std::max<UINT32>(format->nSamplesPerSec/50,frames*2));
+      ComPtr<IAudioSessionControl> session;
+      if (SUCCEEDED(client->GetService(IID_PPV_ARGS(&session))))
+        session->SetDisplayName(L"EDUP-NHOE shakers",nullptr);
+    }
     if (opened && valid_bits) samples.resize(capacity*format->nChannels);
     return opened;
   }
@@ -251,8 +262,8 @@ struct Shaker {
     if (!test && format->nChannels != p.zones.size()) return false;
     UINT32 queued = 0;
     if (FAILED(client->GetCurrentPadding(&queued))) return false;
-    if (queued >= capacity) return true;
-    const auto frames = capacity - queued;
+    if (queued >= target) return true;
+    const auto frames = target - queued;
     BYTE* data = nullptr;
     if (FAILED(render->GetBuffer(frames, &data))) return false;
     auto* out = valid_bits ? samples.data() : reinterpret_cast<float*>(data);
@@ -412,7 +423,7 @@ std::vector<Device> Devices(int model, Digest hash, bool shared, AudioScan* scan
   return model == Off ? std::vector<Device>{} : AudioDevices(shared,scan);
 }
 
-bool Output::Run(Profile& p, int test, Digest hash, int level) {
+bool Output::Run(Profile& p, int test, Digest hash, int level, int voice) {
   Apartment apartment;
   const auto devices = Devices(p.model, hash,p.shared);
   const auto d = std::find_if(devices.begin(), devices.end(), [&](const Device& item) {
@@ -432,9 +443,12 @@ bool Output::Run(Profile& p, int test, Digest hash, int level) {
     const auto now = GetTickCount64();
     int sample_hz = 0;
     if (test >= 0) {
-      const unsigned duration = level < 0 ? 220 : kMotorPulseMs;
+      const unsigned duration = level < 0 ? 220 : PreviewDuration(voice);
       if (now-start >= duration+100) break;
-      if (now-start < duration) levels[test] = p.gain*(level < 0 ? 100 : level)*.0001f;
+      if (now-start < duration) {
+        if (voice>=0) audio=p.Preview(voice);
+        else levels[test] = p.gain*(level < 0 ? 100 : level)*.0001f;
+      }
     } else {
       std::lock_guard<std::mutex> guard(lock);
       if (pending.model) {
@@ -442,16 +456,18 @@ bool Output::Run(Profile& p, int test, Digest hash, int level) {
         pending={};
       }
       if (now <= updated+100) {
+        const auto& fx=window.start && now<=window.start+40 ? window.peak : current;
         if (sample.level) {
           levels[sample.motor]=sample.SeatGain();
           sample_hz=sample.hz;
-        } else if (IsAudio(p.model)) audio=p.AudioFrame(current,mode);
-        else levels = p.Channels(p.Mix(current, mode));
+        } else if (IsAudio(p.model)) audio=p.AudioFrame(fx,mode);
+        else levels = p.Channels(p.Mix(fx, mode));
+        window={};
       }
     }
     if (!(usb ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
-          shaker.Render(p,levels,audio,test>=0 ? p.hz : sample_hz))) return false;
-    Sleep(IsAudio(p.model) ? 10 : 20);
+          shaker.Render(p,levels,audio,test>=0 && voice<0 ? p.hz : sample_hz))) return false;
+    Sleep(IsAudio(p.model) ? 5 : 20);
   }
   return true;
 }
@@ -477,18 +493,22 @@ void Output::Tune(const Profile& profile) {
 void Output::Stop() {
   stop = true;
   if (worker.joinable()) worker.join();
+  window={};
+  updated=0;
   connected = false;
 }
 void Output::Submit(const SeatEffects& effects, int context, std::uint64_t now, MotorPulse pulse) {
   std::lock_guard<std::mutex> guard(lock);
+  if (pulse.level || context<0) window={};
+  else window.Record(effects,context,now);
   current = effects;
   sample = pulse;
   mode = context;
   updated = now;
 }
-bool Output::Test(const Profile& p, int channel, Digest hash, int level) {
+bool Output::Test(const Profile& p, int channel, Digest hash, int level, int voice) {
   auto test=p;
-  return channel >= 0 && channel < static_cast<int>(p.zones.size()) && Run(test,channel,hash,level);
+  return channel >= 0 && channel < static_cast<int>(p.zones.size()) && Run(test,channel,hash,level,voice);
 }
 Output::~Output() {
   Stop();

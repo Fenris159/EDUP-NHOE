@@ -82,7 +82,7 @@ std::atomic<std::uint8_t> trigger_swap_mask{0};
 std::atomic<bool> trigger_bindings_loaded{false};
 std::atomic<DWORD> output_restore_error{ERROR_SUCCESS};
 #ifndef ED_CROSSOVER_COMPAT
-bool edup_next = false;
+std::atomic<const char*> output_routing{"xinput-detour"};
 std::atomic<unsigned> steam_motors{0};
 #endif
 #ifdef ED_VR_HAPTICS_MIRROR
@@ -137,17 +137,28 @@ std::string Hash(const std::wstring& path) {
   CloseHandle(file); return result;
 }
 #ifndef ED_CROSSOVER_COMPAT
-bool IsEdupNext(const std::wstring& directory, HMODULE named, HMODULE system, MotorBackend imported) {
-  const auto path = directory + L"\\XINPUT9_1_0.dll";
+const char* ProxyRouting(const std::wstring& path, HMODULE named, HMODULE system, MotorBackend imported,
+                         std::string& diagnostic) {
   const auto local = GetModuleHandleW(path.c_str());
-  if (!local || local == system || (named != local && named != system) ||
-      !imported || imported != Symbol<MotorBackend>(local, "XInputSetState") ||
-      !GetProcAddress(local, "edo_HostState")) return false;
+  const auto reject = [&](const char* reason) -> const char* {
+    diagnostic += " xinput_provider=unrecognized proxy_error=";
+    diagnostic += reason;
+    return nullptr;
+  };
+  if (!local || local == system || (named != local && named != system)) return reject("module");
+  if (!imported || imported != Symbol<MotorBackend>(local, "XInputSetState")) return reject("motor-export");
+  MEMORY_BASIC_INFORMATION memory{};
+  if (!VirtualQuery(reinterpret_cast<const void*>(imported), &memory, sizeof(memory)) ||
+      memory.AllocationBase != local || memory.Type != MEM_IMAGE || memory.State != MEM_COMMIT ||
+      (memory.Protect & PAGE_GUARD) ||
+      !(memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+    return reject("motor-address");
 
-  // Check the signed publisher once at startup, without network access or prompts.
+  // Publisher and product identify the proxy for diagnostics only.
   WINTRUST_FILE_INFO file{};
   file.cbStruct = sizeof(file);
-  file.pcwszFilePath = path.c_str();
+  const auto local_path = Path(local);
+  file.pcwszFilePath = (local_path.empty() ? path : local_path).c_str();
   WINTRUST_DATA trust{};
   trust.cbStruct = sizeof(trust);
   trust.dwUIChoice = WTD_UI_NONE;
@@ -171,11 +182,15 @@ bool IsEdupNext(const std::wstring& directory, HMODULE named, HMODULE system, Mo
   }
 #ifdef EDUP_NEXT_DEV_SHA256
   if (status == TRUST_E_NOSIGNATURE && GetProcAddress(local, "edo_XInputReady"))
-    recognized = Hash(Path(local)) == EDUP_NEXT_DEV_SHA256;
+    recognized = Hash(local_path) == EDUP_NEXT_DEV_SHA256;
 #endif
   trust.dwStateAction = WTD_STATEACTION_CLOSE;
   WinVerifyTrust(nullptr, &policy, &trust);
-  return recognized;
+  const bool marker = GetProcAddress(local, "edo_HostState") != nullptr;
+  const bool next = marker && recognized;
+  diagnostic += next ? " xinput_provider=edup-next" : " xinput_provider=local-proxy";
+  diagnostic += " xinput_trust_status=" + std::to_string(status) + " edup_marker=" + std::to_string(marker);
+  return next ? "edup-next-game-slots" : "proxy-game-slots";
 }
 #endif
 template <typename T> bool Read(std::uintptr_t address, T& value) noexcept {
@@ -195,7 +210,7 @@ void PollMotorPulse(const std::wstring& path, std::uint64_t now, bool check) {
   GetSystemTimeAsFileTime(&clock);
   const auto ticks = [](FILETIME t) { return (std::uint64_t(t.dwHighDateTime)<<32) | t.dwLowDateTime; };
   MotorPulse pulse{};
-  char id[kControllerIdCapacity];
+  char id[kControllerIdCapacity+6];
   DWORD n = 0;
   if (GetFileTime(file,nullptr,nullptr,&stamp) &&
       (ticks(clock) >= ticks(stamp) ? ticks(clock)-ticks(stamp) < 10000000 : ticks(stamp)-ticks(clock) < 20000000) &&
@@ -205,7 +220,7 @@ void PollMotorPulse(const std::wstring& path, std::uint64_t now, bool check) {
     if (SetFileInformationByHandle(file,FileDispositionInfo,&consumed,sizeof(consumed))) {
       routing::pulse_id.assign(id,n);
       routing::pulse=pulse;
-      until=now+kMotorPulseMs;
+      until=now+(routing::pulse_id.rfind("voice:",0)==0 ? seat::PreviewDuration(pulse.level-1) : kMotorPulseMs);
       if (!pulse.level) routing::pulse_id.clear();
     }
   }
@@ -217,6 +232,7 @@ struct ConfigFileStamp {
   bool exists = false;
   DWORD size_low = 0, size_high = 0;
   FILETIME write_time{};
+  std::uint32_t tag=0;
 };
 enum class ConfigLoadStatus { Unchanged, Loaded, Missing, TransientFailure };
 ConfigLoadStatus LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp& stamp,
@@ -290,6 +306,9 @@ ConfigLoadStatus LoadHapticsConfigFile(const std::wstring& path, ConfigFileStamp
     }
     stamp = {true, info.nFileSizeLow, info.nFileSizeHigh, info.ftLastWriteTime};
     config = ParseHapticsConfigIni(contents.data(), contents.size());
+#ifndef ED_CROSSOVER_COMPAT
+    stamp.tag=seat::LiveLevels::Tag(contents);
+#endif
     return ConfigLoadStatus::Loaded;
   } catch (...) {
     return ConfigLoadStatus::TransientFailure;
@@ -378,7 +397,7 @@ void SaveStatus() noexcept {
       ",\"macos_controller_count\":" + std::to_string(mac.controllers) +
       ",\"macos_motor_mask\":" + std::to_string(mac.motors) +
 #else
-      ",\"platform_profile\":\"standard\",\"output_routing\":\"" + (edup_next ? "edup-next-game-slots" : "xinput-detour") + "\"" +
+      ",\"platform_profile\":\"standard\",\"output_routing\":\"" + output_routing.load() + "\"" +
 #endif
       ",\"headroom\":" + std::to_string(s.headroom) + ",\"gain_enabled\":" + std::to_string(s.gain_enabled) +
       ",\"natural_gain_root_seen\":" + std::to_string(NaturalRestorationGetStatus().root_seen) +
@@ -493,8 +512,9 @@ struct ControllerRoutingLog {
   unsigned seat_outputs = 0, seat_connected_count = 0;
   bool steam_selected = false;
   unsigned steam_errors[FeedbackRoutes::capacity]{}, steam_masks[FeedbackRoutes::capacity]{};
-  unsigned outputs = 0;
-  std::uint64_t active_since = 0, last_sample = 0;
+  unsigned outputs = 0, effects = 0;
+  const char* phase = "idle";
+  std::uint64_t active_since = 0, last_sample = 0, last_event = 0;
 };
 
 const char* HidRoutingState(const GameInputCompatStats& compat, const GameInputCompatHidStats& hid) noexcept {
@@ -631,7 +651,6 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
                  " seat_connected_count=" + std::to_string(log.seat_connected_count);
     }
 #ifndef ED_CROSSOVER_COMPAT
-    if (edup_next) entry += " xinput_provider=edup-next";
     entry += FlightStickDiagnostics();
     if (routing::enabled.load()) {
       entry += " routes=" + std::to_string(routing::plan.count);
@@ -667,8 +686,43 @@ void SaveControllerRouting(ControllerRoutingLog& log, unsigned slot_mask, bool d
 }
 
 #ifndef ED_CROSSOVER_COMPAT
+struct LiveMeter {
+  HANDLE file=INVALID_HANDLE_VALUE;
+  seat::LiveLevels levels{};
+  ~LiveMeter() { if (file!=INVALID_HANDLE_VALUE) CloseHandle(file); }
+  void Open(const std::wstring& path) {
+    const auto create=[&] {
+      return CreateFileW(path.c_str(),GENERIC_WRITE|DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,
+          nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+    };
+    file=create();
+    if (file!=INVALID_HANDLE_VALUE || GetLastError()!=ERROR_FILE_EXISTS) return;
+    HANDLE stale=CreateFileW(path.c_str(),GENERIC_READ|DELETE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (stale==INVALID_HANDLE_VALUE) return;
+    BY_HANDLE_FILE_INFORMATION info{};
+    seat::LiveLevels previous{};
+    DWORD bytes=0;
+    FILE_DISPOSITION_INFO remove{TRUE};
+    const bool cleared=GetFileInformationByHandle(stale,&info) && info.nNumberOfLinks==1 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) &&
+        !info.nFileSizeHigh && info.nFileSizeLow==sizeof(previous) &&
+        ReadFile(stale,&previous,sizeof(previous),&bytes,nullptr) && bytes==sizeof(previous) && previous.Valid() && SetFileInformationByHandle(stale,FileDispositionInfo,&remove,sizeof(remove));
+    CloseHandle(stale);
+    if (cleared) file=create();
+  }
+  void Publish(std::uint32_t tag) {
+    if (file==INVALID_HANDLE_VALUE) return;
+    levels.config=tag;
+    levels.commit=++levels.serial;
+    DWORD bytes{};
+    SetFilePointer(file,0,nullptr,FILE_BEGIN);
+    WriteFile(file,&levels,sizeof(levels),&bytes,nullptr);
+    levels.outputs={};
+  }
+};
 struct SeatRoute {
   seat::Output output;
+  seat::EffectWindow window;
   std::uint64_t retry = 0;
   unsigned attempts = 0;
   bool running = false, connected = false;
@@ -682,14 +736,24 @@ void LogFeedback(ControllerRoutingLog& log, const std::vector<seat::Profile>& pr
   }
   const auto peak = [](HapticFrame f) { return std::max({f.low,f.high,f.left,f.right}); };
   const auto mix = XInputOutputLastMix();
-  const unsigned outputs = (HapticNonzero(mix) ? 1u : 0u) | (seat_level > 0 ? 2u : 0u);
-  if (outputs == log.outputs && (!outputs || now-log.last_sample < 250)) return;
+  unsigned outputs = (HapticNonzero(mix) ? 1u : 0u) | (seat_level > 0 ? 2u : 0u);
+  for (const auto& stick:trace.sticks) if (stick.base || stick.grip) outputs|=4;
+  unsigned effects=0;
+  for (float v:{e.engine_only,e.boost,e.travel,e.weapons,e.impacts,e.shields,e.equipment,e.srv,e.turret,e.landing,e.hit})
+    effects=effects*2+(v>0);
+  const bool new_event=trace.time!=log.last_event && now-log.last_sample>=40;
+  if (!new_event && outputs==log.outputs && effects==log.effects && trace.phase==log.phase &&
+      (!outputs || now-log.last_sample<250)) return;
+  log.last_event=trace.time;
+  log.effects=effects;
+  log.phase=trace.phase;
   if (!log.outputs) log.active_since = now;
   const auto duration = now-log.active_since;
   const auto value = [](float x) { return std::to_string(std::lround(x*1000)); };
   std::string line = "ms=" + std::to_string(now-log.started) + " feedback=" +
-      (!outputs ? "stop" : !log.outputs ? "start" : duration >= 5000 ? "sustained" : "active") +
+      (!outputs ? (log.outputs ? "stop" : "quiet") : !log.outputs ? "start" : duration >= 5000 ? "sustained" : "active") +
       " duration_ms=" + std::to_string(duration) + " context=" + std::to_string(routing::context.load()) +
+      " phase=" + trace.phase + " event_ms=" + std::to_string(trace.time>=log.started ? trace.time-log.started : 0) +
       " last_wwise_id=" + std::to_string(trace.event) +
       " age_ms=" + (trace.time && now >= trace.time ? std::to_string(now-trace.time) : "unknown") +
       " remaining_ms=" + std::to_string(trace.expires > now ? trace.expires-now : 0) +
@@ -700,10 +764,39 @@ void LogFeedback(ControllerRoutingLog& log, const std::vector<seat::Profile>& pr
       " weapons=" + value(e.weapons) + " equipment=" + value(e.equipment) +
       " srv=" + value(e.srv) + " turret=" + value(e.turret) +
       " landing=" + value(e.landing) + " hit=" + value(e.hit);
+  if (routing::enabled.load()) {
+    line += " movement="+value(peak(routing::categories[0]))+" recoil="+value(peak(routing::categories[1]))+
+            " impact="+value(peak(routing::categories[2]))+" other="+value(peak(routing::categories[3]));
+  }
   for (unsigned i=0; i<routing::plan.count; ++i)
     line += " route" + std::to_string(i+1) + "=" + value(peak(routing::For(routing::plan.rows[i].id)));
-  for (unsigned i=0;i<seats.size();++i)
-    line += " seat" + std::to_string(i+1) + (seats[i].connected ? "=online" : "=offline");
+  line += " mix_channels=" + value(mix.low)+","+value(mix.high)+","+value(mix.left)+","+value(mix.right);
+  if (!outputs) line += routing::paused ? " stop_reason=paused" : XInputOutputCameraMuted() ?
+      " stop_reason=camera" : !seat_ready && !XInputOutputGetStats().ready ?
+      " stop_reason=not-ready" : " stop_reason=quiet";
+  for (unsigned i=0;i<std::size(trace.sticks);++i) {
+    const auto& s=trace.sticks[i];
+    if (!s.sent && !HapticNonzero(s.source)) continue;
+    line += " stick="+std::string(kFlightStickModels[i].id)+" input="+value(peak(s.source))+
+            " base_byte="+std::to_string(s.base)+" grip_byte="+std::to_string(s.grip)+
+            (s.sent ? " sent=1" : log.wine && IsLinuxControllerId(routing::plan.rows[0].id) ? " relay=requested" : " sent=0");
+  }
+  for (unsigned i=0;i<seats.size();++i) {
+    const auto& p=profiles[i];
+    line += " seat"+std::to_string(i+1)+(seats[i].connected ? "=online" : "=offline");
+    std::uint32_t mask=0;
+    const float level=p.Peak(e,seats[i].connected && seat_ready && !routing::paused ? routing::context.load() : -1,&mask);
+    line += " endpoint="+std::to_string(seat::LiveLevels::Tag(p.id))+" peak="+value(level);
+    if (seat::IsAudio(p.model)) {
+      line+=" layout="+p.layout+" hz=";
+      constexpr const char* names[]{"engine","weapons","equipment","hull","srv","turret","landing","hit","boost","travel","shields"};
+      for (int v=0;v<seat::voices;++v) if (mask&(1u<<v)) {
+        line+=std::string(names[v])+":"+std::to_string(p.tones[v] ? p.tones[v] : p.hz);
+        if (v==9 && p.sweep) line+="->"+std::to_string(p.sweep);
+        line+=",";
+      }
+    }
+  }
   AppendDeviceLog(log_directory + L"\\feedback-timing.log",
                   "EDUP-NHOE feedback timing build=" EDUP_BUILD_IDENTITY "\n", line + "\n");
   log.outputs = outputs;
@@ -823,6 +916,8 @@ DWORD WINAPI Run(void*) noexcept {
     controller_log.seat_outputs = static_cast<unsigned>(profiles.size());
     routing::seat_enabled = !profiles.empty();
     const bool multi = routing::enabled.load();
+    LiveMeter meter;
+    meter.Open(directory+L"\\nhoe.live");
     const auto pulse_path = directory + L"\\nhoe.motor-pulse";
     const auto reload_outputs = [&](bool seats_active) {
       for (unsigned i=0;i<routing::plan.count;++i) {
@@ -868,6 +963,7 @@ DWORD WINAPI Run(void*) noexcept {
     }
     const auto reload_motor_tuning = [&]() {
 #ifdef ED_VR_HAPTICS_MIRROR
+      routing::vr_enabled = read_ini_percent(L"VR",L"EnableHaptics",1)!=0;
       routing::SetVrActivity(read_ini_percent(L"VR",L"Ship",100),read_ini_percent(L"VR",L"Srv",100),
                              read_ini_percent(L"VR",L"OnFoot",100));
 #endif
@@ -968,14 +1064,13 @@ DWORD WINAPI Run(void*) noexcept {
 #else
     MotorBackend imported = nullptr;
     if (!named || !Read(image + targets.motor_import_slot_rva, imported)) throw DWORD(ERROR_INVALID_FUNCTION);
-    if (imported != set || Symbol<MotorBackend>(named, "XInputSetState") != set) {
-      if (_wcsicmp(xinput_dll_w.c_str(), L"xinput9_1_0.dll") || !IsEdupNext(directory, named, library, imported)) {
-        controller_log.selection += " xinput_provider=unrecognized";
-        throw DWORD(ERROR_INVALID_FUNCTION);
-      }
-      edup_next = true;
+    const bool proxy = imported != set || Symbol<MotorBackend>(named, "XInputSetState") != set;
+    if (proxy) {
+      const auto route = ProxyRouting(directory + L"\\" + xinput_dll_w, named, library, imported, controller_log.selection);
+      if (!route) throw DWORD(ERROR_INVALID_FUNCTION);
+      output_routing.store(route);
     }
-    result = XInputOutputStart(imported, image, size, true, edup_next ? set : nullptr, &targets.motor_returns,
+    result = XInputOutputStart(imported, image, size, true, proxy ? set : nullptr, &targets.motor_returns,
                                targets.motor_import_slot_rva, targets.sink.motor_wwise_slot_rva);
 #endif
     if (result) throw result;
@@ -1175,8 +1270,10 @@ DWORD WINAPI Run(void*) noexcept {
       if (!control_ticks) {
         const bool detailed = DetailedDeviceLogging(parent);
         if (routing::trace.enabled != detailed) {
-          routing::trace = {detailed};
-          controller_log.outputs = 0;
+          routing::trace = routing::EffectTrace{};
+          routing::trace.enabled = detailed;
+          controller_log.outputs = controller_log.effects = 0;
+          controller_log.last_event = 0;
         }
       }
 #endif
@@ -1198,11 +1295,25 @@ DWORD WINAPI Run(void*) noexcept {
           const auto& p = profiles[i];
           const auto sample = routing::Pulsing(p.id) && !p.muted && routing::pulse.master &&
               routing::pulse.motor < p.zones.size() && p.zones[routing::pulse.motor]!='X' ? routing::pulse : MotorPulse{};
-          if (!p.Linux()) route.output.Submit(routing::seat_effects,context,now,sample);
+          const bool preview = seat::IsAudio(p.model) && !p.muted && routing::pulse.level &&
+              routing::pulse.level<=seat::voices && !routing::pulse_id.empty() && routing::Pulsing("voice:"+p.id);
+          const int voice = routing::pulse.level-1;
+          const auto effects = preview ? seat::PreviewEffects(voice) : routing::seat_effects;
+          const bool wanted=preview || (seat_focused && !routing::paused);
+          const int mode = preview ? seat::PreviewMode(voice) : wanted ? context : -1;
+          auto& level=meter.levels.outputs[i];
+          level.id=seat::LiveLevels::Tag(p.id);
+          level.connected=route.connected;
+          if (route.connected) {
+            const auto peak=sample.level ? sample.SeatGain() : p.Peak(effects,mode,&level.effects);
+            level.peak=std::max(level.peak,static_cast<std::uint32_t>(std::lround(peak*1000)));
+          }
+          if (!p.Linux()) route.output.Submit(effects,mode,now,sample);
           else if (route.running) {
-            PublishLinuxSeat(i,seat::IsAudio(p.model) ? p.AudioFrame(routing::seat_effects,context)
-                                                       : p.Mix(routing::seat_effects,context));
-            const auto status = PollLinuxSeat(i,seat_focused && !routing::paused,sample);
+            const auto fx=route.window.Record(effects,mode,now);
+            PublishLinuxSeat(i,seat::IsAudio(p.model) ? p.AudioFrame(fx,mode) : p.Mix(fx,mode));
+            const auto status = PollLinuxSeat(i,wanted,sample);
+            if (status.polled || !wanted || sample.level || status.timed_out) route.window={};
             if (status.polled) route.attempts = 0;
             route.connected = status.motors != 0;
             if (status.timed_out) {
@@ -1212,6 +1323,7 @@ DWORD WINAPI Run(void*) noexcept {
           }
         }
       }
+      if (!(control_ticks%5)) meter.Publish(config_stamp.tag);
       if (multi) {
         XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
         if (linux_multi) {
@@ -1247,10 +1359,11 @@ DWORD WINAPI Run(void*) noexcept {
             if (mask) steam[i].Apply(routing::PadOutput(routing::For(id),mask,routing::route_levels[i]), active ? 100 : 0);
           } else {
             XInputOutputRefreshSteam(active ? &steam[i] : nullptr);
+            if (mask && !active) steam[i].Apply({},0);
           }
         }
       }
-      if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct());
+      if (flight_stick) FlightStickPoll(*flight_stick, gain.enabled && output_bound && haptic_focused, config, DInputFfbProduct(), XInputOutputCameraMuted());
       if (routing::trace.enabled) LogFeedback(controller_log,profiles,seats,seat_ready,now);
 #endif
 #ifdef ED_CROSSOVER_COMPAT

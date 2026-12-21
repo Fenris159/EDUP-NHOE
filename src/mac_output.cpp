@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <bcrypt.h>
 #include "edtrace/mac_output.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/mac_haptics.hpp"
 #include <array>
 #include <atomic>
@@ -13,6 +14,7 @@ bool winsock=false,closing=false;
 macbridge::Token token{};
 macbridge::Route route;
 HapticFrame latest{};
+routing::PulseWindow peaks;
 bool latest_known=false,peer_known=false;
 std::uint64_t latest_at=0,last_sequence=0;
 sockaddr_in peer{};
@@ -121,10 +123,11 @@ void PollLocked() noexcept {
     peer=source;peer_known=true;last_sequence=message.sequence;++stats.polls;
     stats.controllers=message.controllers;stats.motors=message.motors;stats.client_error=message.error;
     const auto now=clock_now();relaunch.ObservePoll(now);route.Observe(message,now);SnapshotRoute();
-    if(pending_stop.exchange(false,std::memory_order_acq_rel)) { latest={};latest_known=false; }
+    if(pending_stop.exchange(false,std::memory_order_acq_rel) || routing::Muted()) { latest={};latest_known=false;peaks={}; }
     macbridge::Message reply{};reply.kind=closing?macbridge::Kind::Stop:macbridge::Kind::Frame;
     reply.token=token;reply.sequence=message.sequence;reply.generation=route.Generation();reply.active=!closing&&route.Active();
-    if(reply.active&&latest_known&&now>=latest_at&&now-latest_at<macbridge::kSourceLeaseMs) reply.frame=latest;
+    if(reply.active&&latest_known&&now>=latest_at&&now-latest_at<macbridge::kSourceLeaseMs) reply.frame=peaks.Take(latest,now);
+    else peaks={};
     const auto packet=macbridge::Encode(reply);
     if(sendto(channel,reinterpret_cast<const char*>(packet.data()),packet.size(),0,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer))!=static_cast<int>(packet.size()))
       stats.error=WSAGetLastError();
@@ -166,7 +169,7 @@ void MacOutputPoll() noexcept {
   if(!closing&&(stats.launched||stats.relaunches!=0)&&channel!=INVALID_SOCKET&&relaunch.Take(now)) {
     if(GenerateToken(key)) {
       // Select expires the old lease under the output mixer's handoff lock.
-      latest={};latest_known=false;
+      latest={};latest_known=false;peaks={};
       token=key;peer_known=false;last_sequence=0;
       port=stats.port;attempt=++stats.relaunches;
     } else {
@@ -181,7 +184,7 @@ void MacOutputPoll() noexcept {
 bool MacOutputSelect(bool allowed) noexcept {
   const DWORD incoming=GetLastError();AcquireSRWLockExclusive(&lock);
   const auto before=route.Generation();const bool selected=route.Select(allowed&&stats.listening&&!closing,clock_now());
-  if(before!=route.Generation()) { latest={};latest_known=false; }
+  if(before!=route.Generation()) { latest={};latest_known=false;peaks={}; }
   SnapshotRoute();ReleaseSRWLockExclusive(&lock);SetLastError(incoming);return selected;
 }
 bool MacOutputBlocksFallback() noexcept { return blocked.load(std::memory_order_acquire); }
@@ -191,10 +194,10 @@ bool MacOutputSubmit(HapticFrame frame) noexcept {
     if(!HapticNonzero(frame)) pending_stop.store(true,std::memory_order_release);
     SetLastError(incoming);return blocked.load(std::memory_order_acquire);
   }
-  pending_stop.store(false,std::memory_order_relaxed);
+  if(pending_stop.exchange(false)) peaks={};
   const bool handled=route.BlocksFallback();
   if(route.Active()) {
-    latest=HapticScale(frame,1);latest_at=clock_now();latest_known=true;++stats.frames;
+    latest=HapticScale(frame,1);latest_at=clock_now();peaks.Record(latest,latest_at);latest_known=true;++stats.frames;
     if(latest.left>0||latest.right>0) ++stats.trigger_frames;
   }
   ReleaseSRWLockExclusive(&lock);SetLastError(incoming);return handled;
@@ -204,7 +207,7 @@ MacOutputStats MacOutputGetStats() noexcept {
 }
 void MacOutputStop() noexcept {
   const DWORD incoming=GetLastError();
-  AcquireSRWLockExclusive(&lock);closing=true;route.Select(false,clock_now());latest={};latest_known=false;SnapshotRoute();ReleaseSRWLockExclusive(&lock);
+  AcquireSRWLockExclusive(&lock);closing=true;route.Select(false,clock_now());latest={};latest_known=false;peaks={};SnapshotRoute();ReleaseSRWLockExclusive(&lock);
   // Give the helper a bounded opportunity to receive Stop; lost packets and
   // crashes still expire its finite pulses and two-second server heartbeat.
   for(unsigned i=0;i<6&&channel!=INVALID_SOCKET;++i) { MacOutputPoll();Sleep(10); }

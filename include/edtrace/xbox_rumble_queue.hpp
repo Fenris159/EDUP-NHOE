@@ -19,9 +19,14 @@ class XboxRumbleQueue {
   void Push(const XboxRumbleReport& report) noexcept {
     if (size_) {
       auto& tail = reports_[(head_ + size_ - 1) % reports_.size()];
-      if ((tail == kXboxRumbleStop) == (report == kXboxRumbleStop)) {
-        tail = report;
-        return;
+      if (tail == report) return;
+      if (tail != kXboxRumbleStop && size_ > 1) {
+        auto& peak=reports_[(head_+size_-2)%reports_.size()];
+        if (peak!=kXboxRumbleStop) {
+          for (unsigned i=2;i<=5;++i) if (tail[i]>peak[i]) peak[i]=tail[i];
+          tail=report;
+          return;
+        }
       }
     }
     // A blocked writer must not replay an unbounded history of old pulses.
@@ -32,12 +37,7 @@ class XboxRumbleQueue {
   bool Take(std::uint64_t now, XboxRumbleReport& report, std::uint32_t& wait_ms) noexcept {
     while (size_) {
       const bool next_vibrates = reports_[head_] != kXboxRumbleStop;
-      if (vibrating_ && next_vibrates && size_ > 1) {
-        // An amplitude refresh can be discarded when its stop is queued.
-        Pop();
-        continue;
-      }
-      const unsigned minimum = !vibrating_ ? 0 : next_vibrates ? 50 : 8;
+      const unsigned minimum = vibrating_ ? 8 : 0;
       const auto elapsed = now - last_write_;
       if (elapsed < minimum) {
         wait_ms = minimum - static_cast<std::uint32_t>(elapsed);

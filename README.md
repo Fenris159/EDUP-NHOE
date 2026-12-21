@@ -4,6 +4,8 @@
 
 **[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
+**New in [0.20.0](RELEASE.md)** — Short bursts of gunfire and impacts carry through more consistently across simultaneous devices. Feel the FSD charge and count down, [preview individual shaker effects](#tune-and-preview-shaker-effects) and [mute VR controllers](#fly-with-a-stick-and-walk-with-a-gamepad) without changing your other outputs.
+
 ## Supported devices
 
 On **Windows and Linux/Proton**, combine gamepads, flight controls, VR controllers, haptic seats and bass shakers. Choose what you feel in your ship, in an SRV and on foot. NHOE follows Elite’s Wwise events and leaves your bindings alone. **macOS/CrossOver** supports gamepads.
@@ -109,7 +111,7 @@ To soften movement on the stick without reducing weapon recoil, open **By effect
 
 You can save up to 16 controller outputs, including one GameInput and one DirectInput force feedback device. The installer remembers offline devices. In this mode, select force feedback devices directly in the list. The separate mirror setting is ignored.
 
-**VR controllers** have their own **Controller → VR levels** window. Set Ship, SRV and On foot levels for the active SteamVR, Meta or OpenXR runtime. The lowest level applies while Elite’s activity is unknown.
+**VR controllers** have their own **Controller → VR levels** window. Set Ship, SRV and On foot levels for the active SteamVR, Meta or OpenXR runtime. The lowest level applies while Elite’s activity is unknown. To keep your stick, gamepad and seat active while silencing VR controllers, clear **Enable VR controller haptics** and save. Re-enabling it restores your activity levels.
 
 ## Set up seats and bass shakers
 
@@ -133,7 +135,16 @@ Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Li
 - **SRS seats** — Select **ShakeKit** or **U-Shake6** and choose the surround output. Click a motor to see its playback channel, which can differ from its motor number. If your routing differs from the seat layout, the preview shows numbered playback channels instead. For shared playback, apply the matching preset to enable the intended channels.
 - **Dedicated amplifier** — Choose a single shaker, stereo pair, seat pan and back, four corners, full surround or an SRS preset. Assign each location to match your wiring. Amber marks the seat pan and blue marks the back. Use the channel’s **Effects** menu to choose which events it receives.
 - **Shared subwoofer** — Enable **Allow shared playback** to include the default device. All channels start off. Choose **Subwoofer / LFE only** if your sound card exposes LFE and that line feeds the shakers. Devices sharing one analog line receive the same signal. Test at low strength before saving.
-- **Custom tones** — Expand **Effect strengths and frequencies** to choose 25–80 Hz per effect. **Flight tones** includes a two-second FSD sweep. Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits independently.
+
+### Tune and preview shaker effects
+
+1. Select your output in **Audio shakers** and open **Frequencies** in its tuning window. You can also expand **Effect strengths and frequencies** on the main tab.
+2. Choose a strength and a tone from **25–80 Hz** for each effect. Drag the tone fully left to follow the base tone. Try **Flight tones** for a two-second FSD sweep.
+3. Click **Play** beside an effect to preview it through its assigned channels. While Elite is running, save the output first. If **Play** is unavailable, check the output, activity levels, channel assignments and mute settings.
+
+Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits separately. For example, send engines and boost to a seat pan shaker and impacts to a backrest shaker.
+
+**Using multiple sound cards?** Check the output name and assigned effects on each row. While Elite is running, the meter shows connection status and the peak strength NHOE requested. The audio mixer can show the stream as **EDUP-NHOE shakers**. If the meter moves but you feel nothing, check the mixer, playback channel, amplifier and wiring.
 
 **Example — fly with shakers and walk with a gamepad.** Set the shaker’s Ship and SRV levels to taste and On foot to 0%. Under **Controller → Multiple devices**, set the gamepad’s Ship and SRV levels to 0% and On foot to 100%. A seat can still use its own levels for landings and incoming hits. Normal game bass continues through any shared audio line.
 
@@ -141,9 +152,11 @@ Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Li
 
 Elite still sends its original Wwise Motion effects, but the PC game mutes them. NHOE restores the vibration while preserving Frontier's fades, pauses and stops. Supported controllers can play [four independent motor channels](docs/FOUR-MOTOR-RESTORATION.md) across the grips and triggers. XInput provides two-motor fallback.
 
-- **In the cockpit** — Feel weapons scale with hull size, shield hits, countermeasures, supercruise turbulence, fuel scooping and scanner pulses. NHOE reconnects 22 Cannon, Railgun and Guardian weapon variants to their original effects.
-- **In an SRV** — Feel jump jets, the cargo scoop, Scarab and Scorpion weapons and the MEV Rhino mining rig.
+- **In the cockpit** — Feel weapon recoil over engine rumble, shield hits, collisions, boost, FSD charging and countdown, jumps, supercruise transitions and fuel scooping. NHOE reconnects 22 Cannon, Railgun and Guardian weapon variants to their original effects.
+- **In an SRV** — Feel jump jets, touchdown, suspension movement, collisions, shield changes, the cargo scoop, Scarab and Scorpion weapons and the MEV Rhino mining rig.
 - **On foot** — Sprinting and landing vary across 17 surfaces. Walking and normal jogging stay quiet. Effects also cover mag-boots, jetpacks, 12 weapons, five tools, grenades, suit vitals, airlocks and turbolifts.
+
+Seats and shakers follow vehicle events. On foot, you can opt into landing thumps and short damage pings. Footsteps, handheld weapons and tools stay off the seat.
 
 NHOE handles haptics only. Elite keeps control of buttons, sticks, poses, bindings and event timing.
 
@@ -151,8 +164,10 @@ NHOE handles haptics only. Elite keeps control of buttons, sticks, poses, bindin
 
 Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game effects** window and per-device gear buttons to adjust global and per-motor settings without editing the file manually. The [default configuration](config/nhoe.ini) lists the available settings. If an upgrade kept your older file, copy in any missing model section you need.
 
+**Tune during play** — Save a change and look for **Elite loaded the saved tuning** in the installer. If the installer reports no live confirmation, the file was saved but the game has not acknowledged it. Check that you selected the running game folder and updated both the installer and mod. Close Elite before changing devices or channel routing.
+
 - **Overall levels** — Adjust `[Native]` for Frontier's vibration and the gameplay sections for added effects.
-- **Flight controls** — Use your model's section to adjust individual motor gains, channel weights, limits and smoothing where available.
+- **Flight controls** — Use your model's section to adjust individual motor gains, channel weights, limits and smoothing where available. If short pulses are too faint, raise **Minimum** gradually for the affected motor. A zero signal still stops the motor.
 - **Force feedback** — Use `[ForceFeedback]` for overall strength and frequencies. The MOZA and VPforce sections add model-specific limits and frequency overrides.
 
 <details>
@@ -166,8 +181,8 @@ Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game e
 | `[ShipCombat]`, `[ShipCombat.*]` | Master `Enabled` / `Strength`, `TriggerStrength`, `HullSizeScaling` (`1`/`0`), per-weapon-family sliders, incoming player `ShieldImpacts`, and countermeasure/utility sliders. |
 | `[SCO]` | Master `Enabled` / `Strength` plus `EngageJolt`, `Turbulence`, and `DisengageJolt`. |
 | `[Space]`, `[SRV]` | Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, flight dynamics (`FlightDynamics`), scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, and Scarab/Scorpion/MEV Rhino cues. |
-| `[Seat]` | The installer saves seats, audio outputs, channel assignments and effect settings together in `Profile`. Use **Save outputs** and restart Elite after changes. |
-| `[VR]` | `Ship`, `Srv` and `OnFoot` scale the active VR output from 0 to 100%. |
+| `[Seat]` | The installer saves seats, audio outputs, channel assignments and effect settings together in `Profile`. Use **Save outputs** to apply tuning during play. Restart Elite after changing routing. |
+| `[VR]` | Set `EnableHaptics=0` to mute NHOE across VR runtimes. `Ship`, `Srv` and `OnFoot` scale the active VR output from 0 to 100%. |
 | `[Controller]` | `Output=auto` (four-motor GameInput or macOS companion with XInput fallback), `Output=macos` (macOS Core Haptics with XInput fallback, skipping GameInput), or `Output=xinput` (two-motor XInput), plus `DeviceId=auto` or an installer-saved device or mix. |
 
 Gameplay strength and category edits hot-reload every ~0.5 seconds while Elite Dangerous runs. Missing files or older four-section configs fall back safely to built-in defaults. Restart Elite after changing `[Controller]` or enabling a previously disabled top-level section.
@@ -201,6 +216,10 @@ At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState
 
 Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions.
 
+**Installer test works but Elite stays silent?** Version 0.20.0 supports compatible XInput proxies, including EDUP Next, without a fixed version requirement. Try the existing controller selection first. For startup failures, include `controller-routing.log` and `restoration-status.json` in your report.
+
+**Missing or lingering vibration?** Enable **Controller → Detailed device logging (24 hours)**, reproduce one action and note the time. In `feedback-timing.log`, look for the Wwise event ID, effect phase, duration, stop reason, requested stick levels and active shaker tones. These show what NHOE requested. Describe what you physically felt on each output.
+
 For missing audio outputs, enable **Controller → Detailed device logging (24 hours)**, return to **Audio shakers** and click **Refresh outputs**. Under **Controller → Open device logs**, find `installer-devices.log`. It includes device names, channel layouts, sample rates, formats and reasons for skipped outputs. Review the log before sharing it.
 
 When reporting feedback, test one action at a time and include the package version, OS/runtime version, device model, driver, connection, Steam Input state and which motors or hands you actually felt. For switching issues, include the activity you left and the one you entered. See the [Testing guide](docs/TESTING.md).
@@ -210,6 +229,8 @@ When reporting feedback, test one action at a time and include the package versi
 Join the [EDUP Discord](https://discord.gg/YaqbMTE7z) to get setup help, share hardware feedback, or hang out with the community and follow EDUP updates.
 
 ## Roadmap
+
+- [ ] Phase 5 · Evaluate an optional standalone SimHub adapter for the event bridge.
 
 Native restoration and added effects have separate origins. Turning off added effects preserves native output.
 

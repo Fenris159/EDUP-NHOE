@@ -207,6 +207,21 @@ void TestAudioDspAndVrActivity() {
   rig.tones = {30, 55, 46, 35, 38, 56, 28, 65, 40, 25, 65};
   rig.sweep = 55;
 
+  {
+    auto test=rig;
+    test.events[0]=1;
+    test.events[1]=2;
+    test.strength[1]=50;
+    Tone tone{};
+    float samples[9600]{};
+    tone.Render(samples,4800,48000,test,test.Preview(1));
+    float peak=0;
+    for (int i=0;i<4800;++i) {
+      Check(samples[i*2]==0,"weapon preview never reaches the engine-only channel");
+      peak=std::max(peak,std::fabs(samples[i*2+1]));
+    }
+    Check(peak>.245f && peak<.255f,"weapon preview uses the selected output and effect levels");
+  }
   SeatEffects multi_fx{};
   multi_fx.engine_only = 0.40f;
   multi_fx.engine = 0.80f;
@@ -316,12 +331,32 @@ void TestAudioDspAndVrActivity() {
   sweep_tone.Render(after.data(), 10, 0, sweep_prof, fsd_frame);
   sweep_tone.Render(after.data(), 10, 48000, empty, fsd_frame);
 
+  routing::PulseWindow window;
+  window.Record({.5f,.25f},101);
+  window.Record({},108);
+  const auto pulse=window.Take({},120);
+  Check(pulse.low==.5f && pulse.high==.25f && !HapticNonzero(window.Take({},140)),
+        "polling outputs receive a short pulse once");
+  window.Record({.3f},145);
+  Check(window.Take({.3f},160).low==.3f,"sustained signal is sampled normally");
+  window.Record({.8f},162);
+  window.Record({.3f},167);
+  Check(window.Take({.3f},170).low==.8f,"weapon onset survives a return to engine rumble between polls");
+  window.Record({.3f},171);
+  Check(!HapticNonzero(window.Take({},180)),"observed signal stops without an extra tick");
+  window.Record({.5f},200);
+  Check(!HapticNonzero(window.Take({},300)),"expired pulses stay silent after worker stalls");
+
   // 7. routing::VrActivityGain atomic helpers (Ship/SRV/OnFoot + unknown context minimum)
   routing::SetVrActivity(0, 45, 100);
   Check(!routing::VrActivityDefault() &&
         routing::VrActivityGain(0) == 0 && routing::VrActivityGain(1) == 45 &&
         routing::VrActivityGain(2) == 100 && routing::VrActivityGain(-1) == 0,
         "VR activity helpers return per-activity gain and minimum when context is unknown");
+  routing::vr_enabled=false;
+  Check(!routing::VrActivityGain(2) && !routing::VrActivityGain(1),"VR mute overrides activity levels");
+  routing::vr_enabled=true;
+  Check(routing::VrActivityGain(1)==45,"unmuting restores the saved SRV level");
   routing::SetVrActivity(100, 100, 100);
   Check(routing::VrActivityDefault() && routing::VrActivityGain(-1) == 100,
         "VR activity helpers reset to 100% default cleanly");

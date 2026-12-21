@@ -46,6 +46,16 @@ int main() {
   frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&std::fabs(frame.frame.high-.25f)<.002f&&std::fabs(frame.frame.right-.5f)<.002f,"SRV VR activity 50% scales VR controllers to half");
   edtrace::routing::context.store(2);
   frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&frame.frame.high==.5f&&frame.frame.right==1,"OnFoot VR activity 100% preserves full VR controller strength");
+  edtrace::routing::vr_enabled=false;
+  Check(edtrace::VrOutputPoll(true,false),"muting haptics preserves VR focus");
+  frame={};
+  Check(edtrace::VrOutputReadFrame(2,TRUE,&frame) && !edtrace::HapticNonzero(frame.frame),"VR mute sends silence");
+  edtrace::VrOutputPublish({1,1});
+  edtrace::routing::vr_enabled=true;
+  edtrace::VrOutputPoll(true,false);
+  frame={};
+  Check(edtrace::VrOutputReadFrame(2,TRUE,&frame) && !edtrace::HapticNonzero(frame.frame),"unmute discards stale pulses");
+  edtrace::VrOutputPublish({.25f,.5f,.75f,1});
   edtrace::routing::SetVrActivity(100,100,100);
   edtrace::routing::context.store(-1);
   frame={};

@@ -290,12 +290,13 @@ bool GameInputCompatHidProbeExclusiveXbox() noexcept {
   if (running.load(std::memory_order_acquire)) return GameInputCompatHidExclusivePhysicalXbox();
   try { return ProbeExclusiveXboxSync(); } catch (...) { return false; }
 }
-bool GameInputCompatHidSubmit(float low, float high, float left, float right) noexcept {
+bool GameInputCompatHidSubmit(float low, float high, float left, float right, bool flush) noexcept {
   unsigned invalid = 0; const auto report = Encode(low, high, left, right, invalid);
   AcquireSRWLockShared(&lifecycle);
   bool accepted = false;
   AcquireSRWLockExclusive(&state_lock);
   if (running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) && !stop_requested.load(std::memory_order_acquire)) {
+    if (flush) reports.Clear();
     reports.Push(report);
     ++stats.queued; stats.invalid_channels += invalid; accepted = true;
   }

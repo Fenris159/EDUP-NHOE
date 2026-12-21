@@ -217,11 +217,15 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
         switch (ClassifyNativeMotionSound(identity.sound_id)) {
           case NativeMotionCategory::ShipEnginesAndModules:
           case NativeMotionCategory::DockingAndStations: peak = &routing::seat_engine; break;
+          case NativeMotionCategory::ShipWeapons: peak = &routing::seat_weapon; break;
           case NativeMotionCategory::FsdAndSupercruise: peak = &routing::seat_travel; break;
           case NativeMotionCategory::ShipImpacts:
           case NativeMotionCategory::Explosions: peak = &routing::seat_impact; break;
           case NativeMotionCategory::Srv:
-            if (identity.sound_id == 1029655199u) peak = &routing::seat_jets;
+            peak = identity.sound_id == 1029655199u ? &routing::seat_jets : &routing::seat_srv;
+            break;
+          case NativeMotionCategory::ThargoidAndEnvironment:
+            peak = &routing::seat_environment;
             break;
           default: break;
         }

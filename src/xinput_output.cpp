@@ -23,6 +23,9 @@
 
 namespace edtrace { namespace {
 std::atomic<MotorBackend> original{nullptr};
+#ifndef ED_CROSSOVER_COMPAT
+std::atomic<MotorBackend> system_output{nullptr};
+#endif
 std::atomic<bool> installed{false}, ready{false};
 bool shutdown_mute = false, wwise_original_active = false;
 SRWLOCK original_slot_lock = SRWLOCK_INIT;
@@ -60,6 +63,7 @@ bool explicit_quiet_mode = false;
 bool gain_active = false;
 std::atomic<bool> fallback_active{false};
 bool sampling = false;
+routing::PulseWindow native_pulses;
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 std::atomic<bool> station_menu_muted{false};
 std::atomic<bool> mute_menu_cameras_enabled{true};
@@ -83,11 +87,17 @@ std::uint64_t AuthoredNowMs() noexcept {
   const auto fn = authored_clock.load(std::memory_order_acquire);
   return fn ? fn() : GetTickCount64();
 }
-bool EffectiveMenuMuted() noexcept {
+bool CameraMuted() noexcept {
   if (!mute_menu_cameras_enabled.load(std::memory_order_acquire)) return false;
   if (station_menu_muted.load(std::memory_order_acquire)) return true;
   const auto query = camera_mute_query.load(std::memory_order_acquire);
   return query && query() != 0u;
+}
+
+bool EffectiveMenuMuted() noexcept {
+  const bool camera=CameraMuted();
+  routing::camera_muted.store(camera);
+  return camera || routing::paused;
 }
 
 WORD Word(float value) noexcept { return static_cast<WORD>(HapticUnit(value) * 65535.0f); }
@@ -170,7 +180,7 @@ bool FallbackStopSettled(DWORD result) noexcept {
 }
 DWORD ClearFallbackSlot0Locked() noexcept {
   if (!fallback_active.load(std::memory_order_acquire)) return ERROR_SUCCESS;
-  const auto fn = original.load(std::memory_order_acquire);
+  const auto fn = XInputOutputNativeBackend();
   if (!fn) {
     fallback_active.store(false, std::memory_order_release);
     return ERROR_SUCCESS;
@@ -235,13 +245,6 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     VrOutputPublish(frame);
 #endif
     if (index == 0) {
-      if (routing::enabled.load() && !HapticNonzero(frame)) {
-        ++routing::stop_epoch;
-        GameInputOutputPublishFfb({});
-#ifndef ED_CROSSOVER_COMPAT
-        DInputFfbPublish({});
-#endif
-      }
       if (!routing::enabled.load()) GameInputOutputPublishFfb(frame);
 #ifndef ED_CROSSOVER_COMPAT
       if (!routing::enabled.load()) { DInputFfbPublish(frame); FlightStickPublish(frame); PublishSteam(frame); }
@@ -278,18 +281,21 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     const bool adjusted = routing::pad_main != 1 || routing::pad_triggers != 1 ||
                           routing::pad_levels.gain(mode, 0) != 1 ||
                           routing::pad_levels.gain(mode, 1) != 1 ||
-                          (!selected_request.wLeftMotorSpeed && selected_left > 0) ||
-                          (!selected_request.wRightMotorSpeed && selected_right > 0);
+                          selected_left > 0 || selected_right > 0;
     XINPUT_VIBRATION fallback = selected_request;
     if (adjusted) {
+      // Generated effects already provide their two-motor envelope. Fold in
+      // independent Wwise triggers without boosting a paired grip a second time.
+      const float scale = native_trigger_scale.load(std::memory_order_acquire);
       const auto out = routing::PadOutput(
           {selected_request.wLeftMotorSpeed / 65535.f, selected_request.wRightMotorSpeed / 65535.f,
-           selected_left, selected_right},
+           onfoot_frame.low > 0 ? std::min(selected_left, authored_left * scale) : selected_left,
+           onfoot_frame.high > 0 ? std::min(selected_right, authored_right * scale) : selected_right},
           3, routing::pad_levels, routing::pad_main, routing::pad_triggers);
       fallback = {Word(out.low), Word(out.high)};
     }
     SetLastError(incoming);
-    const DWORD result = original.load(std::memory_order_acquire)(index, selected_override || adjusted ? &fallback : vibration);
+    const DWORD result = XInputOutputNativeBackend()(index, selected_override || adjusted ? &fallback : vibration);
     const DWORD outgoing = GetLastError();
     const bool nonzero = fallback.wLeftMotorSpeed || fallback.wRightMotorSpeed;
     if (result == ERROR_SUCCESS) fallback_active.store(nonzero, std::memory_order_release);
@@ -299,7 +305,7 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     return result;
   }
   SetLastError(incoming);
-  return original.load(std::memory_order_acquire)(index, selected_override ? &selected_request : vibration);
+  return XInputOutputNativeBackend()(index, selected_override ? &selected_request : vibration);
 }
 
 DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
@@ -352,10 +358,12 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     return result;
   }
   const bool enabled = ready.load(std::memory_order_acquire);
-  if (wwise && index == 1 && (enabled || routing::seat_enabled.load(std::memory_order_relaxed))) {
+  if (wwise && RoutedIndex(true,writer,index) == 0 && (enabled || routing::seat_enabled.load(std::memory_order_relaxed))) {
     const auto grip = known && writer == Writer::WwiseShared && !EffectiveMenuMuted()
         ? std::max(snapshot.wLeftMotorSpeed,snapshot.wRightMotorSpeed) / 65535.f : 0.f;
-    routing::seat_grip.Record(GetTickCount64(), grip, true);
+    const auto time=GetTickCount64();
+    if (grip>routing::seat_grip.Read(time,0)) routing::seat_onset.Record(time,grip);
+    routing::seat_grip.Record(time, grip, true);
   }
   const bool nonzero = known && (snapshot.wLeftMotorSpeed || snapshot.wRightMotorSpeed);
   if (wwise && known && !enabled &&
@@ -376,6 +384,15 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     authored_ms = AuthoredNowMs();
     authored_left = mixed.left; authored_right = mixed.right;
     mixed = Mix(ComfortNowMs(), menu_muted);
+    if (menu_muted) native_pulses={};
+    else if (routing::enabled.load(std::memory_order_relaxed)) {
+      const auto main=native_main_scale.load();
+      const auto trigger=native_trigger_scale.load();
+      native_pulses.Record({std::min(ScaleWord(snapshot.wLeftMotorSpeed,main),mixed.main.wLeftMotorSpeed)/65535.f,
+                            std::min(ScaleWord(snapshot.wRightMotorSpeed,main),mixed.main.wRightMotorSpeed)/65535.f,
+                            std::min(authored_left*trigger,mixed.left),std::min(authored_right*trigger,mixed.right)},
+                           GetTickCount64());
+    }
     last_mixed_menu_muted = menu_muted;
     last_dispatched_main = mixed.main;
     last_dispatched_left = mixed.left;
@@ -425,6 +442,8 @@ DWORD XInputOutputStart(MotorBackend target, std::uintptr_t image, std::size_t s
   active_return_rvas = resolved_returns;
 #ifndef ED_CROSSOVER_COMPAT
   use_slots = dynamic_target != nullptr;
+  // Keep the game's import for pass-through calls. Our own rumble and stops use System32.
+  system_output.store(dynamic_target, std::memory_order_release);
 #endif
   // Capture the game caller before either verified XInput entry point forwards it.
   if (use_slots) {
@@ -518,6 +537,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
 #endif
   ready.store(enabled, std::memory_order_release);
   if (!enabled || !focused) {
+    native_pulses={};
     comfort_limiter.Reset();
     last_dispatched_main = {}; last_dispatched_left = 0; last_dispatched_right = 0;
     last_dispatched_valid = false;
@@ -532,7 +552,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
     const auto frame = routing::pulse.Pad(3);
     XINPUT_VIBRATION pulse{Word(frame.low), Word(frame.high)};
     AcquireSRWLockExclusive(&original_slot_lock);
-    if (original.load()(0,&pulse) == ERROR_SUCCESS) fallback_active.store(true);
+    if (XInputOutputNativeBackend()(0,&pulse) == ERROR_SUCCESS) fallback_active.store(true);
     ReleaseSRWLockExclusive(&original_slot_lock);
   } else if ((!enabled || !focused || sampling) && fallback_active.load(std::memory_order_acquire)) {
     XINPUT_VIBRATION zero{};
@@ -542,7 +562,7 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }
 void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view di_id) noexcept {
-  AcquireSRWLockShared(&mixer_lock);
+  AcquireSRWLockExclusive(&mixer_lock);
   const float scale = native_main_scale.load();
   const float triggers = native_trigger_scale.load();
   const HapticFrame native{ScaleWord(authored_request.wLeftMotorSpeed,scale)/65535.f,
@@ -554,7 +574,12 @@ void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view
   const bool fresh = (comfort_clock.load(std::memory_order_acquire) && !authored_clock.load(std::memory_order_acquire)) ||
                      FfbSourceFresh(true, AuthoredNowMs(), authored_ms);
   const bool valid = active && last_dispatched_valid && !EffectiveMenuMuted();
-  routing::Mix(fresh ? native : HapticFrame{}, ceiling, valid);
+  if (!valid || routing::paused || !fresh) native_pulses={};
+  const auto current=fresh ? native : HapticFrame{};
+  const auto captured=native_pulses.Take(current,GetTickCount64());
+  const HapticFrame missed{captured.low>current.low ? captured.low : 0, captured.high>current.high ? captured.high : 0,
+                           captured.left>current.left ? captured.left : 0, captured.right>current.right ? captured.right : 0};
+  routing::Mix(captured,HapticMaximum(ceiling,missed),valid);
 #ifndef ED_CROSSOVER_COMPAT
   if (!gi_id.empty()) GameInputOutputPublishFfb(routing::For(gi_id));
   if (!di_id.empty()) DInputFfbPublish(routing::For(di_id));
@@ -562,7 +587,7 @@ void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view
   (void)gi_id;
   (void)di_id;
 #endif
-  ReleaseSRWLockShared(&mixer_lock);
+  ReleaseSRWLockExclusive(&mixer_lock);
 }
 void XInputOutputBeginShutdown() noexcept {
   const auto incoming = GetLastError();
@@ -623,7 +648,12 @@ void XInputOutputSetPadTuning(const MotorLevels& levels, float main, float trigg
   }
   ReleaseSRWLockExclusive(&mixer_lock);
 }
-MotorBackend XInputOutputNativeBackend() noexcept { return original.load(std::memory_order_acquire); }
+MotorBackend XInputOutputNativeBackend() noexcept {
+#ifndef ED_CROSSOVER_COMPAT
+  if (const auto system = system_output.load(std::memory_order_acquire)) return system;
+#endif
+  return original.load(std::memory_order_acquire);
+}
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {
   const DWORD incoming = GetLastError();
   if (!installed.load(std::memory_order_acquire)) return;

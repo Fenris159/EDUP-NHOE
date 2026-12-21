@@ -1,4 +1,5 @@
 #include "edtrace/gameinput_compat.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/gameinput_compat_hid.hpp"
 #include "edtrace/gameinput_compat_policy.hpp"
 #include "MinHook.h"
@@ -73,7 +74,7 @@ std::uint64_t submissions = 0, trigger_submissions = 0, stops = 0;
 std::uint64_t stale_suppressed = 0, quieted = 0, native_forwards = 0;
 std::uint64_t native_events = 0, native_identity_matches = 0, native_fences = 0;
 Params held{};
-bool held_nonzero = false, output_quiet = true, preview = false;
+bool held_nonzero = false, output_quiet = true, preview = false, suspended = false;
 ULONGLONG last_refresh_tick = 0;
 std::uint64_t refreshes = 0, focus_stops = 0;
 thread_local bool inside_native = false;
@@ -228,7 +229,7 @@ bool Nonzero(const Params& value) noexcept {
   return value.lowFrequency || value.highFrequency || value.leftTrigger || value.rightTrigger;
 }
 void ClearHeld() noexcept {
-  held = {}; held_nonzero = preview = false; output_quiet = true; last_refresh_tick = 0;
+  held = {}; held_nonzero = preview = suspended = false; output_quiet = true; last_refresh_tick = 0;
 }
 void AbortInitial(DWORD reason) noexcept {
   // No HID frame has been submitted while awaiting the first native fence.
@@ -323,9 +324,11 @@ void WINAPI Rumble(Device* self, const Params* value) noexcept {
       if (readable) {
         copied = {Bound(copied.lowFrequency), Bound(copied.highFrequency), Bound(copied.leftTrigger), Bound(copied.rightTrigger)};
         preview = value && value == gameinput_preview;
-        held = preview ? Params{} : copied; held_nonzero = Nonzero(held);
-        if (!preview && !Foreground()) copied = {};
-        if (GameInputCompatHidSubmit(copied.lowFrequency, copied.highFrequency, copied.leftTrigger, copied.rightTrigger)) {
+        const bool muted = routing::Muted();
+        held = preview || muted ? Params{} : copied; held_nonzero = Nonzero(held);
+        suspended = !preview && (muted || !Foreground());
+        if (suspended) copied = {};
+        if (GameInputCompatHidSubmit(copied.lowFrequency, copied.highFrequency, copied.leftTrigger, copied.rightTrigger,suspended)) {
           ++submissions;
           if (copied.leftTrigger || copied.rightTrigger) ++trigger_submissions;
           if (!copied.lowFrequency && !copied.highFrequency && !copied.leftTrigger && !copied.rightTrigger) ++stops;
@@ -399,15 +402,18 @@ void FinishInitialAbort() noexcept {
 }
 void RefreshHeld() noexcept {
   if (phase != Phase::Hid || stopping || preview || !GameInputCompatHidReady()) return;
-  const bool focused = Foreground();
+  const bool muted=routing::Muted();
   const auto now = GetTickCount64();
-  if (!focused) {
-    if (!output_quiet) {
-      if (!GameInputCompatHidSubmit(0, 0, 0, 0)) { ClearHeld(); phase = Phase::ClosingHid; return; }
+  if (muted || !Foreground()) {
+    if (muted) { held={}; held_nonzero=false; }
+    if (!suspended) {
+      suspended=true;
+      if (!GameInputCompatHidSubmit(0, 0, 0, 0,true)) { ClearHeld(); phase = Phase::ClosingHid; return; }
       ++focus_stops; output_quiet = true; last_refresh_tick = now;
     }
     return;
   }
+  suspended=false;
   // The controller's finite 200ms report duration bounds abandoned output.
   // Keep GameInput's persistent state alive at 50ms, including after focus
   // returns, without pretending the caller submitted additional API requests.

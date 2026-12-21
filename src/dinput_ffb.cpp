@@ -61,6 +61,7 @@ std::atomic<bool> active_atomic{false};
 std::atomic<bool> stopping_flag{false};
 
 HapticFrame latest_frame{};
+routing::PulseWindow ffb_peaks;
 std::uint64_t frame_ms = 0;
 bool frame_known = false;
 ForceFeedbackConfig ffb_config{};
@@ -103,6 +104,7 @@ bool GuidEqual(const GUID& a, const GUID& b) noexcept {
 void ClearFrame() noexcept {
   AcquireSRWLockExclusive(&frame_lock);
   latest_frame = {};
+  ffb_peaks = {};
   frame_ms = 0;
   frame_known = false;
   ReleaseSRWLockExclusive(&frame_lock);
@@ -450,6 +452,7 @@ void DInputFfbPublish(HapticFrame frame) noexcept {
   const auto now = GetTickCount64();
   AcquireSRWLockExclusive(&frame_lock);
   latest_frame = frame;
+  ffb_peaks.Record(frame,now);
   frame_ms = now;
   frame_known = true;
   ReleaseSRWLockExclusive(&frame_lock);
@@ -653,13 +656,14 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
   std::uint64_t frame_now = now;
   bool known = false;
   ForceFeedbackConfig cfg{};
-  AcquireSRWLockShared(&frame_lock);
-  frame = latest_frame;
+  AcquireSRWLockExclusive(&frame_lock);
   written_ms = frame_ms;
   known = frame_known;
   cfg = ffb_config;
   frame_now = GetTickCount64();
-  ReleaseSRWLockShared(&frame_lock);
+  if (routing::Muted()) { ffb_peaks={}; latest_frame={}; }
+  frame = ffb_peaks.Take(latest_frame,frame_now);
+  ReleaseSRWLockExclusive(&frame_lock);
   cfg.SelectBase(LOWORD(usb_product), HIWORD(usb_product));
 
   if (!low_slot.effect) {
@@ -694,7 +698,7 @@ bool DInputFfbPoll(bool enabled, bool desktop_focused) noexcept {
   }
 
   const bool fresh = FfbSourceFresh(known, frame_now, written_ms);
-  const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame, cfg) : FfbSignal{};
+  const FfbSignal sig = fresh ? MapHapticFrameToFfb(frame,cfg,routing::FfbCue(true)) : FfbSignal{};
   HRESULT slot_hr = S_OK;
   SlotResult res = SlotResult::Ok;
   if (single_effect_mode) {

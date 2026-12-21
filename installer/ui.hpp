@@ -9,7 +9,9 @@ void rescale_ui(float scale);
 void render_ui();
 void shutdown_ui();
 bool portable_installer();
-#ifndef _WIN32
+#ifdef _WIN32
+bool read_live(const fs::path& path,void* data,unsigned size);
+#else
 bool arch_installer_owned();
 #endif
 void restart_installer(const std::string& bytes, const std::string& version);

@@ -29,7 +29,7 @@ bool GameInputCompatHidExclusivePhysicalXbox() noexcept;
 bool GameInputCompatHidProbeExclusiveXbox() noexcept;
 // True means accepted by the native worker, not physical motor delivery.
 // Latest frames coalesce; stats.writes counts completed 9-byte kernel writes.
-bool GameInputCompatHidSubmit(float low, float high, float left_trigger, float right_trigger) noexcept;
+bool GameInputCompatHidSubmit(float low, float high, float left_trigger, float right_trigger, bool flush=false) noexcept;
 // Sends a best-effort zero and joins the worker with a bounded cancellation.
 // A completed barrier has stats.started=false. On timeout, started stays true,
 // error=ERROR_TIMEOUT; retain this module and do not activate another output.

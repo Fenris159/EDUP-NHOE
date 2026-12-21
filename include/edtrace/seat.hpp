@@ -28,7 +28,58 @@ struct Device {
 constexpr int voices = 11;
 constexpr int all_events = (1 << voices) - 1;
 constexpr std::size_t kMaxOutputs = 8;
+// Fixed-size transient status, shared by the Windows runtime and both installers.
+struct LiveLevels {
+  std::uint32_t serial=0, config=0;
+  struct Output { std::uint32_t id=0, connected=0, peak=0, effects=0; };
+  std::array<Output,kMaxOutputs> outputs{};
+  std::uint32_t commit=0;
+  bool Valid() const {
+    return serial && serial==commit && std::all_of(outputs.begin(),outputs.end(),[](const auto& o){
+      return o.connected<=1 && o.peak<=1000 && o.effects<=all_events;
+    });
+  }
+  static std::uint32_t Tag(std::string_view s) {
+    std::uint32_t h=2166136261u;
+    for (unsigned char c : s) h=(h^c)*16777619u;
+    return h;
+  }
+};
 using Signals = std::array<float,voices>;
+inline int PreviewMode(int voice) { return voice==4 || voice==5 ? 1 : voice==6 || voice==7 ? 2 : 0; }
+inline unsigned PreviewDuration(int voice) {
+  switch (voice) {
+    case 1: case 5: case 7: return 120;
+    case 3: case 6: case 10: return 160;
+    case 9: return 2000;
+    default: return kMotorPulseMs;
+  }
+}
+SeatEffects PreviewEffects(int voice);
+// Keep unconsumed effects separate until after the relay polls. Audio frames
+// contain packed bytes, so taking a maximum after encoding loses other voices.
+struct EffectWindow {
+  SeatEffects peak{};
+  std::uint64_t start = 0;
+  int mode = -1;
+  SeatEffects Record(SeatEffects e, int context, std::uint64_t now) {
+    if (!start || now-start>40 || context!=mode || e.since!=peak.since) {
+      mode=context;
+      start=now;
+    } else {
+      for (auto field : {&SeatEffects::engine,&SeatEffects::engine_only,&SeatEffects::boost,
+                         &SeatEffects::travel,&SeatEffects::weapons,&SeatEffects::equipment,
+                         &SeatEffects::impacts,&SeatEffects::shields,&SeatEffects::srv,
+                         &SeatEffects::turret,&SeatEffects::landing})
+        e.*field=std::max(e.*field,peak.*field);
+      if (!e.hit || e.hit_start==peak.hit_start) {
+        e.hit=std::max(peak.hit,e.hit);
+        e.hit_start=peak.hit_start;
+      }
+    }
+    return peak=e;
+  }
+};
 struct Profile {
   int model = Off, gain = 15, hz = 40;
   bool ship = true, srv = true, landing = false, damage = false;
@@ -47,7 +98,8 @@ struct Profile {
     return model==p.model && id==p.id && shared==p.shared && layout==p.layout &&
            zones==p.zones && locations==p.locations;
   }
-  float Peak(const SeatEffects& e,int mode) const;
+  float Peak(const SeatEffects& e,int mode,std::uint32_t* voices_active=nullptr) const;
+  HapticFrame Preview(int voice) const { return AudioFrame(PreviewEffects(voice),PreviewMode(voice)); }
   HapticFrame AudioFrame(const SeatEffects& e,int mode) const;
   bool Linux() const { return id.rfind("linux-", 0) == 0; }
   HapticFrame Mix(const SeatEffects& effects, int mode) const;
@@ -92,15 +144,16 @@ class Output {
   void Tune(const Profile& profile);
   void Stop();
   void Submit(const SeatEffects& effects, int context, std::uint64_t now, MotorPulse pulse = {});
-  bool Test(const Profile& profile, int channel, Digest hash, int level = -1);
+  bool Test(const Profile& profile, int channel, Digest hash, int level = -1, int voice = -1);
   std::atomic<bool> connected{false};
  private:
-  bool Run(Profile& profile, int test, Digest hash, int level = -1);
+  bool Run(Profile& profile, int test, Digest hash, int level = -1, int voice = -1);
   Profile pending;
   std::thread worker;
   std::atomic<bool> stop{false};
   std::mutex lock;
   SeatEffects current{};
+  EffectWindow window;
   MotorPulse sample{};
   int mode = -1;
   std::uint64_t updated = 0;
@@ -109,7 +162,7 @@ class Output {
 class Output {
  public:
   ~Output();
-  bool Test(const Profile& profile, int channel, Digest, int level = -1);
+  bool Test(const Profile& profile, int channel, Digest, int level = -1, int voice = -1);
   unsigned Select(std::string_view selection);
   void Tune(const Profile& next) { profile=next; }
   bool Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse = {});

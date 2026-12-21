@@ -99,7 +99,7 @@ inline bool FfbSourceFresh(bool known, std::uint64_t now_ms, std::uint64_t writt
   return known && now_ms >= written_ms && now_ms - written_ms < kFfbSourceLeaseMs;
 }
 
-inline FfbSignal MapHapticFrameToFfb(HapticFrame frame, const ForceFeedbackConfig& config) noexcept {
+inline FfbSignal MapHapticFrameToFfb(HapticFrame frame, const ForceFeedbackConfig& config, HapticFrame cue={}) noexcept {
   FfbSignal out{};
   out.low_hz = ClampFfbFrequency(config.low_hz, kFfbMinLowHz, kFfbMaxLowHz, 20.0f);
   out.high_hz = ClampFfbFrequency(config.high_hz, kFfbMinHighHz, kFfbMaxHighHz, 52.0f);
@@ -112,8 +112,8 @@ inline FfbSignal MapHapticFrameToFfb(HapticFrame frame, const ForceFeedbackConfi
   const float eff_high = std::max(HapticUnit(frame.high), HapticTriggerFallback(frame.right));
   float low_mag = HapticUnit(eff_low * scale);
   float high_mag = HapticUnit(eff_high * scale);
-  if (low_mag < kFfbNoiseFloor) low_mag = 0.0f;
-  if (high_mag < kFfbNoiseFloor) high_mag = 0.0f;
+  if (low_mag < kFfbNoiseFloor && !cue.low && !cue.left) low_mag = 0.0f;
+  if (high_mag < kFfbNoiseFloor && !cue.high && !cue.right) high_mag = 0.0f;
 
   const float mix = config.limit_mix && low_mag + high_mag > scale ? scale / (low_mag + high_mag) : 1.0f;
   out.low_mag = low_mag * mix;

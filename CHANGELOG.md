@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.20.0
+
+- Preserve short recoil and impact pulses between polls, keep overlapping effects distinct and synchronize stop decisions across simultaneous outputs. Move Windows flight-stick HID writes off the control thread.
+- Add FSD charging and countdown feedback. Improve boost, supercruise, hyperspace, cancellation and arrival timing.
+- Discard queued pulses on mute, preserve paired grip strength on two-motor XInput pads and clear stale installer meter readings.
+- Improve SRV suspension, touchdown and collision feedback. Extend seat and shaker coverage to SRV shields, cargo scoops, Scorpion boarding, fuel scooping, refuelling and neutron supercharging.
+- Improve weak HF8 and JetPad output, pan-only boost, force feedback and trigger translation. Refresh Steam Controller and Linux URSA MINOR output more consistently and preserve short pulses on VR and CrossOver routes.
+- Bring 11 shaker frequency and strength controls into the tuning window with per-effect playback. Show effect assignments, live seat and shaker meters and confirmation when Elite loads saved tuning.
+- Add a VR haptics master switch that preserves activity levels. Identify the shaker session in audio mixers and reduce Windows and Linux audio buffering.
+- Expand detailed feedback logs with Wwise event timing, effect levels, stick commands, shaker frequencies and stop reasons.
+- Allow compatible XInput proxies in Elite’s game folder without requiring an EDUP Next marker or a specific publisher. Keep signature checks for diagnostics.
+- Send NHOE’s XInput rumble, motor previews and stop commands directly to system XInput when a proxy is present. Preserve the game’s original path for unrelated calls.
+- Record the proxy type, signature result and EDUP marker in the routing log for compatible proxies. Report which compatibility check rejected an incompatible binding.
+
 ## 0.19.6
 
 - Reload saved game effects, per-motor strengths, device mix levels and seat tuning during play. Keep installation, device and channel routing changes locked while Elite is running.
