@@ -1145,7 +1145,7 @@ DWORD WINAPI Run(void*) noexcept {
           const auto& p = profiles[i];
           if (!p.Linux()) route.output.Submit(routing::seat_effects,context,now);
           else if (route.running) {
-            PublishLinuxSeat(i,p.model>=seat::ShakeKit ? p.AudioFrame(routing::seat_effects,context)
+            PublishLinuxSeat(i,seat::IsAudio(p.model) ? p.AudioFrame(routing::seat_effects,context)
                                                        : p.Mix(routing::seat_effects,context));
             const auto status = PollLinuxSeat(i,seat_focused && !routing::paused);
             if (status.polled) route.attempts = 0;

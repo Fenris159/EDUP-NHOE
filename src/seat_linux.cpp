@@ -1,5 +1,10 @@
 #include "edtrace/seat.hpp"
 #include "edtrace/controller_choice.hpp"
+#include "linux_hid_write.hpp"
+#include <linux/hidraw.h>
+#include <linux/input.h>
+#include <sys/ioctl.h>
+#include <cstdio>
 #include <pulse/pulseaudio.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -34,6 +39,71 @@ std::vector<Device> Pads() {
       }
       node = node.parent_path();
     }
+  }
+  return result;
+}
+
+bool JetPadInterface(const hidraw_report_descriptor& desc) {
+  unsigned bits=0,count=0,total=0;
+  for (unsigned i=0;i<desc.size;) {
+    const unsigned tag=desc.value[i++], length=(tag&3)==3 ? 4 : tag&3;
+    if (tag==0xfe || i+length>desc.size) return false;
+    unsigned value=0;
+    for (unsigned j=0;j<length;++j) value|=unsigned(desc.value[i++]) << (8*j);
+    switch (tag&0xfc) {
+      case 0x74: bits=value; break;
+      case 0x94: count=value; break;
+      case 0x84: case 0xa4: case 0xb4: return false;
+      case 0x90:
+        if (!bits || !count || bits>64 || count>64 || (value&3)!=2) return false;
+        total+=bits*count;
+        break;
+    }
+  }
+  return total==64;
+}
+
+bool JetPadInterface(int fd) {
+  hidraw_report_descriptor desc{};
+  int size=0;
+  if (ioctl(fd,HIDIOCGRDESCSIZE,&size)<0 || size<=0 || size>HID_MAX_DESCRIPTOR_SIZE) return false;
+  desc.size=size;
+  return ioctl(fd,HIDIOCGRDESC,&desc)>=0 && desc.size==static_cast<unsigned>(size) && JetPadInterface(desc);
+}
+
+std::vector<Device> JetPads(AudioScan* scan, const Profile* wanted=nullptr, int* output=nullptr) {
+  std::vector<Device> result;
+  std::error_code ec;
+  for (const auto& node:fs::directory_iterator("/sys/class/hidraw",ec)) {
+    std::ifstream props(node.path()/"device/uevent");
+    std::string line;
+    unsigned vendor=0,product=0;
+    while (std::getline(props,line))
+      if (std::sscanf(line.c_str(),"HID_ID=0003:%x:%x",&vendor,&product)==2) break;
+    if (!JetPadId(vendor,product)) continue;
+    hidraw_report_descriptor desc{};
+    std::ifstream source(node.path()/"device/report_descriptor",std::ios::binary);
+    source.read(reinterpret_cast<char*>(desc.value),sizeof(desc.value));
+    desc.size=static_cast<unsigned>(source.gcount());
+    if (desc.size && !JetPadInterface(desc)) continue;
+    const auto name=node.path().filename().string();
+    const auto path="/dev/"+name;
+    const int fd=open(path.c_str(),O_WRONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+    if (fd<0) {
+      if (scan && errno==EACCES) scan->error="JetPad needs write access to "+path+". Check USB permissions and refresh.";
+      continue;
+    }
+    hidraw_devinfo info{};
+    char port[256]{};
+    if (ioctl(fd,HIDIOCGRAWINFO,&info)>=0 && info.bustype==BUS_USB &&
+        unsigned(info.vendor)==vendor && unsigned(info.product)==product &&
+        ioctl(fd,HIDIOCGRAWPHYS(sizeof(port)-1),port)>0 && port[0] && JetPadInterface(fd)) {
+      const auto id=EncodeControllerId("linux-jetpad-",std::to_string(vendor)+"-"+std::to_string(product)+"-"+port);
+      Device device{id,"Gametrix JetPad · "+name,6,path};
+      if (!id.empty() && wanted && wanted->Matches(device)) { *output=fd; return {}; }
+      if (!id.empty()) result.push_back(std::move(device));
+    }
+    close(fd);
   }
   return result;
 }
@@ -186,8 +256,9 @@ bool WriteAll(int fd, const char* data, std::size_t size, int timeout_ms = 50) {
 
 std::vector<Device> Devices(int model, Digest, bool shared, AudioScan* scan) {
   if (model == HF8) return Pads();
+  if (model == JetPad) return JetPads(scan);
   Audio audio;
-  if (model < ShakeKit) return {};
+  if (!IsAudio(model)) return {};
   audio.report = scan;
   audio.shared = shared;
   if (audio.Scan()) return std::move(audio.found);
@@ -199,16 +270,25 @@ std::vector<Device> Devices(int model, Digest, bool shared, AudioScan* scan) {
 struct Output::Native {
   std::unique_ptr<Audio> audio;
   int fd = -1;
+  bool jet = false;
   int previous[8]{};
   ~Native() {
     if (fd >= 0) {
       constexpr char zero[] = "M00\rM10\rM20\rM30\rM40\rM50\rM60\rM70\r";
-      (void)WriteAll(fd, zero, sizeof(zero) - 1, 100);
+      if (jet) {
+        const auto report=JetPadReport({});
+        WriteHidReport(fd,report.data(),report.size(),true);
+      } else (void)WriteAll(fd, zero, sizeof(zero) - 1, 100);
       close(fd);
     }
   }
   bool Open(const Profile& p) {
-    if (p.model >= ShakeKit) {
+    if (p.model == JetPad) {
+      jet=true;
+      JetPads(nullptr,&p,&fd);
+      return fd>=0 && Render(p,{});
+    }
+    if (IsAudio(p.model)) {
       audio = std::make_unique<Audio>();
       return audio->Open(p);
     }
@@ -229,6 +309,10 @@ struct Output::Native {
   }
   bool Render(const Profile& p, const Levels& levels, const HapticFrame* frame=nullptr) {
     if (audio) return audio->Render(p,levels,frame);
+    if (jet) {
+      const auto report=JetPadReport(levels);
+      return WriteHidReport(fd,report.data(),report.size(),levels==Levels{});
+    }
     pollfd port{fd,0,0};
     if (poll(&port,1,0) > 0 && (port.revents & (POLLHUP|POLLERR|POLLNVAL))) return false;
     const auto cmd = PadCommands(levels,previous);

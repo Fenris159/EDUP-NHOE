@@ -48,9 +48,10 @@ Add up to **eight outputs** across **Haptic seats** and **Audio shakers**. One m
 | Hardware | Platform | What to select |
 | --- | --- | --- |
 | Next Level Racing HF8 / HF8 Pro | Windows and Linux/Proton | **Haptic seats** · Use wired USB in PC mode. Close HFS and SimHub before testing the eight motors. |
+| Gametrix / SimShaker JetPad | Windows and Linux/Proton | **Haptic seats → Gametrix JetPad (SimShaker)** · Experimental USB support for eight motors in six zones. [Setup and zone mapping](#gametrix-jetpad) |
 | Razer Freyja | Windows | **Haptic seats** · Six motors. Requires Razer Synapse and the supported SimHub 9.13.13 Sensa provider. |
-| SRS ShakeKit | Windows and Linux/Proton | **Audio shakers** · Select the USB sound card in surround mode. The standard four-shaker preset uses the front pair and rear or side pair. |
-| SRS U-Shake6 | Windows and Linux/Proton | **Audio shakers** · The six-shaker preset adds center and subwoofer for the upper and lower center positions. |
+| SRS ShakeKit | Windows and Linux/Proton | **Haptic seats** or **Audio shakers** · Select the USB sound card in surround mode. The standard four-shaker preset uses the front pair and rear or side pair. |
+| SRS U-Shake6 | Windows and Linux/Proton | **Haptic seats** or **Audio shakers** · The six-shaker preset adds center and subwoofer for the upper and lower center positions. |
 | ButtKicker Gamer PLUS / PRO | Windows and Linux/Proton | **Audio shakers** · Choose the USB amplifier or the sound card feeding its analog input. |
 | Dayton Audio BST-1, BST-300EX, AuraSound and custom rigs | Windows and Linux/Proton | **Audio shakers → Custom audio / Dayton / Aura** · Choose the playback device feeding your amplifier. Passive shakers have no separate device entry. |
 
@@ -112,15 +113,24 @@ You can save up to 16 controller outputs, including one GameInput and one Direct
 
 ## Set up seats and bass shakers
 
-1. Choose **Haptic seats** for USB seat pads or **Audio shakers** for audio amplifiers. Click **+ Add output**, choose a profile and select the connected device. Repeat for additional outputs.
-2. Start with the amplifier low. Use **Test** for one motor or channel. On audio outputs, **Identify channels** pulses assigned channels in order, skips zero channel levels for the selected activity and caps the test at 5%. Click **Stop** to end it.
-3. Adjust **Overall strength** and the **Ship**, **SRV** and **On foot** sliders. Click the gear and select a numbered motor or channel to fine-tune it. Check **ALL** to apply that level across activities.
-4. Choose **Save outputs** to save both tabs together. Complete any pending mod update and restart Elite.
+1. Choose **Haptic seats → + Add output** for a seat or **Audio shakers → + Add output** for a shaker amplifier. Add an SRS seat once. Both tabs show the same output and share its settings.
+2. Open **Motor tuning** or **Zone tuning** to preview the seat before connecting it. Choose **Ship**, **SRV** or **On foot**, then click a numbered circle to change its strength. Amber marks the seat pan and cyan marks the back. Check **ALL** to copy the selected level to every activity. Click **Apply**.
+3. Select the connected device. Start with the hardware dial or amplifier low. Use **Test** for one output channel or **Test pulse** inside the diagram. On audio outputs, **Identify channels** skips muted channels and caps the test at 5%. Click **Stop** to end it.
+4. Adjust **Overall strength** and the activity sliders. Choose **Save outputs** to save both tabs together. Complete any pending mod update and restart Elite.
+
+### Gametrix JetPad
+
+Use the [SimShaker JetPad](https://andres-shop.simshaker.com/jetpad-jetseat/52-vibrating-pad-simshaker-jetpad.html) in **USB mode**. Close SimShaker, SimHub and other programs driving the pad. Connect the power supply and USB cable, switch the pad on and click **Refresh outputs**. On Linux, your account needs write access to the pad’s `hidraw` device.
+
+The diagram shows eight motors with six independent controls. The two left seat motors share zone 1, and the two right seat motors share zone 2. Select either circle in a linked pair to adjust both. Zones 3–6 control the four back motors individually.
+
+The USB profile is experimental. We checked the [report format](https://github.com/STG-44/jetseat-massage/blob/main/PROTOCOL.md) and simulated output. [Tell us](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) which zone you tested and where you felt it so we can fine-tune placement and strength.
 
 ### Route audio to the right channels
 
 Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Linux uses PulseAudio or PipeWire with `pipewire-pulse` and `libpulse.so.0`. The installer supports one to eight channels per playback device. For a surround rig that only shows two channels, select 5.1 or 7.1 in system sound settings, then **Refresh outputs** and reselect the device.
 
+- **SRS seats** — Select **ShakeKit** or **U-Shake6** and choose the surround output. Click a motor to see its playback channel, which can differ from its motor number. If your routing differs from the seat layout, the preview shows numbered playback channels instead. For shared playback, apply the matching preset to enable the intended channels.
 - **Dedicated amplifier** — Choose a single shaker, stereo pair, seat pan and back, four corners, full surround or an SRS preset. Assign each location to match your wiring. Amber marks the seat pan and blue marks the back. Use the channel’s **Effects** menu to choose which events it receives.
 - **Shared subwoofer** — Enable **Allow shared playback** to include the default device. All channels start off. Choose **Subwoofer / LFE only** if your sound card exposes LFE and that line feeds the shakers. Devices sharing one analog line receive the same signal. Test at low strength before saving.
 - **Custom tones** — Expand **Effect strengths and frequencies** to choose 25–80 Hz per effect. **Flight tones** includes a two-second FSD sweep. Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits independently.

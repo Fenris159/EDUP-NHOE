@@ -25,7 +25,7 @@ bool Profile::NeedsV2() const {
   const Profile defaults;
   return shared || muted || !layout.empty() || !locations.empty() || activity != defaults.activity ||
          tones != defaults.tones || events != defaults.events || sweep ||
-         (model >= ShakeKit && (boost_gain != strength[0] || travel_gain != strength[0] || shield_gain != strength[3]));
+         (IsAudio(model) && (boost_gain != strength[0] || travel_gain != strength[0] || shield_gain != strength[3]));
 }
 
 std::string Profile::Encode() const {
@@ -51,20 +51,20 @@ Profile Profile::Parse(const std::string& text) {
   std::istringstream in(text);
   std::string extra;
   if (!(in >> p.model >> p.gain >> p.hz >> p.ship >> p.srv >> p.landing >> p.damage >> p.zones >> p.id)
-      || p.model < HF8 || p.model > Custom || p.gain < 1 || p.gain > 60 ||
+      || p.model < HF8 || p.model > JetPad || (p.model == JetPad && p.zones.size()!=6) || p.gain < 1 || p.gain > 60 ||
       p.hz < 25 || p.hz > 80 || p.zones.empty() || p.zones.size() > 8 ||
       p.zones.find_first_not_of("XPBA") != p.zones.npos)
     return {};
   if (in >> std::ws && !in.eof()) {
     for (int& value : p.strength) if (!(in >> value) || value < 0 || value > 100) return {};
-    if (p.model>=ShakeKit) { p.boost_gain=p.travel_gain=p.strength[0]; p.shield_gain=p.strength[3]; }
+    if (IsAudio(p.model)) { p.boost_gain=p.travel_gain=p.strength[0]; p.shield_gain=p.strength[3]; }
     if (in >> std::ws && !in.eof()) {
       for (auto& row : p.motors.activity)
         for (auto& level : row) if (!(in >> level) || level < 0 || level > 100) return {};
       if (in >> extra) {
         if (extra != "v2" || !(in >> p.shared >> p.muted >> p.layout)) return {};
         if (p.layout == "-") p.layout.clear();
-        if ((p.model < ShakeKit && p.shared) ||
+        if ((!IsAudio(p.model) && p.shared) ||
             (!p.layout.empty() && (p.layout.size()!=p.zones.size() ||
                                    p.layout.find_first_not_of("LRCWBDFGMSTZO") != p.layout.npos)) ||
             (p.shared && p.layout.empty())) return {};
@@ -197,7 +197,7 @@ static float AudioTargets(const Profile& p,HapticFrame audio,std::array<Levels,v
 }
 
 float Profile::Peak(const SeatEffects& e,int mode) const {
-  if (model>=ShakeKit) {
+  if (IsAudio(model)) {
     std::array<Levels,voices> targets{};
     return AudioTargets(*this,AudioFrame(e,mode),targets);
   }
@@ -281,6 +281,23 @@ Levels Profile::Channels(HapticFrame mix) const {
     levels[i] = HapticUnit(value)*gain*.01f*motors.gain(mode,i);
   }
   return levels;
+}
+
+std::array<unsigned char,9> JetPadReport(const Levels& levels) {
+  // Gametrix USB output format, https://github.com/STG-44/jetseat-massage/blob/main/PROTOCOL.md
+  // Left/right pairs from pan to upper back. Leave both service bytes zero.
+  std::uint32_t words[2]{};
+  for (unsigned i=0;i<6;++i)
+    words[i/4] |= static_cast<std::uint32_t>(std::lround(HapticUnit(levels[i])*255)) << (8*(i%4));
+  constexpr std::uint32_t constants[]{0x9f3be6c9,0x4502ab6f,0x80944295,0xe0f578ec,
+                                      0x1907fa1f,0x439e493a,0x6401749d,0x99447f2b};
+  for (unsigned i=0;i<64;++i) {
+    const auto x=words[i%2];
+    words[1-i%2] += x + ((x>>8) ^ (x<<6)) + constants[i%8] + i;
+  }
+  std::array<unsigned char,9> report{};
+  for (unsigned i=0;i<8;++i) report[i+1]=static_cast<unsigned char>(words[i/4] >> (8*(i%4)));
+  return report;
 }
 
 std::string PadCommands(const Levels& levels, int (&previous)[8]) {

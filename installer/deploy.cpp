@@ -699,6 +699,8 @@ std::string saved_seat(const fs::path& game) {
 std::string seat_minimum_version(std::string_view profile) {
     const auto outputs = edtrace::seat::ParseOutputs(std::string(profile));
     if (outputs.empty()) return {};
+    if (std::any_of(outputs.begin(), outputs.end(),
+            [](const auto& p) { return p.model == edtrace::seat::JetPad; })) return "0.19.5";
     if (outputs.size() > 1 || std::any_of(outputs.begin(), outputs.end(),
             [](const auto& p) { return p.NeedsV2(); })) return "0.19.3";
     if (std::any_of(outputs.begin(), outputs.end(),

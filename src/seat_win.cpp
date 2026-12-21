@@ -6,6 +6,9 @@
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <setupapi.h>
+extern "C" {
+#include <hidsdi.h>
+}
 #include <devguid.h>
 #include <shlobj.h>
 #include <wrl/client.h>
@@ -51,14 +54,82 @@ std::vector<Device> Pads() {
   return result;
 }
 
+bool JetPadInterface(HANDLE file) {
+  HIDD_ATTRIBUTES attr{};
+  attr.Size=sizeof(attr);
+  PHIDP_PREPARSED_DATA data{};
+  if (!HidD_GetAttributes(file,&attr) || !JetPadId(attr.VendorID,attr.ProductID) ||
+      !HidD_GetPreparsedData(file,&data)) return false;
+  HIDP_CAPS caps{};
+  HIDP_VALUE_CAPS values[8]{};
+  USHORT count=8;
+  const bool valid=HidP_GetCaps(data,&caps)==HIDP_STATUS_SUCCESS && caps.OutputReportByteLength==9 &&
+      !caps.NumberOutputButtonCaps && caps.NumberOutputValueCaps<=8 &&
+      HidP_GetValueCaps(HidP_Output,values,&count,data)==HIDP_STATUS_SUCCESS && count==caps.NumberOutputValueCaps;
+  HidD_FreePreparsedData(data);
+  if (!valid) return false;
+  unsigned bits=0;
+  for (unsigned i=0;i<count;++i) {
+    const auto& v=values[i];
+    if (v.ReportID || !v.BitSize || v.BitSize>64 || !v.ReportCount || v.ReportCount>64) return false;
+    if (v.IsAlias) continue;
+    unsigned fields=v.ReportCount;
+    if (v.IsRange) {
+      fields=v.Range.DataIndexMax-v.Range.DataIndexMin+1;
+      if (!fields || fields>64 || (v.ReportCount!=1 && v.ReportCount!=fields)) return false;
+    }
+    bits+=v.BitSize*fields;
+  }
+  return bits==64;
+}
+
+std::vector<Device> JetPads() {
+  std::vector<Device> result;
+  GUID hid{};
+  HidD_GetHidGuid(&hid);
+  auto list=SetupDiGetClassDevsW(&hid,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE);
+  if (list==INVALID_HANDLE_VALUE) return result;
+  SP_DEVICE_INTERFACE_DATA info{};
+  info.cbSize=sizeof(info);
+  for (DWORD i=0;SetupDiEnumDeviceInterfaces(list,nullptr,&hid,i,&info);++i) {
+    alignas(SP_DEVICE_INTERFACE_DETAIL_DATA_W) unsigned char storage[4096]{};
+    auto detail=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage);
+    detail->cbSize=sizeof(*detail);
+    if (!SetupDiGetDeviceInterfaceDetailW(list,&info,detail,sizeof(storage),nullptr,nullptr)) continue;
+    std::wstring path(detail->DevicePath);
+    CharLowerBuffW(path.data(),static_cast<DWORD>(path.size()));
+    if (path.find(L"vid_231d&")==path.npos && path.find(L"vid_16c0&")==path.npos) continue;
+    auto file=CreateFileW(path.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
+    if (file==INVALID_HANDLE_VALUE) continue;
+    const bool valid=JetPadInterface(file);
+    CloseHandle(file);
+    const auto id=Key(path);
+    if (valid && !id.empty()) result.push_back({id,L"Gametrix JetPad · USB",6,path});
+  }
+  SetupDiDestroyDeviceInfoList(list);
+  return result;
+}
+
 struct Pad {
   HANDLE handle = INVALID_HANDLE_VALUE;
+  bool jet = false;
   int previous[8]{};
   bool Write(const std::string& cmd) {
     DWORD written = 0;
     return WriteFile(handle, cmd.data(), static_cast<DWORD>(cmd.size()), &written, nullptr) && written == cmd.size();
   }
-  bool Open(const Device& d) {
+  bool Open(const Device& d, bool jetpad) {
+    if (jetpad) {
+      handle=CreateFileW(d.path.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+      if (handle==INVALID_HANDLE_VALUE) return false;
+      if (!JetPadInterface(handle)) {
+        CloseHandle(handle);
+        handle=INVALID_HANDLE_VALUE;
+        return false;
+      }
+      jet=true;
+      return Render({});
+    }
     handle = CreateFileW((L"\\\\.\\" + d.path).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                          OPEN_EXISTING, 0, nullptr);
     DCB state{};
@@ -75,6 +146,17 @@ struct Pad {
     return Render({});
   }
   bool Render(const Levels& levels) {
+    if (jet) {
+      const auto report=JetPadReport(levels);
+      OVERLAPPED pending{};
+      DWORD written=0;
+      if (!WriteFile(handle,report.data(),static_cast<DWORD>(report.size()),&written,&pending)) {
+        if (GetLastError()!=ERROR_IO_PENDING) return false;
+        if (WaitForSingleObject(handle,25)!=WAIT_OBJECT_0) CancelIoEx(handle,&pending);
+        if (!GetOverlappedResult(handle,&pending,&written,TRUE)) return false;
+      }
+      return written==report.size();
+    }
     const auto cmd = PadCommands(levels,previous);
     return cmd.empty() || Write(cmd);
   }
@@ -325,6 +407,7 @@ struct Sensa {
 std::vector<Device> Devices(int model, Digest hash, bool shared, AudioScan* scan) {
   Apartment apartment;
   if (model == HF8) return Pads();
+  if (model == JetPad) return JetPads();
   if (model == Freyja) return SensaDevices(hash);
   return model == Off ? std::vector<Device>{} : AudioDevices(shared,scan);
 }
@@ -339,7 +422,8 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
   Pad pad;
   Sensa sensa;
   Shaker shaker;
-  if (!(p.model == HF8 ? pad.Open(*d) : p.model == Freyja ? sensa.Open(*d, stop) : shaker.Open(*d))) return false;
+  const bool usb=p.model==HF8 || p.model==JetPad;
+  if (!(usb ? pad.Open(*d,p.model==JetPad) : p.model == Freyja ? sensa.Open(*d, stop) : shaker.Open(*d))) return false;
   connected = true;
   const auto start = GetTickCount64();
   while (!stop) {
@@ -352,13 +436,13 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
     } else {
       std::lock_guard<std::mutex> guard(lock);
       if (now <= updated+100) {
-        if (p.model>=ShakeKit) audio=p.AudioFrame(current,mode);
+        if (IsAudio(p.model)) audio=p.AudioFrame(current,mode);
         else levels = p.Channels(p.Mix(current, mode));
       }
     }
-    if (!(p.model == HF8 ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
+    if (!(usb ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
           shaker.Render(p,levels,audio,test>=0))) return false;
-    Sleep(p.model == HF8 || p.model == Freyja ? 20 : 10);
+    Sleep(IsAudio(p.model) ? 10 : 20);
   }
   return true;
 }

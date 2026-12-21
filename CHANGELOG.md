@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.5
+
+- Restore ShakeKit and U-Shake6 in **Haptic seats**. Both installer tabs edit the same SRS output.
+- Restore seat previews and individual motor levels before device selection. Map SRS tuning to the connected device’s speaker order and show playback channels alongside motor numbers.
+- Keep channel levels, locations and filters when reselecting an output with the same named speakers in a different order. Disable test pulses for missing or mismatched outputs.
+- Show playback channels for custom SRS routing. Preserve matching SRS motor levels across shared playback changes and reset unrelated levels. Save the speaker layout when applying a suggested profile.
+- Add experimental Gametrix JetPad USB output for Windows and Linux/Proton. Show all eight motors in six selectable zones, with paired seat controls and independent back controls.
+
 ## 0.19.4
 
 - Add **Audio shakers** alongside **Haptic seats** on Windows and Linux/Proton. Combine up to eight outputs across both tabs, each with independent mute, gain and Ship, SRV and On foot levels. Keep controllers and VR active alongside them.

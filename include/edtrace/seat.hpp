@@ -9,7 +9,8 @@
 #include <vector>
 
 namespace edtrace::seat {
-enum Model { Off, HF8, Freyja, ShakeKit, UShake6, ButtKicker, Custom };
+enum Model { Off, HF8, Freyja, ShakeKit, UShake6, ButtKicker, Custom, JetPad };
+inline bool IsAudio(int model) { return model >= ShakeKit && model <= Custom; }
 using Levels = std::array<float, 8>;
 #ifdef _WIN32
 using Text = std::wstring;
@@ -63,6 +64,12 @@ struct AudioScan {
 std::vector<Device> Devices(int model, Digest hash, bool shared = false, AudioScan* scan = nullptr);
 
 std::string PadCommands(const Levels& levels, int (&previous)[8]);
+
+inline bool JetPadId(unsigned vendor, unsigned product) {
+  return (vendor==0x231d && (product==0x2001 || product==0x2002)) ||
+         (vendor==0x16c0 && (product==0x0613 || product==0x0125));
+}
+std::array<unsigned char,9> JetPadReport(const Levels& levels);
 
 struct Tone {
   std::array<double,voices> phases{};

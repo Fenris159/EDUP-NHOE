@@ -513,10 +513,67 @@ int dial_value(const std::string& text, int fallback, int high = 100) {
 }
 
 constexpr const char* activities[]{"Ship","SRV","On foot"};
+constexpr const char* jet_zones[]{"Left seat pair","Right seat pair","Left lower back","Right lower back","Left mid back","Right mid back"};
 
 std::string motor_key(int activity, int motor) {
     constexpr const char* prefixes[]{"ShipMotor","SrvMotor","OnFootMotor"};
     return prefixes[activity]+std::to_string(motor+1);
+}
+
+std::string srs_preview(int model) {
+    using namespace edtrace::seat;
+    if (model != ShakeKit && model != UShake6) return {};
+    return SrsLocations(model,model == ShakeKit ? "LRBD" : "LRCWBD");
+}
+
+std::string_view output_layout(const App& app, const edtrace::seat::Profile& p) {
+    if (p.layout.empty() && !p.id.empty())
+        for (const auto& d:app.seats) if (p.Matches(d)) return d.layout;
+    return p.layout;
+}
+
+std::string srs_positions(const edtrace::seat::Profile& p, std::string_view layout) {
+    using namespace edtrace::seat;
+    if (p.model!=ShakeKit && p.model!=UShake6) return {};
+    if (p.zones.empty()) return srs_preview(p.model);
+    auto positions=SrsLocations(p.model,layout);
+    if (positions.size()!=p.zones.size() || positions.find_first_not_of('0')==positions.npos) return {};
+    for (size_t i=0;i<positions.size();++i) {
+        if (p.zones[i]=='X') continue;
+        if (p.zones[i]!="XPBAPPBBPP"[positions[i]-'0'] ||
+            (!p.locations.empty() && p.locations[i]!=positions[i])) return {};
+    }
+    return positions;
+}
+
+void remap_srs_levels(edtrace::MotorLevels& motors, const std::string& from, const std::string& to) {
+    for (auto& levels : motors.activity) {
+        const auto saved=levels;
+        levels=edtrace::MotorLevels::full;
+        for (size_t i=0;i<to.size();++i) {
+            const auto index=from.find(to[i]);
+            if (to[i]!='0' && index!=from.npos) levels[i]=saved[index];
+        }
+    }
+}
+
+bool reorder_channels(edtrace::seat::Profile& p, const edtrace::seat::Device& d) {
+    if (p.id!=d.id || p.layout.empty() || p.layout.size()!=d.layout.size() ||
+        d.layout.find('Z')!=d.layout.npos) return false;
+    const auto saved=p;
+    for (size_t i=0;i<d.layout.size();++i) {
+        const auto src=saved.layout.find(d.layout[i]);
+        if (src==saved.layout.npos || d.layout.find(d.layout[i])!=i) {
+            p=saved;
+            return false;
+        }
+        p.zones[i]=saved.zones[src];
+        if (!p.locations.empty()) p.locations[i]=saved.locations[src];
+        p.events[i]=saved.events[src];
+        for (int a=0;a<3;++a) p.motors.activity[a][i]=saved.motors.activity[a][src];
+    }
+    p.layout=d.layout;
+    return true;
 }
 
 std::string seat_zones(const edtrace::seat::Profile& p) {
@@ -529,9 +586,9 @@ std::string seat_zones(const edtrace::seat::Profile& p) {
     }
     if (!p.zones.empty()) return p.zones;
     if (p.model == HF8) return "PPPPBBBB";
-    if (p.model == Freyja) return "PPBBBB";
+    if (p.model == Freyja || p.model == JetPad) return "PPBBBB";
     if (p.model == ShakeKit) return "PPBB";
-    if (p.model == UShake6) return "PPPPBB";
+    if (p.model == UShake6) return "PPBPBB";
     return "P";
 }
 
@@ -554,8 +611,8 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
         const auto& p = app.current_output();
         const bool pan_only = seat_mask(p) == 1;
         t.motors["Seat"] = {p.motors,p.motors,static_cast<int>(seat_zones(p).size())};
-        fields.push_back({"Seat","Profile","Overall strength",p.model >= edtrace::seat::ShakeKit ? 5 : 15,1,60,p.gain});
-        if (p.model >= edtrace::seat::ShakeKit) fields.push_back({"Seat","Profile","Tone",40,25,80,p.hz});
+        fields.push_back({"Seat","Profile","Overall strength",edtrace::seat::IsAudio(p.model) ? 5 : 15,1,60,p.gain});
+        if (edtrace::seat::IsAudio(p.model)) fields.push_back({"Seat","Profile","Tone",40,25,80,p.hz});
         constexpr const char* names[]{"Engines, boost and FSD travel","Ship weapons","Mining and equipment","Hull and shields",
             "Suspension, thrusters and mining rig","Turret and missiles","Landings on the seat pan","Incoming hits on the back"};
         for (int i=0; i<8; ++i) {
@@ -563,10 +620,10 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
                 fields.push_back({"Seat","Profile","Incoming hits on the seat pan",0,0,100,p.damage ? p.strength[i] : 0,0,"On foot",1});
                 continue;
             }
-            fields.push_back({"Seat","Profile",p.model<edtrace::seat::ShakeKit ? names[i] : i==0 ? "Engines" : i==3 ? "Hull & collisions" : names[i],edtrace::seat::Profile{}.strength[i],0,100,p.strength[i],
+            fields.push_back({"Seat","Profile",!edtrace::seat::IsAudio(p.model) ? names[i] : i==0 ? "Engines" : i==3 ? "Hull & collisions" : names[i],edtrace::seat::Profile{}.strength[i],0,100,p.strength[i],
                               0,i<4 ? "Ship" : i<6 ? "SRV" : "On foot",i<6 ? 3 : i==6 ? 1 : 2});
         }
-        if (p.model >= edtrace::seat::ShakeKit) {
+        if (edtrace::seat::IsAudio(p.model)) {
             fields.push_back({"Seat","Profile","Boost",100,0,100,p.boost_gain,0,"Ship",3});
             fields.push_back({"Seat","Profile","FSD travel",100,0,100,p.travel_gain,0,"Ship",3});
             fields.push_back({"Seat","Profile","Shield hits",100,0,100,p.shield_gain,0,"Ship",3});
@@ -702,13 +759,15 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
     t.open = true;
 }
 
-bool gear(const char* hint) {
+bool gear(const char* hint, const char* label = nullptr) {
     const float h = ImGui::GetFrameHeight();
     const auto p = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::Button("##tune",{h,h});
+    const float width = label ? h+ImGui::CalcTextSize(label).x+ImGui::GetStyle().FramePadding.x : h;
+    const bool clicked = ImGui::Button("##tune",{width,h});
     auto* draw = ImGui::GetWindowDrawList();
     const ImVec2 center{p.x+h*.5f,p.y+h*.5f};
     const auto color = ImGui::GetColorU32(ImGui::IsItemHovered() ? amber : blue);
+    if (label) draw->AddText({p.x+h,p.y+ImGui::GetStyle().FramePadding.y},ImGui::GetColorU32(ImGuiCol_Text),label);
     draw->AddCircle(center,h*.20f,color,20,h*.09f);
     for (int i=0; i<8; ++i) {
         float x = std::cos(i*.785398f)*h, y = std::sin(i*.785398f)*h;
@@ -813,14 +872,21 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     const auto box = [&](float x,float y,float w,float h,float radius) {
         draw->AddRect(at(x,y),at(x+w,y+h),edge,radius*s,0,2*s);
     };
-    const bool audio = seat && p.model >= edtrace::seat::ShakeKit;
+    const bool jet = seat && p.model == edtrace::seat::JetPad;
+    const auto order = seat ? srs_preview(p.model) : std::string{};
+    const auto layout = output_layout(app,p);
+    const auto positions = seat ? srs_positions(p,layout) : std::string{};
+    const bool srs = !positions.empty();
+    const bool audio = seat && edtrace::seat::IsAudio(p.model) && !srs;
+    const auto number = [&](int i) { return srs ? static_cast<int>(order.find(positions[i]))+1 : i+1; };
     const float height = seat ? 210 : 164;
     draw->AddRectFilled(pos,at(212,height),ImGui::GetColorU32(background),8*s);
     if (audio) {
         draw->AddText(at(17,18),ImGui::GetColorU32(blue),"Playback channels");
         box(8,49,196,136,12);
     } else if (seat) {
-        box(47,7,118,100,19);
+        if (srs) box(33,7,146,100,19);
+        else box(47,7,118,100,19);
         box(31,108,150,95,14);
     } else if (throttle) {
         box(16,119,180,32,7);
@@ -861,13 +927,18 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     const auto motor_name = [&](int m) -> std::string {
         if (seat) {
             const char* zone_label = zones[m]=='P' ? "Seat pan" : zones[m]=='B' ? "Back" : zones[m]=='A' ? "Both zones" : "Off";
+            if (srs) {
+                constexpr const char* parts[]{"","Center seat","Center back","","Left seat","Right seat","Left back","Right back"};
+                const auto channel = p.id.empty() ? std::string{} : "  ·  Channel "+std::to_string(m+1);
+                return parts[positions[m]-'0'] + channel;
+            }
             if (audio) {
-                const char code = m < static_cast<int>(p.layout.size()) ? p.layout[m] : 'Z';
+                const char code = m < static_cast<int>(layout.size()) ? layout[m] : 'Z';
                 return std::string(channel_name(code)) + "  ·  " + zone_label;
             }
             constexpr const char* hf[]{"Right thigh","Left thigh","Right seat","Left seat","Right back","Left back","Right shoulder","Left shoulder"};
             constexpr const char* rz[]{"Right leg","Left leg","Right waist","Left waist","Right shoulder","Left shoulder"};
-            const char* part = p.model == edtrace::seat::HF8 && m < 8 ? hf[m] :
+            const char* part = jet ? jet_zones[m] : p.model == edtrace::seat::HF8 && m < 8 ? hf[m] :
                                p.model == edtrace::seat::Freyja && m < 6 ? rz[m] : nullptr;
             return part ? std::string(part) + "  ·  " + zone_label : std::string(zone_label);
         }
@@ -886,12 +957,17 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
             const int row = i/2;
             x = (i%2 == (right_first ? 0 : 1)) ? 132 : 80;
             y = 180-row*50;
-            if (p.model == edtrace::seat::Freyja && row) y -= 50;
+            if ((jet || p.model == edtrace::seat::Freyja) && row) y -= 50;
             if (edit.count <= 2) {
                 x = 106;
                 y = i ? 56 : 155;
             } else if (edit.count <= 4) y = row ? 56 : 155;
-            if (audio) {
+            if (srs) {
+                const char part = positions[i];
+                if (part=='0') continue;
+                x = part=='4' || part=='6' ? 62 : part=='5' || part=='7' ? 150 : 106;
+                y = part=='2' || part=='6' || part=='7' ? 56 : 155;
+            } else if (audio) {
                 const int cols = std::min(4,edit.count);
                 x = 106 + (i%cols - (cols-1)*.5f)*46;
                 y = edit.count <= 4 ? 117 : i<4 ? 86 : 148;
@@ -910,11 +986,12 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
             if (steam) { x = i%2 ? 169 : 43; y = i<2 ? 124 : 76; }
             zone = !(mask & (1u<<i)) ? 0 : i<2 ? 1 : 2;
         }
-        const auto center = at(x,y);
-        ImGui::SetCursorScreenPos(at(x-17,y-17));
+        const bool pair = jet && i<2;
+        if (pair) y=178;
+        ImGui::SetCursorScreenPos(at(x-17,y-(pair ? 61 : 17)));
         ImGui::PushID(i);
         ImGui::BeginDisabled(!zone);
-        const bool clicked = ImGui::InvisibleButton("##motor",{34*s,34*s},ImGuiButtonFlags_EnableNav);
+        const bool clicked = ImGui::InvisibleButton("##motor",{34*s,(pair ? 78 : 34)*s},ImGuiButtonFlags_EnableNav);
         ImGui::EndDisabled();
         ImGui::PopID();
         if (clicked) {
@@ -924,31 +1001,38 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         }
         const bool hover = ImGui::IsItemHovered() || ImGui::IsItemFocused();
         const auto color = ImGui::GetColorU32(!zone ? line : zone == 1 ? amber : blue);
-        if (hover || (zone & t.highlight) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
-            draw->AddCircleFilled(center,19*s,edge);
-        draw->AddCircle(center,15*s,color,32,2*s);
-        if (zone == 3) {
-            draw->PathArcTo(center,15*s,1.57f,4.71f,16);
-            draw->PathStroke(ImGui::GetColorU32(amber),0,2*s);
+        const auto label = std::to_string(number(i));
+        if (pair) draw->AddLine(at(x,y-29),at(x,y-15),color,2*s);
+        for (int motor=0; motor<(pair ? 2 : 1); ++motor) {
+            const float cy=y-44*motor;
+            const auto center=at(x,cy);
+            if (hover || (zone & t.highlight) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
+                draw->AddCircleFilled(center,19*s,edge);
+            draw->AddCircle(center,15*s,color,32,2*s);
+            if (zone == 3) {
+                draw->PathArcTo(center,15*s,1.57f,4.71f,16);
+                draw->PathStroke(ImGui::GetColorU32(amber),0,2*s);
+            }
+            draw->AddText(at(x-5,cy-9),color,label.c_str());
+            if (zone && levels[i]!=100)
+                draw->AddCircleFilled(at(x+11,cy-11),4*s,ImGui::GetColorU32(amber));
         }
-        const auto label = std::to_string(i+1);
-        draw->AddText(at(x-5,y-9),color,label.c_str());
-        if (zone && levels[i]!=100)
-            draw->AddCircleFilled(at(x+11,y-11),4*s,ImGui::GetColorU32(amber));
         if (hover) ImGui::SetTooltip("%s  ·  %s  ·  %d%%",motor_name(i).c_str(),activities[t.activity],levels[i]);
     }
     ImGui::SetCursorScreenPos(pos);
     ImGui::Dummy({width,height*s});
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
+    if (jet) ImGui::TextWrapped("Linked motors share a zone. Select either one to tune both.");
+    else if (seat && !audio) ImGui::TextUnformatted("Select a motor to tune it.");
     ImGui::TextDisabled("%s",audio ? "Check ALL to apply channel changes to every category." :
-                                   "Check ALL to apply motor changes to every category.");
+                                   jet ? "Check ALL to apply zone changes to every category." : "Check ALL to apply motor changes to every category.");
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     t.highlight = 0;
     if (ImGui::BeginPopup("Motor level")) {
         const int m = t.motor;
         int& level = levels[m];
-        ImGui::Text("%s %d  ·  %s",audio ? "Channel" : "Motor",m+1,motor_name(m).c_str());
+        ImGui::Text("%s %d  ·  %s",audio ? "Channel" : jet ? "Zone" : "Motor",number(m),motor_name(m).c_str());
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(blue,"%s",activities[t.activity]);
         ImGui::SameLine(156*s);
@@ -964,18 +1048,18 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         if (ImGui::Button("Reset")) { level = 100; change = true; }
         if (change && t.all) for (auto& row : edit.values.activity) row[m] = level;
         ImGui::SameLine();
+        bool online = matches==1;
 #ifdef _WIN32
-        const bool online = seat ? !p.muted && !p.id.empty() && !p.zones.empty()
-                                 : (matches == 1 || (id == "auto" && matches > 0));
-#else
-        const bool online = seat ? !p.muted && !p.id.empty() && !p.zones.empty() : matches == 1;
+        if (id=="auto" && matches>0) online=true;
 #endif
+        if (seat) online=!p.muted && std::any_of(app.seats.begin(),app.seats.end(),
+            [&](const auto& d){return p.Matches(d);});
         ImGui::BeginDisabled(!online || !level || app.job.valid());
         if (ImGui::Button("Test pulse")) {
             if (seat) {
                 auto test = p;
                 test.gain = std::max(1, (t.fields[0].value*level+50)/100);
-                if (test.model >= edtrace::seat::ShakeKit) test.hz = t.fields[1].value;
+                if (edtrace::seat::IsAudio(test.model)) test.hz = t.fields[1].value;
                 app.run("Testing motor…",[test,m]() -> Finish {
                     require_game_stopped(GameCheck::TestPulse);
                     if (!edtrace::seat::Output{}.Test(test,m,seat_digest))
@@ -1009,7 +1093,7 @@ void tuning_dialog(App& app) {
     auto& t = app.tuning;
     const bool game = t.mode == Tune::Game, hardware = t.mode == Tune::Hardware;
     const bool seat = t.mode == Tune::Seat, route = t.mode == Tune::Route;
-    const bool audio = seat && app.current_output().model >= edtrace::seat::ShakeKit;
+    const bool audio = seat && (app.current_output().model == edtrace::seat::ButtKicker || app.current_output().model == edtrace::seat::Custom);
     const char* name = game ? "Game effects" : audio ? "Audio shaker tuning" : seat ? "Seat tuning" : hardware ? "Hardware profiles" :
                        route ? "Device mix" : t.mode == Tune::VR ? "VR controller levels" : "Gamepad tuning";
     if (t.open) { ImGui::OpenPopup(name); t.open = false; }
@@ -1191,7 +1275,7 @@ void tuning_dialog(App& app) {
                 size_t i = 0;
                 next.motors = t.motors.at("Seat").values;
                 next.gain = t.fields[i++].value;
-                if (next.model >= edtrace::seat::ShakeKit) next.hz = t.fields[i++].value;
+                if (edtrace::seat::IsAudio(next.model)) next.hz = t.fields[i++].value;
                 for (size_t s_idx = 0; s_idx < next.strength.size(); ++s_idx) {
                     const auto& f = t.fields[i++];
                     if (s_idx == 7 && active_zones == 1) {
@@ -1201,7 +1285,7 @@ void tuning_dialog(App& app) {
                         next.strength[s_idx] = f.value;
                     }
                 }
-                if (next.model >= edtrace::seat::ShakeKit) {
+                if (edtrace::seat::IsAudio(next.model)) {
                     next.boost_gain = t.fields[i++].value;
                     next.travel_gain = t.fields[i++].value;
                     next.shield_gain = t.fields[i++].value;
@@ -1501,7 +1585,7 @@ void package_section(App& app) {
 std::string seat_digest(const std::wstring& path) { return digest_file(path); }
 
 constexpr const char* seat_models[]{"Off","Next Level Racing HF8 / HF8 Pro","Razer Freyja",
-    "SRS ShakeKit","SRS U-Shake6","ButtKicker Gamer PLUS / PRO","Custom audio / Dayton / Aura"};
+    "SRS ShakeKit","SRS U-Shake6","ButtKicker Gamer PLUS / PRO","Custom audio / Dayton / Aura","Gametrix JetPad (SimShaker)"};
 constexpr const char* voice_names[]{"Engines","Weapons","Mining & equipment","Hull & collisions","SRV motion",
     "SRV turret","Foot landings","Incoming hits","Boost","FSD travel","Shield hits"};
 
@@ -1624,19 +1708,21 @@ void audio_events(edtrace::seat::Profile& p,float scale) {
     ImGui::EndTable();
 }
 
-void seat_section(App& app,bool audio) {
+void seat_section(App& app,bool audio_tab) {
     using namespace edtrace::seat;
     const float s=app.scale;
-    heading(audio ? "Audio shakers" : "Haptic seats");
-    muted_wrapped(audio ? "Mix game events into selected playback channels. Seats and controllers keep their own settings."
-                        : "Add a seat alongside your other outputs. For sound cards and shaker amplifiers, open Audio shakers.");
+    const auto visible=[&](int model){ return audio_tab ? IsAudio(model) : model<=UShake6 || model==JetPad; };
+    heading(audio_tab ? "Audio shakers" : "Haptic seats");
+    muted_wrapped(audio_tab ? "Mix game events into selected playback channels. SRS seats share their settings with Haptic seats."
+                            : "Choose a seat to preview its motors. SRS seats also appear under Audio shakers.");
     ImGui::BeginDisabled(app.job.valid());
     ImGui::BeginDisabled(app.outputs.size() >= kMaxOutputs);
     if (ImGui::Button("+ Add output")) ImGui::OpenPopup("Choose hardware");
     if (app.outputs.size() >= kMaxOutputs) ImGui::SetItemTooltip("Up to %zu simultaneous outputs are supported.", kMaxOutputs);
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("Choose hardware")) {
-        for (int i=audio ? ShakeKit : HF8; i<=(audio ? Custom : Freyja); ++i) {
+        for (int i=HF8; i<=JetPad; ++i) {
+            if (!visible(i)) continue;
 #ifndef _WIN32
             if (i==Freyja) continue;
 #endif
@@ -1644,7 +1730,7 @@ void seat_section(App& app,bool audio) {
                 app.output=app.outputs.size();
                 auto& p=app.outputs.emplace_back();
                 p.model=i;
-                if (audio) p.gain=5;
+                if (IsAudio(i)) p.gain=5;
                 app.seats_scanned=false;
             }
         }
@@ -1690,9 +1776,9 @@ void seat_section(App& app,bool audio) {
     size_t first=app.outputs.size();
     for (size_t i=0;i<app.outputs.size();++i) {
         auto& row=app.outputs[i];
-        if ((row.model>=ShakeKit)!=audio) continue;
+        if (!visible(row.model)) continue;
         if (first==app.outputs.size()) first=i;
-        if (app.output>=app.outputs.size() || (app.outputs[app.output].model>=ShakeKit)!=audio) {
+        if (app.output>=app.outputs.size() || !visible(app.outputs[app.output].model)) {
             app.output=first;
             app.seats_scanned=false;
         }
@@ -1713,13 +1799,16 @@ void seat_section(App& app,bool audio) {
     }
     if (first==app.outputs.size()) {
         ImGui::Spacing();
-        muted_wrapped(audio ? "Add an output to assign a subwoofer, stereo pair or multichannel rig." :
+        muted_wrapped(audio_tab ? "Add an output to assign a subwoofer, stereo pair or multichannel rig." :
                                "Add an output to configure a connected seat.");
         ImGui::EndDisabled();
         return;
     }
     ImGui::Separator();
     auto& p=app.outputs[app.output];
+    const bool audio=IsAudio(p.model);
+    const bool jet=p.model==JetPad;
+    const bool shaker=p.model==ButtKicker || p.model==Custom;
     ImGui::PushID(static_cast<int>(app.output));
     if (ImGui::Button("Remove output")) {
         app.outputs.erase(app.outputs.begin()+app.output);
@@ -1733,6 +1822,11 @@ void seat_section(App& app,bool audio) {
     const bool refresh=ImGui::Button("Refresh outputs");
     if (audio) {
         if (ImGui::Checkbox("Allow shared playback, including the default device",&p.shared)) {
+            if (!p.id.empty()) {
+                const auto positions=srs_positions(p,output_layout(app,p));
+                if (!positions.empty()) remap_srs_levels(p.motors,positions,srs_preview(p.model));
+                else { p.motors={}; p.damage=false; }
+            }
             p.id.clear(); p.zones.clear(); p.layout.clear(); p.locations.clear();
             if (p.shared) p.gain=5;
             app.seats_scanned=false;
@@ -1740,6 +1834,7 @@ void seat_section(App& app,bool audio) {
         if (p.shared) muted_wrapped("Speakers and headphones can play these tones. Start low and enable only the intended channels. Game audio is unchanged.");
         else muted_wrapped("Use a dedicated output. The system default is hidden. Start with the amplifier low.");
     } else if (p.model==HF8) muted_wrapped("Use wired USB and PC mode. Close HFS and SimHub before testing.");
+    else if (jet) muted_wrapped("Use USB mode and close SimShaker and SimHub. Eight motors share six zones. Each seat pan pair moves together.");
     else muted_wrapped("Freyja requires Windows, Razer Synapse and the SimHub 9.13.13 Sensa provider.");
     if ((refresh || !app.seats_scanned) && !app.job.valid()) {
         app.seats.clear();
@@ -1747,7 +1842,7 @@ void seat_section(App& app,bool audio) {
         app.run("Checking outputs…",[model=p.model,shared=p.shared,versions=app.device_versions()]() -> Finish {
             AudioScan scan;
             auto found=Devices(model,seat_digest,shared,&scan);
-            if (model>=ShakeKit) {
+            if (IsAudio(model)) {
                 const bool detailed=detailed_device_logging();
                 log_audio("audio-scan available="+std::to_string(found.size())+" shared="+std::to_string(shared)+
                           (scan.error.empty() ? "" : " error="+scan.error),versions);
@@ -1777,20 +1872,27 @@ void seat_section(App& app,bool audio) {
             const int suggested=audio ? audio_model(d) : Custom;
             const auto hint=suggested==Custom ? std::string{} : suggested==p.model ? "  ·  Recommended" :
                 std::string("  ·  Suggested profile: ")+seat_models[suggested];
-            const auto label=utf8(d.name)+hint+"  ·  "+std::to_string(d.channels)+" ch"+(d.primary ? "  ·  Default" : "")+(taken ? "  ·  In use" : "")+"##"+d.id;
+            const auto label=utf8(d.name)+hint+"  ·  "+std::to_string(d.channels)+(jet ? " zones" : " ch")+(d.primary ? "  ·  Default" : "")+(taken ? "  ·  In use" : "")+"##"+d.id;
             ImGui::BeginDisabled(taken);
             if (combo_option(label,p.Matches(d)) && !p.Matches(d)) {
-                p.id=d.id; display_layout=p.layout=d.layout; p.locations.clear();
+                const bool reordered=audio && reorder_channels(p,d);
+                if (!reordered) {
+                    if (!p.id.empty()) { p.motors={}; p.damage=false; }
+                    else if (p.model==ShakeKit || p.model==UShake6)
+                        remap_srs_levels(p.motors,srs_preview(p.model),SrsLocations(p.model,d.layout));
+                    p.id=d.id; p.layout=d.layout; p.locations.clear();
+                    p.events=Profile{}.events;
+                    p.zones=p.model==HF8 ? "PPPPBBBB" : (p.model==Freyja || jet) ? "PPBBBB" :
+                        !p.shared && p.model==ButtKicker ? "PXXXXXXX" : "XXXXXXXX";
+                    p.zones.resize(d.channels);
+                    if (!p.shared && (p.model==ShakeKit || p.model==UShake6))
+                        set_locations(p,SrsLocations(p.model,p.layout));
+                    if (seat_mask(p)!=3) p.damage=false;
+                }
+                display_layout=p.layout;
                 detected=suggested;
-                p.motors={}; p.events=Profile{}.events;
-                p.zones=p.model==HF8 ? "PPPPBBBB" : p.model==Freyja ? "PPBBBB" :
-                    !p.shared && p.model==ButtKicker ? "PXXXXXXX" : "XXXXXXXX";
-                p.zones.resize(d.channels);
-                if (!p.shared && (p.model==ShakeKit || p.model==UShake6))
-                    set_locations(p,SrsLocations(p.model,p.layout));
-                p.damage=false;
                 selected=true;
-                app.status_line=p.shared
+                app.status_line=reordered ? "Kept channel settings by speaker position. Test before saving." : p.shared
                     ? "All channels start off for safety. Pick a preset or assign channels below, and test at low strength."
                     : audio ? "Check channel assignments and test at low strength before saving." : "Seat selected.";
             }
@@ -1798,13 +1900,15 @@ void seat_section(App& app,bool audio) {
         }
         ImGui::EndCombo();
     }
-    if (detected!=Custom && detected!=p.model && !p.shared) {
+    if (detected!=Custom && detected!=p.model && visible(detected) && !p.shared) {
         const auto label=std::string("Use ")+seat_models[detected]+" profile";
         if (ImGui::GetItemRectMax().x+ImGui::CalcTextSize(label.c_str()).x+40*s <
             ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
         if (ImGui::Button(label.c_str())) {
             p.model=detected;
+            if (p.layout.empty() && display_layout.size()==p.zones.size()) p.layout=display_layout;
             set_locations(p,detected==ButtKicker ? "1" : SrsLocations(p.model,display_layout));
+            if (seat_mask(p)==1) p.damage=false;
         }
         ImGui::SetItemTooltip("Replace channel locations with the suggested layout for this output.");
     }
@@ -1819,11 +1923,12 @@ void seat_section(App& app,bool audio) {
         } else if (!p.shared && p.locations.empty())
             muted_wrapped("Check older channel assignments. Apply the matching SRS preset below to restore the recommended layout.");
     }
-    ImGui::BeginDisabled(p.id.empty() || p.zones.empty());
-    if (gear("Tune motor levels and effects")) open_tuning(app,Tune::Seat,seat_models[p.model]);
+    ImGui::BeginDisabled(shaker && (p.id.empty() || p.zones.empty()));
+    if (gear("Tune motor levels and effects",shaker ? nullptr : jet ? "Zone tuning" : "Motor tuning"))
+        open_tuning(app,Tune::Seat,seat_models[p.model]);
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(std::min(245*s,ImGui::GetContentRegionAvail().x*.55f));
+    if (ImGui::GetContentRegionAvail().x>520*s || shaker) ImGui::SameLine();
+    ImGui::SetNextItemWidth(std::min(245*s,ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize("Overall strength").x-12*s));
     ImGui::SliderInt("Overall strength",&p.gain,1,60,"%d%%",ImGuiSliderFlags_AlwaysClamp);
     const char* activities[]{"Ship","SRV","On foot"};
     if (ImGui::BeginTable("Activity",3,ImGuiTableFlags_SizingStretchSame)) {
@@ -1841,7 +1946,7 @@ void seat_section(App& app,bool audio) {
     muted_wrapped("On foot uses only enabled landings and incoming hits. Set it to 0% for controller-only feedback.");
     if (audio) audio_events(p,s);
     if (!p.zones.empty()) {
-        ImGui::SeparatorText(audio ? "Channel routing" : "Motor assignment");
+        ImGui::SeparatorText(audio ? "Channel routing" : jet ? "Zone assignment" : "Motor assignment");
         if (audio) {
             audio_presets(p, display_layout);
             if (ImGui::GetContentRegionAvail().x>570*s) ImGui::SameLine();
@@ -1888,7 +1993,7 @@ void seat_section(App& app,bool audio) {
         const bool table=wide && ImGui::BeginTable("Output map",audio ? 5 : 3,ImGuiTableFlags_RowBg);
         const float pad_x = 2 * ImGui::GetStyle().FramePadding.x;
         if (table) {
-            ImGui::TableSetupColumn(audio ? "Playback channel" : "Motor",ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn(audio ? "Playback channel" : jet ? "Zone" : "Motor",ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Location",ImGuiTableColumnFlags_WidthFixed,combo_width(audio ? "Right footwell" : "Seat pan")+6*s);
             if (audio) {
                 ImGui::TableSetupColumn(activities[app.mix_activity],ImGuiTableColumnFlags_WidthStretch);
@@ -1913,7 +2018,7 @@ void seat_section(App& app,bool audio) {
             ImGui::AlignTextToFramePadding();
             const char layout_code = i < static_cast<int>(display_layout.size()) ? display_layout[i] : 'Z';
             const char* label=audio ? channel_name(layout_code) :
-                p.model==HF8 ? hf[i] : i<6 ? rz[i] : "Motor";
+                p.model==HF8 ? hf[i] : jet ? jet_zones[i] : i<6 ? rz[i] : "Motor";
             if (audio && app.identifying==i+1) ImGui::TextColored(amber,"%d   %s",i+1,label);
             else ImGui::Text("%d   %s",i+1,label);
             if (table) ImGui::TableNextColumn();
