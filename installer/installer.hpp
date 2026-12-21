@@ -32,6 +32,8 @@ fs::path home();
 fs::path environment(const char* name);
 fs::path config_directory();
 fs::path cache_directory();
+enum class SystemPackage { Unmanaged, Debian, Arch };
+SystemPackage system_package();
 #ifndef _WIN32
 fs::path running_appimage();
 #endif
@@ -113,6 +115,7 @@ std::vector<Candidate> normalize(const fs::path& selected, Candidate context = {
 std::vector<Candidate> detect();
 std::string validate_game(const fs::path& game);
 std::optional<std::string> hid_notice();
+std::string steam_virtual_slots(const fs::path& logs, const fs::path& game);
 
 struct VdfEntry {
     std::string key;

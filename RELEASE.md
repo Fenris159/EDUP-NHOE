@@ -1,22 +1,26 @@
-## EDUP-NHOE 0.19.5
+## EDUP-NHOE 0.19.6
 
-**Seat diagrams are back, and the Gametrix JetPad joins the lineup.** On Windows and Linux/Proton, you can preview a seat and tune individual motors before choosing a connected device.
+**Tune vibration while you play.** Save a change, switch back to Elite and feel the result without restarting the game. This release also updates the installer alongside the mod and improves Steam Controller detection.
 
-[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.5/EDUP-NHOE-Installer-0.19.5-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.5/EDUP-NHOE-Installer-0.19.5-x86_64.AppImage) · [Device coverage and setup](https://github.com/Fenris159/EDUP-NHOE/blob/v0.19.5/README.md#supported-devices)
+[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-x86_64.AppImage) · [Debian / Ubuntu](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/edup-nhoe-installer_0.19.6_amd64.deb) · [Portable Linux](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-linux-x86_64.tar.gz) · [Arch recipe](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.6/EDUP-NHOE-Installer-0.19.6-aur.tar.gz)
 
-### Seat setup and tuning
+### Updating from an older installer
 
-- Find **SRS ShakeKit** and **SRS U-Shake6** under **Haptic seats** again. You can also configure them under **Audio shakers**. Add a seat once and either tab will show the same settings.
-- Open **Motor tuning**, choose **Ship**, **SRV** or **On foot**, then click a motor. Amber shows the seat pan and cyan shows the back. Check **ALL** to use the selected level in every activity.
-- The SRS diagram keeps motor numbers stable when the sound card presents channels in a different order. Select a motor to see which playback channel drives it. If the same device reorders its named speakers, reselect it after **Refresh outputs** to keep your levels, assignments and effect filters.
-- Custom wiring and older profiles that differ from the standard SRS layout show a playback channel grid. Switching shared playback preserves levels for matching SRS motor positions and clears unrelated channel settings.
+Close Elite and its launcher. **Download and run or install the 0.19.6 installer once**, then choose **Installation → Update mod** if offered. Older installers could update the game files while leaving their own version behind. Check the version at the top of the installer.
 
-### Experimental Gametrix JetPad support
+From 0.19.6 onward, the installer checks GitHub on launch. Click **Update available** at the bottom right to review both versions. Confirm once to update whichever components are behind. The installer reopens automatically when it updates itself. Saved tuning is preserved.
 
-Choose **Haptic seats → + Add output → Gametrix JetPad (SimShaker)**. Use USB mode and close other apps driving the pad. The eight motors have six controls. Each side of the seat pan moves as a pair, and the four back motors are independent. Use **Zone tuning** to adjust them.
+Windows, AppImage and portable Linux copies need a writable location. Debian and Ubuntu use APT. Arch builds the release recipe with makepkg and installs it with pacman. System packages require a desktop authorization prompt.
 
-We checked USB output in simulation. [Hardware feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) is welcome, especially on motor placement and intensity. See the [JetPad setup guide](https://github.com/Fenris159/EDUP-NHOE/blob/v0.19.5/README.md#gametrix-jetpad) for connection and Linux permissions.
+### Live tuning on Windows and Linux/Proton
 
-### Updating
+- Use **Game effects → Apply** for global changes. Open the gear beside a device to adjust its motor levels.
+- Drag an individual motor slider and release it to sample the new strength for **1.5 seconds** before saving. During play, only active outputs can respond. Seat samples respect overall strength.
+- Use **Save selection** for the multi-device mix. For seats and audio shakers, choose **Apply** in the tuning window, then **Save outputs**.
+- Close Elite and its launcher before changing devices, rewiring channels or installing files.
 
-Close Elite and its launcher. Update the installer, then choose **Installation → Update mod**. JetPad requires the 0.19.5 mod. To save tuning changes, click **Apply**, select the connected device if needed, and choose **Save outputs**.
+### Steam Controller and Steam Frame
+
+- Windows now checks the individual grip and trackpad reports even when the device advertises a larger output buffer. Windows and Linux logs include more detail about which reports were found and why an interface was skipped.
+- If rumble works in Elite but the installer shows no controller, open **Controller → Refresh** while playing. Steam Input slots visible inside Elite appear separately, with the selected slot marked. These entries are informational. Leave **Automatic** selected to follow slot 0 alongside SteamVR.
+- We replayed 120 recorded feedback levels in simulation. Gamepad and VR output matched across all samples, including 10 stops. Native hardware feedback is welcome. If detection still fails, share **installer-devices.log** and **controller-routing.log** with your connection type in a [hardware report](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose).

@@ -421,7 +421,7 @@ bool WriteMotors(Output out, const FlightStickModel& model, BYTE base, BYTE grip
 struct StickState {
   Output out{};
   HANDLE raw = nullptr;
-  bool active = false;
+  bool active = false, sampling = false;
   ComfortLimiter limiter;
   HapticFrame levels{};
 
@@ -444,22 +444,24 @@ std::uint64_t published = 0;
 
 bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic, int motor, float gain) {
   if (model.neo()) {
-    const bool ok = HotasNeoTest(gain);
+    const bool ok = HotasNeoTest(motor < 0 ? .43f * gain : gain, motor < 0 ? 260 : kMotorPulseMs);
     diagnostic = {ok ? "ready" : "sdk-test-failed"};
     return ok;
   }
   const auto out = OpenStick(model, raw, diagnostic);
   if (out.file == INVALID_HANDLE_VALUE) return false;
   auto pulse = [&](BYTE first, BYTE second) {
-    const int repeats = model.winwing() ? 12 : 1;
-    for (int i = 0; i < repeats; ++i) {
+    const auto duration = motor >= 0 ? kMotorPulseMs : model.winwing() ? 240u : 250u;
+    const bool refresh = model.winwing() || (motor >= 0 && model.single());
+    const auto end = GetTickCount64() + duration;
+    do {
       if (!WriteMotors(out, model, first, second)) return false;
-      Sleep(model.winwing() ? 20 : 250);
-    }
+      Sleep(refresh ? 20 : duration);
+    } while (refresh && GetTickCount64() < end);
     return true;
   };
   bool ok = true;
-  const auto level = static_cast<BYTE>(110 * gain);
+  const auto level = static_cast<BYTE>((motor < 0 ? 110 : model.originalVelocityOne() ? 250 : 255) * gain);
   if (!model.single() && motor <= 0) {
     ok = pulse(level, 0) && WriteMotors(out, model, 0, 0);
     if (ok && motor < 0) Sleep(200);
@@ -556,7 +558,8 @@ void FlightStickStop() noexcept {
 }
 
 bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const HapticsConfig& config, std::uint32_t di_product) {
-  if (!enabled) {
+  const auto* sample = FlightStickForId(routing::pulse_id);
+  if (!enabled && !sample) {
     if (next_scan) FlightStickStop();
     return false;
   }
@@ -604,7 +607,7 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     if (multi ? routing::plan.Find(model.id) < 0 : !Selected(selected, model)) continue;
     const auto& profile = config.sticks[i];
     auto& state = sticks[i];
-    if (!profile.enabled) {
+    if (!profile.enabled || (!enabled && sample != &model)) {
       status[i] = {"disabled"};
       if (state.raw) state.Stop(model);
       continue;
@@ -655,11 +658,13 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
                                  TranslateStickMotor(profile.grip, source, levels.high, elapsed)};
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
-    if (running || HapticNonzero(levels)) {
+    if (running || HapticNonzero(levels) || sample == &model || state.sampling) {
       const auto& motors = routing::stick_levels[i];
       const int mode = routing::context;
-      const float base = levels.low * motors.gain(mode,0);
-      const float grip = levels.high * motors.gain(mode,model.single() ? 0 : 1);
+      state.sampling = sample == &model;
+      const auto pulse = routing::pulse.Pad(3);
+      const float base = state.sampling ? pulse.low : levels.low * motors.gain(mode,0);
+      const float grip = state.sampling ? (model.single() ? pulse.low : pulse.high) : levels.high * motors.gain(mode,model.single() ? 0 : 1);
       const float scale = model.originalVelocityOne() ? 250.0f : 255.0f;
       const bool sent = model.neo() ? HotasNeoWrite(grip) :
           WriteMotors(state.out, model, static_cast<BYTE>(base * scale), static_cast<BYTE>(grip * scale));

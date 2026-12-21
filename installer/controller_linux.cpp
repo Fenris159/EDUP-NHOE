@@ -87,9 +87,10 @@ ControllerTestResult test_controller(const fs::path&, std::string_view, std::str
         edtrace::LinuxUrsaOutput stick;
         if (!stick.Select(target)) throw std::runtime_error("Check the WINWING connection and USB hidraw write access.");
         if (motor > 0) throw std::runtime_error("This stick has one grip motor.");
-        if (!stick.Apply({edtrace::HapticUnit(gain) * (110.f / 255.f)}, 240))
+        const auto duration = motor < 0 ? 240u : edtrace::kMotorPulseMs;
+        if (!stick.Apply({edtrace::HapticUnit(gain) * (motor < 0 ? 110.f / 255.f : 1.f)}, duration))
             throw std::runtime_error("The WINWING grip rejected the vibration test.");
-        SDL_Delay(240);
+        SDL_Delay(duration);
         if (!stick.Apply({}, 0)) throw std::runtime_error("Could not stop the WINWING vibration test.");
         log_devices("test-sent id=" + target + " motor_mask=1", versions);
         return {std::move(target), 1};
@@ -97,14 +98,16 @@ ControllerTestResult test_controller(const fs::path&, std::string_view, std::str
     edtrace::SdlOutput output;
     if (!output.Select(target)) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");
     if (motor >= 0 && !(output.MotorMask() & (1u << motor))) throw std::runtime_error("This motor is unavailable.");
-    const auto pulse = [&](int i) { return motor < 0 || motor == i ? gain * (i < 2 ? .45f : .6f) : 0.f; };
-    const bool sent = output.Apply({pulse(0),pulse(1),pulse(2),pulse(3)}, 450);
+    const auto pulse = [&](int i) { return motor < 0 || motor == i ? gain * (motor >= 0 ? 1.f : i < 2 ? .45f : .6f) : 0.f; };
+    const auto duration = motor < 0 ? 450u : edtrace::kMotorPulseMs;
+    const bool sent = output.Apply({pulse(0),pulse(1),pulse(2),pulse(3)}, duration);
     if (motor >= 0 && !(output.MotorMask() & (1u << motor))) {
         output.Apply({}, 0);
         throw std::runtime_error("This motor is unavailable.");
     }
     if (!sent) throw std::runtime_error("The controller rejected the vibration test.");
-    SDL_Delay(450);
+    SDL_Delay(duration);
+    output.Apply({}, 0);
     log_devices("test-sent motor_mask=" + std::to_string(output.MotorMask()), versions);
     return {std::move(target), output.MotorMask()};
 } catch (...) {

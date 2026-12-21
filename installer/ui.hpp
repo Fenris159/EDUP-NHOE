@@ -9,6 +9,9 @@ void rescale_ui(float scale);
 void render_ui();
 void shutdown_ui();
 bool portable_installer();
+#ifndef _WIN32
+bool arch_installer_owned();
+#endif
 void restart_installer(const std::string& bytes, const std::string& version);
 fs::path choose_path(bool folder, const fs::path& initial);
 void open_path(const fs::path& path);

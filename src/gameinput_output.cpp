@@ -32,7 +32,7 @@ std::atomic<DWORD> error{ERROR_NOT_READY};
 std::atomic<bool> initialized{false};
 std::atomic<std::uintptr_t> runtime_base{0};
 std::atomic<std::size_t> runtime_size{0};
-bool enabled = false, foreground = false, stopped = false;
+bool enabled = false, foreground = false, stopped = false, sampling = false;
 bool controlled = false;
 bool overflowed = false;
 unsigned connected_slots = 1;
@@ -803,7 +803,8 @@ bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept 
   const bool live_focused = foreground || VrFocused();
   connected_slots = slots;
   const auto match = enabled ? Unique() : UniqueMatch{};
-  auto* candidate = live_focused ? match.device : nullptr;
+  const bool sample = match.device && routing::Pulsing(selection);
+  auto* candidate = live_focused || sample ? match.device : nullptr;
   if (!enabled) matches = 0;
   if (candidate != selected) {
     DetachSelected(prev_selected, prev_zero_native);
@@ -817,6 +818,14 @@ bool GameInputOutputPoll(bool requested, bool focused, unsigned slots) noexcept 
       candidate->AddRef(); selected = candidate;
     }
   }
+  if (selected && (sample || sampling)) {
+    const auto f = sample ? routing::pulse.Pad(selected->GetSupportedRumbleMotors()) : HapticFrame{};
+    const gi::GameInputRumbleParams value{f.low,f.high,f.left,f.right};
+    gameinput_preview = sample ? &value : nullptr;
+    selected->SetRumbleState(&value);
+    gameinput_preview = nullptr;
+  }
+  sampling = sample;
   steam_virtual_fallback = selected != nullptr && match.steam_virtual;
   vid_pid_fallback = selected != nullptr && match.vid_pid;
 
@@ -889,7 +898,8 @@ GameInputSubmission GameInputOutputSubmit(DWORD index, const XINPUT_VIBRATION& v
   if (enabled && index == 0) {
     if (!controlled) foreground = DesktopFocused();
     const bool live_focused = foreground || VrFocused();
-    if (!live_focused) {
+    if (sampling && selected) result = GameInputSubmission::Submitted;
+    else if (!live_focused) {
       DetachSelected(prev_selected, prev_zero_native);
       if (prev_selected) ++stops;
       if (ffb_primary) clear_ffb = true;

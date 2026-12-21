@@ -163,7 +163,10 @@ struct App {
     std::string package_version, package_hash;
     std::string bundled_version, bundled_hash;
     std::optional<Release> release, installer_release;
-    bool can_update_installer = false;
+    std::future<Finish> update_check;
+    std::string check_error;
+    bool can_update_installer = false, show_update = false;
+    SystemPackage system = SystemPackage::Unmanaged;
     bool previews = true;
     bool vr = false;
     ForeignAction foreign_action = ForeignAction::None;
@@ -188,6 +191,7 @@ struct App {
     bool pending_viper_group = false;
     std::string controller_id = "auto";
     bool controllers_scanned = false;
+    std::string steam_slots;
     std::vector<edtrace::seat::Profile> outputs;
     size_t output=0;
     int mix_activity=0;
@@ -212,7 +216,41 @@ struct App {
         job = std::async(std::launch::async, std::move(work));
     }
 
+    bool newer_mod() const {
+        if (!release) return false;
+        try {
+            const auto latest = parse_version(release->version);
+            return (package_version.empty() || parse_version(package_version) < latest) &&
+                   (!details.status.receipt || parse_version(details.status.version) < latest);
+        } catch (const std::exception&) { return false; }
+    }
+
+    void check_releases() {
+        release.reset();
+        installer_release.reset();
+        check_error.clear();
+        update_check = std::async(std::launch::async, [include = previews]() -> Finish {
+            std::optional<Release> installer;
+            auto mod = check_updates("0.0.0", include, &installer);
+            const auto system = installer ? system_package() : SystemPackage::Unmanaged;
+            bool supported = system != SystemPackage::Unmanaged || (installer && portable_installer());
+#ifndef _WIN32
+            if (system == SystemPackage::Arch) supported = arch_installer_owned();
+#endif
+            return [mod,installer,system,supported](App& a) {
+                a.release = mod;
+                a.installer_release = installer;
+                a.can_update_installer = supported;
+                a.system = system;
+            };
+        });
+    }
+
     void poll() {
+        if (update_check.valid() && update_check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try { update_check.get()(*this); }
+            catch (const std::exception& error) { check_error = error.what(); }
+        }
         if (!job.valid() || job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             return;
         }
@@ -227,6 +265,10 @@ struct App {
     }
 
     void finish_selection(Candidate selection, GameDetails readback) {
+        if (target.game != selection.game || target.prefix != selection.prefix) {
+            steam_slots.clear();
+            controllers_scanned = false;
+        }
         target = std::move(selection);
         details = std::move(readback);
         pending_controller.reset();
@@ -261,7 +303,6 @@ struct App {
         }
         chain_dll_dirty = false;
         reset = false;
-        release.reset();
     }
 
     void select(Candidate selection) {
@@ -835,6 +876,43 @@ void dial_control(Dial& f, bool keys, int zones, int& highlight) {
 std::string seat_digest(const std::wstring& path);
 const char* channel_name(char code);
 
+bool released_slider() {
+    return ImGui::IsItemDeactivatedAfterEdit() && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+}
+
+void motor_sample(App& app, std::string id, int motor, int level, edtrace::seat::Profile seat = {}) {
+    if (seat.model) id = seat.id;
+    const auto game = app.details.live && app.details.has_config && app.path == utf8(app.target.game)
+        ? app.target.game : fs::path{};
+    app.run("Sampling motor…",[id,motor,level,seat,game,file=app.package,hash=app.package_hash,versions=app.device_versions()]() -> Finish {
+        if (!running_game(GameCheck::TestPulse).empty()) {
+            if (game.empty()) throw std::runtime_error("Choose the running game's installation to sample a motor.");
+            const edtrace::MotorPulse pulse{static_cast<unsigned char>(motor),static_cast<unsigned char>(level),
+                static_cast<unsigned char>(seat.model ? seat.gain : 0),static_cast<unsigned char>(seat.hz)};
+            const auto path = game / "nhoe.motor-pulse";
+            atomic_write(path,std::string(reinterpret_cast<const char*>(&pulse),sizeof(pulse))+id,false,false,true);
+            for (int i=0; i<40 && path_exists(path); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (path_exists(path)) {
+                remove_file(path);
+                throw std::runtime_error("No response from Elite. Check that the matching mod is running.");
+            }
+            return [](App& a) { a.status_line="Sample requested. Only active outputs can respond while Elite is running."; };
+        }
+        if (level && seat.model) {
+            if (!edtrace::seat::Output{}.Test(seat,motor,seat_digest,level))
+                throw std::runtime_error("Output unavailable. Check the connection and refresh.");
+        } else if (level) {
+            auto result = test_controller(file,hash,id,versions,motor,level*.01f);
+            return [result=std::move(result)](App& a) {
+                for (auto& choice : a.controllers)
+                    if (choice.id == result.id) choice.motors = result.motors;
+                a.status_line="Motor pulse sent.";
+            };
+        }
+        return [level](App& a) { a.status_line=level ? "Motor pulse sent." : "Motor level set to zero."; };
+    });
+}
+
 unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel* stick) {
     auto& t = app.tuning;
     const bool seat = t.mode == Tune::Seat;
@@ -1039,6 +1117,8 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         bool change = ImGui::Checkbox("ALL",&t.all);
         ImGui::SetNextItemWidth(154*s);
         change |= ImGui::SliderInt("##strength",&level,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp|ImGuiSliderFlags_NoInput);
+        const bool released = released_slider();
+        ImGui::SetItemTooltip("Release to feel this level for 1.5 seconds.");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(70*s);
         if (ImGui::InputScalar("##strength_num",ImGuiDataType_S32,&level,nullptr,nullptr,"%d%%",ImGuiInputTextFlags_AutoSelectAll)) {
@@ -1055,27 +1135,13 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         if (seat) online=!p.muted && std::any_of(app.seats.begin(),app.seats.end(),
             [&](const auto& d){return p.Matches(d);});
         ImGui::BeginDisabled(!online || !level || app.job.valid());
-        if (ImGui::Button("Test pulse")) {
+        if (ImGui::Button("Test pulse") || (released && online && !app.job.valid())) {
             if (seat) {
                 auto test = p;
-                test.gain = std::max(1, (t.fields[0].value*level+50)/100);
+                test.gain = t.fields[0].value;
                 if (edtrace::seat::IsAudio(test.model)) test.hz = t.fields[1].value;
-                app.run("Testing motor…",[test,m]() -> Finish {
-                    require_game_stopped(GameCheck::TestPulse);
-                    if (!edtrace::seat::Output{}.Test(test,m,seat_digest))
-                        throw std::runtime_error("Seat unavailable. Check the connection and refresh.");
-                    return [](App& a) { a.status_line="Seat pulse sent."; };
-                });
-            } else {
-                app.run("Testing motor…",[id,m,level,file=app.package,hash=app.package_hash,versions=app.device_versions()]() -> Finish {
-                    auto result = test_controller(file,hash,id,versions,m,level*.01f);
-                    return [result=std::move(result)](App& a) {
-                        for (auto& choice : a.controllers)
-                            if (choice.id == result.id) choice.motors = result.motors;
-                        a.status_line="Motor pulse sent.";
-                    };
-                });
-            }
+                motor_sample(app,id,m,level,test);
+            } else motor_sample(app,id,m,level);
         }
         ImGui::EndDisabled();
         if (!online) ImGui::TextDisabled("Connect an output to test.");
@@ -1127,7 +1193,7 @@ void tuning_dialog(App& app) {
     }
     else if (game) muted_wrapped("Shared across outputs that support each effect. Search all groups by event or INI key.");
     else if (hardware) muted_wrapped("Each model shares one profile. Use the lowest comfortable force feedback limit.");
-    else muted_wrapped("Applies to this selection on launch. Trigger strength affects supported motors and fallback rumble.");
+    else muted_wrapped("Trigger strength affects supported motors and fallback rumble.");
     const bool compact = ImGui::GetContentRegionAvail().x < 560*s;
     bool reset_scroll = ImGui::IsWindowAppearing();
     if (game || hardware) {
@@ -1250,7 +1316,7 @@ void tuning_dialog(App& app) {
                 edits.push_back({section,motor_key(a,m),std::to_string(edit.values.activity[a][m])});
     const auto changed = edits.size() + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
     ImGui::BeginDisabled(!changed);
-    if (ImGui::Button("Undo")) {
+    if (ImGui::Button("Revert changes")) {
         for (auto& f : t.fields) f.value = f.saved;
         for (auto& [section,edit] : t.motors) edit.values = edit.saved;
     }
@@ -1265,51 +1331,45 @@ void tuning_dialog(App& app) {
     if (ImGui::GetContentRegionAvail().x > apply) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x-apply);
     ImGui::BeginDisabled(!changed || ((!staged || (route && !edits.empty())) && !writable) || app.job.valid());
     if (primary("Apply")) {
-        const bool writes_file = seat ? !staged : (!route || !edits.empty());
-        if (writes_file && !running_game().empty()) {
-            app.warning = true;
-            app.status_line = "Close Elite Dangerous before changing files.";
+        if (seat) {
+            auto next = app.current_output();
+            size_t i = 0;
+            next.motors = t.motors.at("Seat").values;
+            next.gain = t.fields[i++].value;
+            if (edtrace::seat::IsAudio(next.model)) next.hz = t.fields[i++].value;
+            for (size_t s_idx = 0; s_idx < next.strength.size(); ++s_idx) {
+                const auto& f = t.fields[i++];
+                if (s_idx == 7 && active_zones == 1) {
+                    next.damage = f.value > 0;
+                    if (f.value > 0 || f.value != f.saved) next.strength[s_idx] = f.value;
+                } else {
+                    next.strength[s_idx] = f.value;
+                }
+            }
+            if (edtrace::seat::IsAudio(next.model)) {
+                next.boost_gain = t.fields[i++].value;
+                next.travel_gain = t.fields[i++].value;
+                next.shield_gain = t.fields[i++].value;
+            }
+            next.landing = t.fields[i++].value;
+            if (active_zones != 1) next.damage = t.fields[i].value != 0;
+            app.current_output() = next;
+            app.status_line="Choose Save outputs to apply these levels in game.";
+        } else if (route) {
+            for (size_t i=0; i<t.fields.size(); ++i) app.routes.rows[t.route].gain[i] = t.fields[i].value;
+            app.status_line = "Device mix updated. Save selection to write your routes.";
         } else {
-            if (seat) {
-                auto next = app.current_output();
-                size_t i = 0;
-                next.motors = t.motors.at("Seat").values;
-                next.gain = t.fields[i++].value;
-                if (edtrace::seat::IsAudio(next.model)) next.hz = t.fields[i++].value;
-                for (size_t s_idx = 0; s_idx < next.strength.size(); ++s_idx) {
-                    const auto& f = t.fields[i++];
-                    if (s_idx == 7 && active_zones == 1) {
-                        next.damage = f.value > 0;
-                        if (f.value > 0 || f.value != f.saved) next.strength[s_idx] = f.value;
-                    } else {
-                        next.strength[s_idx] = f.value;
-                    }
-                }
-                if (edtrace::seat::IsAudio(next.model)) {
-                    next.boost_gain = t.fields[i++].value;
-                    next.travel_gain = t.fields[i++].value;
-                    next.shield_gain = t.fields[i++].value;
-                }
-                next.landing = t.fields[i++].value;
-                if (active_zones != 1) next.damage = t.fields[i].value != 0;
-                app.current_output() = next;
-                app.status_line="Tuning applied. Choose Save outputs for the next launch.";
-            } else if (route) {
-                for (size_t i=0; i<t.fields.size(); ++i) app.routes.rows[t.route].gain[i] = t.fields[i].value;
-                app.status_line = "Device mix updated. Save selection to write your routes.";
-            } else {
-                for (const auto& f : t.fields)
-                    if (f.value != f.saved)
-                        edits.push_back({f.section,f.key,f.high == 2 ? hands[f.value] : std::to_string(f.value)});
-            }
-            if (!seat && !edits.empty()) {
-                app.run("Saving tuning…",[game=app.target.game,edits=std::move(edits),route]() -> Finish {
-                    save_tuning(game,edits);
-                    return [route](App& a) { a.status_line = route ? "Motor levels saved. Use Save selection for your device mix." : "Tuning saved to nhoe.ini for the next launch."; };
-                });
-            }
-            ImGui::CloseCurrentPopup();
+            for (const auto& f : t.fields)
+                if (f.value != f.saved)
+                    edits.push_back({f.section,f.key,f.high == 2 ? hands[f.value] : std::to_string(f.value)});
         }
+        if (!seat && !edits.empty()) {
+            app.run("Saving tuning…",[game=app.target.game,edits=std::move(edits),route]() -> Finish {
+                save_tuning(game,edits);
+                return [route](App& a) { a.status_line = route ? "Motor levels saved. Use Save selection for your device mix." : "Tuning saved. Return to Elite to feel the changes."; };
+            });
+        }
+        ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     const bool block_escape = t.subpopup_open;
@@ -1516,70 +1576,16 @@ void package_section(App& app) {
         }
     }
     ImGui::Spacing();
-    if (ImGui::Checkbox("Include preview releases", &app.previews)) {
-        app.release.reset();
-        app.installer_release.reset();
-    }
+    ImGui::BeginDisabled(app.update_check.valid());
+    const bool channel_changed = ImGui::Checkbox("Include preview releases", &app.previews);
     if (ImGui::GetContentRegionAvail().x >= 475 * app.scale) ImGui::SameLine();
-    if (ImGui::Button("Check GitHub for updates")) {
-        std::string version = app.bundled_version.empty() ? "0.0.0" : app.bundled_version;
-        for (const auto& value : {app.package_version, app.details.status.version}) {
-            if (!value.empty() && parse_version(version) < parse_version(value)) {
-                version = value;
-            }
-        }
-        app.release.reset();
-        app.installer_release.reset();
-        app.run("Checking GitHub Releases…", [version, previews = app.previews]() -> Finish {
-            std::optional<Release> installer;
-            const auto release = check_updates(version, previews, &installer);
-            return [release, installer](App& a) {
-                a.release = release;
-                a.installer_release = installer;
-                a.can_update_installer = installer && portable_installer();
-                a.status_line = installer ? "Installer " + installer->version + " is available." :
-                                release ? "Mod " + release->version + " is available." :
-                                          "No newer installer or mod package is available on this channel.";
-            };
-        });
-    }
-    if (app.installer_release) {
-        const auto& version = app.installer_release->version;
-        if (app.can_update_installer) {
-            muted_wrapped("Save your settings before restarting. The new installer includes the mod. "
-                          "After restart, choose Update mod if your game files are older.");
-            if (primary(("Update installer to " + version + " and restart").c_str())) {
-                app.run("Downloading and verifying the installer…", [release = *app.installer_release]() -> Finish {
-                    auto bytes = download_installer(release);
-                    return [bytes = std::move(bytes), version = release.version](App&) {
-                        restart_installer(bytes, version);
-                    };
-                });
-            }
-        } else {
-            muted_wrapped("Use a writable copy of the installer or update through your package manager.");
-            if (ImGui::Button(("View release " + version).c_str())) {
-                try {
-                    open_url(("https://github.com/Fenris159/EDUP-NHOE/releases/tag/v" + version).c_str());
-                } catch (const std::exception& error) {
-                    app.warning = true;
-                    app.status_line = error.what();
-                }
-            }
-        }
-    }
-    if (app.release && ImGui::Button(("Download mod ZIP " + app.release->version).c_str())) {
-        app.run("Downloading and verifying the release…", [release = *app.release]() -> Finish {
-            const auto zip = download_release(release);
-            return [release, zip](App& a) {
-                a.package = zip.path;
-                a.package_version = release.version;
-                a.package_hash = zip.archive_hash;
-                a.release.reset();
-                a.status_line = "Release verified and selected for installation.";
-            };
-        });
-    }
+    if (ImGui::Button("Check GitHub for updates") || channel_changed) app.check_releases();
+    ImGui::EndDisabled();
+    if (app.update_check.valid()) muted_wrapped("Checking GitHub…");
+    else if (!app.check_error.empty()) muted_wrapped(app.check_error);
+    else if (app.installer_release || app.newer_mod()) {
+        if (ImGui::Button("Review update")) app.show_update = true;
+    } else muted_wrapped("No newer release found on this channel.");
 }
 
 std::string seat_digest(const std::wstring& path) { return digest_file(path); }
@@ -1758,13 +1764,23 @@ void seat_section(App& app,bool audio_tab) {
                 return [outputs](App& a) {
                     a.details.outputs=outputs;
                     a.pending_seat.reset();
-                    a.status_line="Seats and audio shakers saved for the next launch.";
+                    a.status_line="Output tuning saved. Restart Elite for device or channel routing changes.";
                 };
             });
         }
     }
     ImGui::EndDisabled();
-    if (ImGui::GetContentRegionAvail().x>400*s) {
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(encoded_outputs==EncodeOutputs(app.details.outputs) && !app.pending_seat);
+    if (ImGui::Button("Revert changes")) {
+        app.outputs=app.details.outputs;
+        app.pending_seat.reset();
+        app.output=0;
+        app.seats_scanned=false;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::GetContentRegionAvail().x>295*s) {
         ImGui::SameLine();
         ImGui::TextDisabled("%zu %s across both tabs",app.outputs.size(),app.outputs.size()==1 ? "output" : "outputs");
     }
@@ -1773,6 +1789,7 @@ void seat_section(App& app,bool audio_tab) {
     else if (needs_upgrade) muted_wrapped("Save now to apply these outputs when you install version " + minimum + " or newer.");
     else if (!writable) muted_wrapped("These outputs will be saved when you install the mod.");
     else if (encoded_outputs!=EncodeOutputs(app.details.outputs)) ImGui::TextColored(amber,"Unsaved changes on the output tabs");
+    else muted_wrapped("Save levels while playing. Close Elite and its launcher to change devices or channel routing.");
     size_t first=app.outputs.size();
     for (size_t i=0;i<app.outputs.size();++i) {
         auto& row=app.outputs[i];
@@ -2049,6 +2066,9 @@ void seat_section(App& app,bool audio_tab) {
                 ImGui::BeginDisabled(p.zones[i]=='X');
                 ImGui::SetNextItemWidth(table ? -1 : 110*s);
                 ImGui::SliderInt("##channel",&p.motors.activity[app.mix_activity][i],0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                if (released_slider() && selected && !p.muted && p.zones[i]!='X' && !app.job.valid())
+                    motor_sample(app,{},i,p.motors.activity[app.mix_activity][i],p);
+                ImGui::SetItemTooltip("Release to feel this channel for 1.5 seconds.");
                 ImGui::EndDisabled();
                 if (table) ImGui::TableNextColumn();
                 if (ImGui::Button(p.events[i]==all_events ? "All effects" : p.events[i] ? "Filtered" : "None"))
@@ -2112,12 +2132,22 @@ void controller_section(App& app) {
         app.controllers_scanned = true;
         app.detailed_logging = detailed_device_logging();
         app.run("Detecting connected game controllers…",
-                [file = app.package, hash = app.package_hash, versions = app.device_versions()]() -> Finish {
-            auto found = controllers(file, hash, versions);
-            return [found = std::move(found), notice = hid_notice()](App& a) mutable {
+                [file = app.package, hash = app.package_hash, versions = app.device_versions(), target = app.target]() -> Finish {
+            auto slots = steam_virtual_slots(find_diagnostics(target), target.game);
+            std::vector<edtrace::ControllerChoice> found;
+            std::string scan_error;
+            try { found = controllers(file, hash, versions); }
+            catch (const std::exception& e) { scan_error = e.what(); }
+            return [found = std::move(found), notice = hid_notice(), slots = std::move(slots), scan_error](App& a) mutable {
                 a.hid = notice;
                 a.controllers = std::move(found);
-                if (a.controllers.empty()) {
+                a.steam_slots = std::move(slots);
+                if (!scan_error.empty()) {
+                    a.warning = true;
+                    a.status_line = scan_error;
+                } else if (a.controllers.empty() && !a.steam_slots.empty()) {
+                    a.status_line = "Elite sees Steam Input. No direct outputs available for installer testing.";
+                } else if (a.controllers.empty()) {
                     a.status_line = "Connect a controller with vibration support, then choose Refresh.";
                 } else {
                     a.status_line = "Choose Test to send a short vibration to a connected device.";
@@ -2197,6 +2227,22 @@ void controller_section(App& app) {
     const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 90 * app.scale);
     if (ImGui::Button("Refresh")) refresh();
+    if (app.multi) {
+        ImGui::BeginDisabled(!app.pending_controller && app.details.controller==app.routes.Encode());
+        if (ImGui::Button("Revert changes")) {
+            app.controller_id=app.details.controller.value_or("auto");
+            app.multi=app.routes.Parse(app.controller_id);
+            if (app.multi) app.controller_id="auto";
+            app.pending_controller.reset();
+            app.pending_viper_group=false;
+        }
+        ImGui::EndDisabled();
+    }
+    if (!app.steam_slots.empty()) {
+        ImGui::TextColored(blue,"Steam Input in Elite  ·  Virtual slots at last refresh");
+        wrapped(app.steam_slots);
+        muted_wrapped("Automatic follows slot 0. Virtual slots are shown for reference and cannot be tested separately here.");
+    }
     if (app.hid) muted_wrapped(*app.hid);
     if (ImGui::Checkbox("Detailed device logging (24 hours)", &app.detailed_logging)) {
         auto diagnostics = find_diagnostics(app.target);
@@ -2438,7 +2484,7 @@ void controller_section(App& app) {
                 return [id](App& a) {
                     a.details.controller = id;
                     a.pending_controller.reset();
-                    a.status_line = "Selection saved to nhoe.ini. It takes effect the next time you launch Elite.";
+                    a.status_line = "Selection saved. Restart Elite for device changes.";
                 };
             });
         }
@@ -2452,7 +2498,7 @@ void controller_section(App& app) {
     if (!app.details.live || app.path != utf8(app.target.game)) muted_wrapped("Confirm the game folder in Installation to save your selection.");
     else if (needs_upgrade) muted_wrapped("Save now to apply this selection when you install version " + minimum + " or newer.");
     else if (!app.details.controller) muted_wrapped("This selection applies when you install the mod.");
-    else muted_wrapped("Changes take effect the next time you launch Elite.");
+    else muted_wrapped("Save levels while playing. Close Elite and its launcher to change devices.");
 #ifdef _WIN32
     if (app.multi) muted_wrapped("This replaces the force feedback mirror. Use one force feedback device per API.");
     else muted_wrapped("Force feedback defaults to a 30% limit. Adjust it in Hardware profiles.");
@@ -2471,11 +2517,21 @@ void controller_section(App& app) {
 #endif
 }
 
-void run_install(App& app, bool repair) {
+void replace_installer(App& app, std::string bytes, const std::string& version) {
+    if (app.system != SystemPackage::Unmanaged) {
+        app.run(app.system == SystemPackage::Arch ? "Building the Arch package before requesting approval…" :
+                "Approve the installer upgrade in the system prompt…", [bytes=std::move(bytes),version]() -> Finish {
+            restart_installer(bytes,version);
+            return [](App&) {};
+        });
+    } else restart_installer(bytes,version);
+}
+
+void run_install(App& app, bool repair, bool online = false) {
     InstallOptions options{};
     options.chain_foreign = !repair && app.details.status.foreign && app.foreign_action == ForeignAction::Chain;
     options.replace_foreign = !repair && app.details.status.foreign && app.foreign_action == ForeignAction::Replace;
-    options.reset_config = app.reset;
+    options.reset_config = !online && app.reset;
     options.repair = repair;
     options.controller_device = app.pending_controller;
     options.viper_group = app.pending_controller && app.pending_viper_group;
@@ -2485,10 +2541,23 @@ void run_install(App& app, bool repair) {
         (app.chain_dll_dirty || (app.reset && !app.chain_dll.empty() && app.chain_dll != "invalid"))) {
         options.chain_dll = app.chain_dll;
     }
-    app.run(repair ? "Repairing files from the verified package…" : "Verifying and installing the package…",
-            [target = app.target, file = app.package, hash = app.package_hash, options = std::move(options),
-             openxr = app.openxr]() -> Finish {
-        const auto package = load_payload(file, hash);
+    const auto mod = online && app.newer_mod() && app.details.status.receipt ? app.release : std::nullopt;
+    const auto installer = online && app.can_update_installer ? app.installer_release : std::nullopt;
+    app.run(online ? "Downloading and verifying the update…" :
+            repair ? "Repairing files from the verified package…" : "Verifying and installing the package…",
+            [target = app.target, source = VerifiedPackage{app.package,app.package_hash}, options = std::move(options),
+             openxr = app.openxr, mod, installer]() mutable -> Finish {
+        if (mod) {
+            require_game_stopped();
+            source = download_release(*mod);
+        }
+        auto bytes = installer ? download_installer(*installer) : std::string{};
+        if (installer && !mod) {
+            return [bytes = std::move(bytes), installer](App& a) mutable {
+                replace_installer(a,std::move(bytes),installer->version);
+            };
+        }
+        const auto package = load_payload(source.path, source.archive_hash);
         install(target.game, package, options);
         std::string message = "Version " + package.version + (options.repair ? " repaired." : " installed.");
         bool integration_warning = false;
@@ -2501,10 +2570,17 @@ void run_install(App& app, bool repair) {
             }
         }
         auto readback = game_details(target);
-        return [target, readback = std::move(readback), message, integration_warning](App& a) mutable {
+        return [target, readback = std::move(readback), message, integration_warning,
+                mod, source, installer, bytes = std::move(bytes)](App& a) mutable {
             a.finish_selection(target, std::move(readback));
+            if (mod) {
+                a.package = source.path;
+                a.package_version = mod->version;
+                a.package_hash = source.archive_hash;
+            }
             a.status_line = message;
             a.warning = integration_warning;
+            if (installer && !integration_warning) replace_installer(a,std::move(bytes), installer->version);
         };
     });
 }
@@ -2712,13 +2788,18 @@ void actions(App& app) {
         }
         install_label = newer ? "Update mod" : older ? "Install selected package" : "Reinstall mod";
     }
+    const bool restart = app.installer_release && app.can_update_installer;
+    const bool online = status.receipt && !status.foreign && !app.reset &&
+        (app.package.empty() || app.package_version == status.version) && (app.newer_mod() || restart);
+    if (online) install_label = !app.newer_mod() ? "Update installer" : restart ? "Update mod and installer" : "Update mod";
     const bool foreign_ready = !status.foreign ||
         (app.foreign_action == ForeignAction::Chain && status.can_chain_foreign) ||
         (app.foreign_action == ForeignAction::Replace && status.can_replace_foreign);
-    ImGui::BeginDisabled(!app.details.live || app.package_version.empty() || !foreign_ready);
+    ImGui::BeginDisabled(!app.details.live || (!online && app.package_version.empty()) || !foreign_ready);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(19 * app.scale, 10 * app.scale));
     if (primary(install_label)) {
-        run_install(app, false);
+        if (online) app.show_update = true;
+        else run_install(app, false);
     }
     ImGui::PopStyleVar();
     ImGui::EndDisabled();
@@ -2882,6 +2963,66 @@ void controller_guide_tab(const char* label, std::string_view instructions, ImGu
 void dialogs(App& app) {
     tuning_dialog(app);
     const auto* screen = ImGui::GetMainViewport();
+    if (app.show_update) {
+        app.show_update = false;
+        ImGui::OpenPopup("Update available");
+    }
+    ImGui::SetNextWindowPos(screen->GetWorkCenter(), ImGuiCond_Always, ImVec2(.5f,.5f));
+    ImGui::SetNextWindowSize({std::min(480*app.scale,screen->WorkSize.x-24),0});
+    if (ImGui::BeginPopupModal("Update available", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& status = app.details.status;
+        const bool mod = status.receipt && app.newer_mod();
+        const bool restart = app.installer_release && app.can_update_installer;
+        const bool ready = app.details.live && app.path == utf8(app.target.game) && !status.foreign && !status.recovery_pending;
+        const auto version_row = [&](const char* label, const char* version, const std::optional<Release>& next) {
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(118*app.scale);
+            if (next) ImGui::TextColored(blue,"%s  to  %s",version,next->version.c_str());
+            else ImGui::TextDisabled("%s",version);
+        };
+        if (app.installer_release) version_row("Installer",NHOE_INSTALLER_VERSION,app.installer_release);
+        if (status.receipt) version_row("Installed mod",status.version.c_str(),mod ? app.release : std::nullopt);
+        if (mod && !ready) wrapped("Resolve the game folder or installation issue on the Installation tab first.");
+        else if (mod) wrapped("Close Elite and its launcher. Saved settings are kept.");
+        if (restart) {
+            if (app.system == SystemPackage::Debian) wrapped("Ubuntu or Debian will ask for permission to upgrade the installer.");
+            if (app.system == SystemPackage::Arch) wrapped("The installer will build the verified Arch recipe with makepkg, then ask for permission to upgrade edup-nhoe-bin with pacman.");
+            wrapped("The installer will restart. Save any unsaved changes first.");
+        }
+        if (app.installer_release && !restart) {
+            muted_wrapped("This copy cannot replace itself. Update the installer through your package manager or download a writable copy.");
+            if (ImGui::Button("View release")) {
+                try { open_url(("https://github.com/Fenris159/EDUP-NHOE/releases/tag/v"+app.installer_release->version).c_str()); }
+                catch (const std::exception& e) { app.warning=true; app.status_line=e.what(); }
+            }
+        }
+        ImGui::Spacing();
+        if (restart || mod) {
+            ImGui::BeginDisabled(mod && !ready);
+            if (primary(!restart ? "Update mod" : mod ? "Update both and restart" : "Update installer and restart")) {
+                run_install(app,false,true);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        } else if (app.newer_mod()) {
+            if (primary(("Download mod ZIP " + app.release->version).c_str())) {
+                app.run("Downloading and verifying the release…", [release = *app.release]() -> Finish {
+                    const auto zip = download_release(release);
+                    return [release,zip](App& a) {
+                        a.package = zip.path;
+                        a.package_version = release.version;
+                        a.package_hash = zip.archive_hash;
+                        a.status_line = "Release verified and selected for installation.";
+                    };
+                });
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Later") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
 #ifndef _WIN32
     const bool open_controller_guide = app.show_controller_guide;
     if (open_controller_guide) {
@@ -3055,6 +3196,7 @@ void rescale_ui(float scale) {
 
 void shutdown_ui() {
     auto& app = instance();
+    if (app.update_check.valid()) app.update_check.wait();
     if (app.job.valid()) {
         try { app.job.wait(); } catch (...) {}
         try { (void)app.job.get(); } catch (...) {}
@@ -3067,6 +3209,7 @@ void render_ui() {
     if (!app.startup) {
         app.startup = true;
         app.scan(true);
+        app.check_releases();
     }
     const auto* screen = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(screen->WorkPos);
@@ -3103,8 +3246,12 @@ void render_ui() {
     ImGui::Spacing();
     const auto line_height = ImGui::GetTextLineHeight();
     const int identifying=app.identifying;
+    const auto* update = app.installer_release ? &*app.installer_release : app.newer_mod() ? &*app.release : nullptr;
+    const std::string notice = update ? "Update available  " + update->version : "";
+    const float notice_width = update ? ImGui::CalcTextSize(notice.c_str()).x + 2*ImGui::GetStyle().FramePadding.x : 0;
+    const float status_width = ImGui::GetContentRegionAvail().x - (update ? notice_width + ImGui::GetStyle().ItemSpacing.x : 0);
     const auto status_height = identifying ? ImGui::GetFrameHeight() : std::clamp(ImGui::CalcTextSize(app.status_line.c_str(), nullptr, false,
-        ImGui::GetContentRegionAvail().x).y, line_height, 3 * line_height);
+        status_width).y, update ? ImGui::GetFrameHeight() : line_height, 3 * line_height);
     const ImVec2 tab_body(0, -status_height - 2 * ImGui::GetStyle().ItemSpacing.y - 2);
     if (ImGui::BeginTabBar("Installer sections", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (ImGui::BeginTabItem("Installation")) {
@@ -3155,7 +3302,8 @@ void render_ui() {
     }
     ImGui::Separator();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, background);
-    if (ImGui::BeginChild("Installer status", ImVec2(0, 0))) {
+    if (ImGui::BeginChild("Installer status", ImVec2(status_width, 0))) {
+        if (update && !identifying && status_height == ImGui::GetFrameHeight()) ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, app.warning ? amber : blue);
         if (identifying>0) {
             if (ImGui::Button("Stop")) app.identifying=-1;
@@ -3166,6 +3314,14 @@ void render_ui() {
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    if (update) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(app.job.valid());
+        ImGui::PushStyleColor(ImGuiCol_Text,amber);
+        if (ImGui::Button(notice.c_str())) app.show_update = true;
+        ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+    }
     dialogs(app);
     ImGui::PopFont();
     ImGui::End();

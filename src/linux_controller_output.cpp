@@ -33,8 +33,9 @@ bool ParseToken(std::string_view text, macbridge::Token& token) {
   return token != macbridge::Token{};
 }
 template<class Device>
-int Serve(int fd, std::string_view selection, const macbridge::Token& token, Device& output, bool backend, unsigned retry) {
+int Serve(int fd, std::string selection, const macbridge::Token& token, Device& output, bool backend, unsigned retry) {
   macbridge::Receiver receiver;
+  constexpr bool seat_output=std::is_same_v<Device,seat::Output>;
   std::uint64_t last_frame = Milliseconds(), sequence = 0, next_scan = 0;
   std::uint32_t last_epoch = 0;
   unsigned motors = 0;
@@ -63,6 +64,7 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
     }
     request.device_epoch = output.DeviceEpoch();
     request.generation = output.DirectHid() ? kLinuxDirectHid : 0;
+    if constexpr (seat_output) request.generation=receiver.Generation();
     const auto encoded = macbridge::Encode(request);
     receiver.Begin(sequence, now);
     if (send(fd, encoded.data(), encoded.size(), 0) < 0 && errno == ECONNREFUSED) break;
@@ -76,28 +78,46 @@ int Serve(int fd, std::string_view selection, const macbridge::Token& token, Dev
       const auto ready = poll(&pending, 1, static_cast<int>(deadline - wait_started));
       if (ready < 0 && errno == EINTR) continue;
       if (ready <= 0) break;
-      std::array<unsigned char, macbridge::kPacketSize + 1> packet{};
+      std::array<unsigned char, macbridge::kPacketSize + (seat_output ? kSeatTuningBytes : 0) + 1> packet;
       const auto received = recv(fd, packet.data(), packet.size(), MSG_DONTWAIT);
       if (received < 0 && errno == ECONNREFUSED) return 0;
       if (received < 0 && errno != EAGAIN && errno != EINTR) return 1;
       macbridge::Message message{};
-      if (received > 0 && macbridge::Decode(packet.data(), static_cast<std::size_t>(received), message) &&
-          receiver.Accept(message, token, Milliseconds())) {
-        accepted = true;
-        last_frame = Milliseconds();
-        if (message.kind == macbridge::Kind::Stop) return 0;
-        if (motors) {
-          const bool was_hid = output.DirectHid();
-          output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
-          frame_active = message.active && !output_failed;
-          motors = output.MotorMask();
-          if (was_hid && !output.DirectHid()) {
-            output_failed = false;
-            next_scan = 0;
-          }
+      if (received < static_cast<ssize_t>(macbridge::kPacketSize) || static_cast<size_t>(received)>=packet.size() ||
+          !macbridge::Decode(packet.data(),macbridge::kPacketSize,message)) continue;
+      MotorPulse sample{};
+      if constexpr (seat_output) {
+        if (received==static_cast<ssize_t>(macbridge::kPacketSize+sizeof(sample))) {
+          std::memcpy(&sample,packet.data()+macbridge::kPacketSize,sizeof(sample));
+          if (!sample.Valid() || !message.active || (receiver.Generation() && message.generation!=receiver.Generation()) ||
+              !receiver.Accept(message,token,Milliseconds())) continue;
+        } else if (received>static_cast<ssize_t>(macbridge::kPacketSize)) {
+          if (message.kind!=macbridge::Kind::Frame || message.generation<=receiver.Generation() ||
+              !macbridge::Matches(message,token,sequence,Milliseconds()-now)) continue;
+          std::string encoded(reinterpret_cast<const char*>(packet.data()+macbridge::kPacketSize),
+                              received-macbridge::kPacketSize);
+          const auto next=seat::Profile::Parse(encoded);
+          if (!next.SameRouting(seat::Profile::Parse(selection)) ||
+              !receiver.Accept(message,token,Milliseconds())) continue;
+          output.Tune(next);
+          selection=std::move(encoded);
+        } else if (!receiver.Accept(message,token,Milliseconds())) continue;
+      } else if (!receiver.Accept(message,token,Milliseconds())) continue;
+      accepted = true;
+      last_frame = Milliseconds();
+      if (message.kind == macbridge::Kind::Stop) return 0;
+      if (motors) {
+        const bool was_hid = output.DirectHid();
+        if constexpr (seat_output) output_failed = !output.Apply(message.frame, message.active ? 120u : 0u,sample);
+        else output_failed = !output.Apply(message.frame, message.active ? 120u : 0u);
+        frame_active = message.active && !output_failed;
+        motors = output.MotorMask();
+        if (was_hid && !output.DirectHid()) {
+          output_failed = false;
+          next_scan = 0;
         }
-        break;
       }
+      break;
     }
     if (!accepted && Milliseconds() - last_frame >= 120) {
       const bool was_hid = output.DirectHid();

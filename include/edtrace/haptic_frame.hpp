@@ -24,6 +24,16 @@ struct SeatEffects {
 struct HapticFrame {
   float low = 0, high = 0, left = 0, right = 0;
 };
+constexpr unsigned kMotorPulseMs = 1500;
+struct MotorPulse {
+  unsigned char motor = 0, level = 0, master = 0, hz = 0;
+  bool Valid() const { return motor < 8 && level <= 100 && master <= 60 && hz >= 25 && hz <= 80; }
+  float SeatGain() const { return master * level * .0001f; }
+  HapticFrame Pad(unsigned mask) const {
+    const float v = (mask & (1u << motor)) ? level * .01f : 0;
+    return {motor==0 ? v : 0, motor==1 ? v : 0, motor==2 ? v : 0, motor==3 ? v : 0};
+  }
+};
 inline float HapticUnit(float value) noexcept {
   return !std::isfinite(value) || value <= 0 ? 0 : value >= 1 ? 1 : value;
 }

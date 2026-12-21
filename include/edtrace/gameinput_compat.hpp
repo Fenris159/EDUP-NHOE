@@ -4,6 +4,7 @@
 #include <cstdint>
 
 namespace edtrace {
+inline thread_local const void* gameinput_preview = nullptr;
 struct GameInputCompatStats {
   DWORD error = ERROR_NOT_READY;
   bool started = false, hooks_installed = false, ready = false, output_owned = false;

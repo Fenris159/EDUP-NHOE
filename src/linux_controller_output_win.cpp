@@ -31,7 +31,7 @@ std::wstring UnixPath(const std::wstring& path) {
 
 struct Relay {
   unsigned long Start(const std::wstring& directory, std::string_view id, bool seat);
-  LinuxControllerStatus Poll(bool wanted) noexcept;
+  LinuxControllerStatus Poll(bool wanted, MotorPulse sample = {}) noexcept;
   void Publish(HapticFrame frame) noexcept;
   void Stop() noexcept;
   SRWLOCK io_lock = SRWLOCK_INIT;
@@ -47,6 +47,8 @@ struct Relay {
   unsigned motors = 0, motors_state = 0, output_error = 0, output_error_state = 0;
   bool active = false, direct_hid = false, ever_polled = false;
   bool peer_bound = false;
+  std::string seat_tuning, pad_id;
+  std::uint64_t revision = 1;
   unsigned short peer_port = 0;
 
   void StopLocked() noexcept {
@@ -62,6 +64,8 @@ struct Relay {
     direct_hid = false;
     ever_polled = false;
     peer_bound = false;
+    seat_tuning.clear();
+    revision = 1;
     peer_port = 0;
     AcquireSRWLockExclusive(&state_lock);
     active = false;
@@ -97,6 +101,7 @@ unsigned long Relay::Start(const std::wstring& directory, std::string_view id, b
     ~Guard() { ReleaseSRWLockExclusive(&lock); }
   } guard{io_lock};
   StopLocked();
+  pad_id = seat ? std::string{} : std::string(id);
   const auto native = UnixPath(directory + L"\\ed-vr-haptics\\ed-vr-haptics");
   if (native.empty()) return ERROR_NOT_SUPPORTED;
   if (native.find(L'"') != std::wstring::npos) return ERROR_INVALID_NAME;
@@ -153,7 +158,7 @@ unsigned long Relay::Start(const std::wstring& directory, std::string_view id, b
   }
 }
 
-LinuxControllerStatus Relay::Poll(bool wanted) noexcept {
+LinuxControllerStatus Relay::Poll(bool wanted, MotorPulse sample) noexcept {
   AcquireSRWLockExclusive(&io_lock);
   struct Guard {
     SRWLOCK& lock;
@@ -220,11 +225,31 @@ LinuxControllerStatus Relay::Poll(bool wanted) noexcept {
     reply.kind = macbridge::Kind::Frame;
     reply.token = token;
     reply.sequence = sequence;
-    reply.generation = 1;
+    reply.generation = revision;
     reply.active = motors && wanted && frame_fresh;
     if (reply.active) reply.frame = frame;
+    if (motors && routing::Pulsing(pad_id)) {
+      reply.active = true;
+      reply.frame = routing::pulse.Pad(motors);
+    }
+    if (sample.level && motors) reply.active = true;
     const auto packet = macbridge::Encode(reply);
-    sendto(channel, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()), 0,
+    // Repeat a changed seat profile until the helper acknowledges its revision.
+    std::array<char,macbridge::kPacketSize+kSeatTuningBytes> update;
+    const char* data=reinterpret_cast<const char*>(packet.data());
+    int length=static_cast<int>(packet.size());
+    if (!seat_tuning.empty() && poll.generation!=revision) {
+      std::memcpy(update.data(),data,length);
+      std::memcpy(update.data()+length,seat_tuning.data(),seat_tuning.size());
+      data=update.data();
+      length+=static_cast<int>(seat_tuning.size());
+    } else if (sample.level && motors) {
+      std::memcpy(update.data(),data,length);
+      std::memcpy(update.data()+length,&sample,sizeof(sample));
+      data=update.data();
+      length+=sizeof(sample);
+    }
+    sendto(channel, data, length, 0,
            reinterpret_cast<const sockaddr*>(&peer), size);
   }
   if (now - last_poll >= macbridge::kClientLeaseMs) {
@@ -326,8 +351,14 @@ bool StartLinuxSeat(unsigned index, const std::wstring& directory, std::string p
   if (index>=cushions.size()) cushions.resize(index+1);
   return !cushions[index].Start(directory,profile,true);
 }
-LinuxControllerStatus PollLinuxSeat(unsigned index, bool wanted) noexcept {
-  return index < cushions.size() ? cushions[index].Poll(wanted) : LinuxControllerStatus{};
+void TuneLinuxSeat(unsigned index, std::string profile) {
+  if (index>=cushions.size() || profile.size()>kSeatTuningBytes) return;
+  auto& relay=cushions[index];
+  relay.seat_tuning=std::move(profile);
+  ++relay.revision;
+}
+LinuxControllerStatus PollLinuxSeat(unsigned index, bool wanted, MotorPulse sample) noexcept {
+  return index < cushions.size() ? cushions[index].Poll(wanted,sample) : LinuxControllerStatus{};
 }
 void PublishLinuxSeat(unsigned index, HapticFrame frame) noexcept {
   if (index < cushions.size()) cushions[index].Publish(frame);

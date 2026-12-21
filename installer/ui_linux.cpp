@@ -262,9 +262,81 @@ bool portable_installer() {
            writable(exe) && writable(prefix / "share/edup-nhoe/payload.zip");
 }
 
+static bool package_command(std::vector<std::string> args, const std::string& expected = {}) {
+    std::vector<const char*> argv;
+    for (const auto& arg : args) argv.push_back(arg.c_str());
+    argv.push_back(nullptr);
+    std::unique_ptr<GSubprocess, decltype(&g_object_unref)> process(g_subprocess_newv(
+        argv.data(), expected.empty() ? G_SUBPROCESS_FLAGS_NONE : G_SUBPROCESS_FLAGS_STDOUT_PIPE, nullptr),
+        g_object_unref);
+    if (!process) return false;
+    if (expected.empty()) return g_subprocess_wait_check(process.get(), nullptr, nullptr);
+    gchar* output = nullptr;
+    const bool ok = g_subprocess_communicate_utf8(process.get(), nullptr, nullptr, &output, nullptr, nullptr)
+                    && g_subprocess_get_successful(process.get()) && output && output == expected;
+    g_free(output);
+    return ok;
+}
+
+bool arch_installer_owned() {
+    return package_command({"/usr/bin/pacman", "-Qqo", "/usr/bin/edup-nhoe-installer"}, "edup-nhoe-bin\n");
+}
+
+static void upgrade_package(SystemPackage package, const std::string& bytes, std::string version) {
+    std::unique_ptr<gchar, decltype(&g_free)> tmp(g_dir_make_tmp("edup-nhoe-XXXXXX", nullptr), g_free);
+    if (!tmp) throw std::runtime_error("Cannot stage the installer update.");
+    const fs::path dir(tmp.get());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{dir};
+    const auto preview = version.find("-preview.");
+    if (package == SystemPackage::Arch) {
+        if (!arch_installer_owned())
+            throw std::runtime_error("Only the edup-nhoe-bin package can be upgraded here.");
+        if (preview != version.npos) version.replace(preview, 9, "preview");
+        const auto recipe = dir / "release.tar.gz";
+        const auto built = dir / ("edup-nhoe-bin-" + version + "-1-x86_64.pkg.tar.zst");
+        const auto expected = "edup-nhoe-bin " + version + "-1\n";
+        atomic_write(recipe, bytes, false, false, true);
+        if (!package_command({"/usr/bin/tar", "-xzf", recipe.string(), "-C", dir.string(), "PKGBUILD"}) ||
+            !package_command({"/usr/bin/env", "PKGDEST=" + dir.string(), "SRCDEST=" + dir.string(),
+                              "BUILDDIR=" + dir.string(), "PKGEXT=.pkg.tar.zst", "/usr/bin/makepkg",
+                              "--dir", dir.string(), "--nosign"}) ||
+            !plain_file(built) || !package_command({"/usr/bin/pacman", "-Qp", built.string()}, expected))
+            throw std::runtime_error("Cannot build or verify edup-nhoe-bin. Check your Arch build tools and connection.");
+        if (package_command({"/usr/bin/pkexec", "/usr/bin/pacman", "-U", "--noconfirm", built.string()}) &&
+            package_command({"/usr/bin/pacman", "-Q", "edup-nhoe-bin"}, expected)) return;
+    } else {
+        const auto deb = dir / "edup-nhoe-installer.deb";
+        atomic_write(deb, bytes, false, false, true);
+        if (preview != version.npos) version.replace(preview, 9, "~preview");
+        const auto matches = [&](const char* tool, const std::string& target) {
+            return package_command({tool, "--show", "--showformat=${Package} ${Version} ${Architecture}", target},
+                                   "edup-nhoe-installer " + version + " amd64");
+        };
+        if (!matches("/usr/bin/dpkg-deb", deb.string()))
+            throw std::runtime_error("The Debian package does not match the installer release.");
+        if (package_command({"/usr/bin/pkexec", "/usr/bin/apt-get", "--only-upgrade", "--no-remove",
+                             "-y", "install", deb.string()}) &&
+            matches("/usr/bin/dpkg-query", "edup-nhoe-installer")) return;
+    }
+    throw std::runtime_error("Installer upgrade cancelled or failed. Retry the update or use your package manager.");
+}
+
 void restart_installer(const std::string& bytes, const std::string& version) {
     const auto image = running_appimage();
     const auto exe = image.empty() ? executable_path() : image;
+    if (const auto package = system_package(); package != SystemPackage::Unmanaged) {
+        upgrade_package(package,bytes,version);
+        std::vector<std::string> command{exe.string()};
+        pid_t child{};
+        if (launch(command,child)) throw std::runtime_error("Installer updated. Reopen it from the applications menu.");
+        SDL_Event quit{};
+        quit.type = SDL_QUIT;
+        SDL_PushEvent(&quit);
+        return;
+    }
     if (!portable_installer())
         throw std::runtime_error("Use a portable installer you own or update through your package manager.");
 

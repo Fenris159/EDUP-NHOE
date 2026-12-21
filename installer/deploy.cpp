@@ -187,7 +187,7 @@ void recover_locked(const fs::path& game) {
     clean_stage(stage);
 }
 
-void run_transaction(const fs::path& game, const std::vector<Change>& changes) {
+void run_transaction(const fs::path& game, const std::vector<Change>& changes, bool tuning=false) {
     const auto stage = contained(game, journal_directory);
     if (!fs::create_directory(stage)) {
         throw std::runtime_error("Another installation transaction requires recovery.");
@@ -218,7 +218,7 @@ void run_transaction(const fs::path& game, const std::vector<Change>& changes) {
         }
         atomic_write(journal_file, journal.dump());
 
-        require_game_stopped();
+        if (!tuning) require_game_stopped();
         for (std::size_t i = 0; i < changes.size(); ++i) {
             const auto& change = changes.at(i);
             const auto target = contained(game, change.name);
@@ -654,7 +654,7 @@ std::optional<std::string> saved_controller(const fs::path& game) {
 }
 
 void commit_config_edit(const fs::path& game, Json receipt, const std::string& original,
-                        const std::string& edited) {
+                        const std::string& edited, bool tuning=false) {
     if (edited == original) return;
     std::vector<Change> changes;
     changes.push_back({std::string(config_name), edited, digest(original)});
@@ -665,7 +665,7 @@ void commit_config_edit(const fs::path& game, Json receipt, const std::string& o
             plan_change(changes, game, receipt_name, receipt.dump(2) + "\n");
         }
     }
-    run_transaction(game, changes);
+    run_transaction(game, changes, tuning);
 }
 
 void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings) {
@@ -680,15 +680,33 @@ void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings) {
 }
 
 void save_tuning(const fs::path& game, const std::vector<TuningSetting>& settings) {
-    require_game_stopped();
     validate_game(game);
     const Lock lock(target_lock(game));
-    recover_locked(game);
+    if (path_exists(contained(game,journal_directory))) {
+        require_game_stopped();
+        recover_locked(game);
+    }
     const auto original = read(contained(game, config_name), 1024 * 1024);
     auto edited = original;
-    for (const auto& field : settings)
-        edited = update_ini_setting(std::move(edited), field.section, field.key, field.value);
-    commit_config_edit(game, load_receipt(game), original, edited);
+    bool tuning=true;
+    for (const auto& field : settings) {
+        if (field.section=="Seat") {
+            const auto before=edtrace::seat::ParseOutputs(find_ini_setting(config_ascii(original),"seat","profile").value.value_or(""));
+            const auto after=edtrace::seat::ParseOutputs(field.value);
+            if (!std::equal(before.begin(),before.end(),after.begin(),after.end(),
+                [](const auto& a,const auto& b){return a.SameRouting(b);})) tuning=false;
+        }
+        if (field.section=="Controller") {
+            const auto previous=find_ini_setting(config_ascii(original),"controller","deviceid").value.value_or("auto");
+            edtrace::FeedbackRoutes before,after;
+            if (previous!=field.value && (!before.Parse(previous) || !after.Parse(field.value) ||
+                before.count!=after.count || !std::equal(before.rows,before.rows+before.count,after.rows,
+                [](const auto& a,const auto& b){return std::string_view(a.id)==b.id;}))) tuning=false;
+            edited=update_controller_setting(std::move(edited),field.value);
+        } else edited = update_ini_setting(std::move(edited), field.section, field.key, field.value);
+    }
+    if (!tuning) require_game_stopped();
+    commit_config_edit(game, load_receipt(game), original, edited, tuning);
 }
 
 std::string saved_seat(const fs::path& game) {
@@ -709,23 +727,11 @@ std::string seat_minimum_version(std::string_view profile) {
 }
 
 void save_seat(const fs::path& game, std::string_view profile) {
-    require_game_stopped();
-    validate_game(game);
-    const Lock lock(target_lock(game));
-    recover_locked(game);
-    const auto original = read(contained(game, config_name), 1024 * 1024);
-    commit_config_edit(game, load_receipt(game), original, update_ini_setting(original, "Seat", "Profile", profile));
+    save_tuning(game,{{"Seat","Profile",std::string(profile)}});
 }
 
 void save_controller(const fs::path& game, std::string_view id) {
-    require_game_stopped();
-    validate_game(game);
-    const Lock lock(target_lock(game));
-    recover_locked(game);
-    const auto path = contained(game, config_name);
-    const auto original = read(path, 1024 * 1024);
-    const auto edited = update_controller_setting(original, id);
-    commit_config_edit(game, load_receipt(game), original, edited);
+    save_tuning(game,{{"Controller","DeviceId",std::string(id)}});
 }
 
 std::optional<std::string> saved_chain_dll(const fs::path& game) {

@@ -279,6 +279,10 @@ void SetOnFootTriggerRouting(const TriggerRouting& routing) noexcept {
 }
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   use_config_masters = true;
+  onfoot_configured.store(config.AnyOnFootEngineEnabled() || routing::seat_enabled,std::memory_order_relaxed);
+  sco_configured.store(config.sco_enabled,std::memory_order_relaxed);
+  if (ship_configured.exchange(config.ship_combat_enabled,std::memory_order_relaxed)!=config.ship_combat_enabled)
+    ship_engine.SetNativeMotionScaling(config.ship_combat_enabled);
   space_controller_enabled = config.space_enabled && config.space_strength > 0.0f;
   flight_dynamics_scale = config.onfoot_scales.flight_dynamics;
   dynamics_gain = config.EffectiveOnFootScales().space_group_scale * flight_dynamics_scale;

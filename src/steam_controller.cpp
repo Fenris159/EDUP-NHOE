@@ -1,4 +1,5 @@
 #include "edtrace/steam_controller.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -40,18 +41,21 @@ struct Endpoint {
   bool pads = false;
   bool receiver() const { return product == 0x1304 || product == 0x1305; }
 #ifdef _WIN32
-  USHORT feature_length = 0;
+  USHORT feature_length = 0, output_length = 0;
   HANDLE file = INVALID_HANDLE_VALUE;
   ~Endpoint() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
   bool write(const Report& r) {
+    // Windows WriteFile takes the collection maximum, even for a shorter report ID.
+    std::array<unsigned char,65> buffer{};
+    std::copy(r.begin(),r.end(),buffer.begin());
     OVERLAPPED pending{};
     DWORD bytes = 0;
-    if (!WriteFile(file, r.data(), 10, &bytes, &pending)) {
+    if (!WriteFile(file, buffer.data(), output_length, &bytes, &pending)) {
       if (GetLastError() != ERROR_IO_PENDING) return false;
       if (WaitForSingleObject(file, product == 0x1303 ? 50 : 25) != WAIT_OBJECT_0) CancelIoEx(file, &pending);
       if (!GetOverlappedResult(file, &pending, &bytes, TRUE)) return false;
     }
-    return bytes == 10;
+    return bytes == output_length;
   }
 #else
   int file = -1;
@@ -123,6 +127,13 @@ struct Scan {
   Device match;
   unsigned matches = 0;
 
+  void LogProduct(unsigned pid) {
+    if (!choices) return;
+    char device[40];
+    std::snprintf(device,sizeof(device)," steam-hid=28de:%04x",pid);
+    diagnostics += device;
+  }
+
   void Add(Device device, const std::string& identity) {
     const unsigned pid = device->product;
     // Keep device paths and serials out of logs and the INI.
@@ -156,7 +167,57 @@ struct Scan {
   }
 };
 
+struct HapticReports {
+  bool grips = false, pads = false, invalid = false;
+  void Observe(unsigned id, unsigned bits, unsigned count, bool data, std::string* log) {
+    if (log && log->size() < 16384) {
+      char field[80];
+      std::snprintf(field,sizeof(field)," report=0x%02x bits=%u count=%u",id,bits,count);
+      *log += field;
+    }
+    if (id != 0x80 && id != 0x81) return;
+    bool& found = id == 0x80 ? grips : pads;
+    if (found || !data || bits != 8 || count != (id == 0x80 ? 9u : 7u)) invalid = true;
+    found = true;
+  }
+};
+
 #ifdef _WIN32
+const char* InspectReports(Endpoint& dev, PHIDP_PREPARSED_DATA data, std::string* log) {
+  HIDP_CAPS caps{};
+  if (HidP_GetCaps(data,&caps) != HIDP_STATUS_SUCCESS) return "caps";
+  dev.feature_length = caps.FeatureReportByteLength;
+  dev.output_length = caps.OutputReportByteLength;
+  if (log) {
+    char info[112];
+    std::snprintf(info,sizeof(info)," page=0x%04x usage=0x%04x output=%u feature=%u",
+                  caps.UsagePage,caps.Usage,dev.output_length,dev.feature_length);
+    *log += info;
+  }
+  if (caps.UsagePage != 0xff00 || caps.Usage != 1) return "collection";
+  USHORT count = caps.NumberOutputValueCaps;
+  if (!count) return "no-output-values";
+  std::vector<HIDP_VALUE_CAPS> values(count);
+  if (HidP_GetValueCaps(HidP_Output,values.data(),&count,data) != HIDP_STATUS_SUCCESS || count != values.size())
+    return "value-caps";
+  HapticReports reports;
+  for (const auto& v : values)
+    reports.Observe(v.ReportID,v.BitSize,v.ReportCount,!v.IsAlias && !(v.BitField & 1),log);
+  count = caps.NumberOutputButtonCaps;
+  if (count) {
+    std::vector<HIDP_BUTTON_CAPS> buttons(count);
+    if (HidP_GetButtonCaps(HidP_Output,buttons.data(),&count,data) != HIDP_STATUS_SUCCESS || count != buttons.size())
+      return "button-caps";
+    for (const auto& b : buttons) reports.Observe(b.ReportID,1,0,false,log);
+  }
+  if (dev.output_length < 10 || dev.output_length > 65) return "output-length";
+  if (dev.receiver() && (dev.feature_length < 4 || dev.feature_length > 65)) return "receiver-feature-length";
+  if (reports.invalid) return "haptic-layout";
+  if (!reports.grips) return "missing-0x80";
+  dev.pads = reports.pads;
+  return nullptr;
+}
+
 void Discover(Scan& scan) {
   GUID hid{};
   HidD_GetHidGuid(&hid);
@@ -179,32 +240,17 @@ void Discover(Scan& scan) {
     a.Size = sizeof(a);
     PHIDP_PREPARSED_DATA data{};
     if (!HidD_GetAttributes(dev->file,&a) || a.VendorID != 0x28de || a.ProductID < 0x1302 ||
-        a.ProductID > 0x1305 || !HidD_GetPreparsedData(dev->file,&data)) continue;
+        a.ProductID > 0x1305) continue;
     dev->product = a.ProductID;
-    HIDP_CAPS caps{};
-    const auto valid = HidP_GetCaps(data,&caps) == HIDP_STATUS_SUCCESS && caps.UsagePage == 0xff00 &&
-        caps.Usage == 1 && caps.OutputReportByteLength == 10;
-    dev->feature_length = caps.FeatureReportByteLength;
-    USHORT count = caps.NumberOutputValueCaps;
-    bool grips = false;
-    if (valid && count && !caps.NumberOutputButtonCaps &&
-        (!dev->receiver() || (dev->feature_length >= 4 && dev->feature_length <= 65))) {
-      std::vector<HIDP_VALUE_CAPS> values(count);
-      if (HidP_GetValueCaps(HidP_Output,values.data(),&count,data) == HIDP_STATUS_SUCCESS && count == values.size()) {
-        for (const auto& v : values) {
-          if (v.ReportID != 0x80 && v.ReportID != 0x81) continue;
-          bool& found = v.ReportID == 0x80 ? grips : dev->pads;
-          if (found || v.BitSize != 8 || v.ReportCount != (v.ReportID == 0x80 ? 9 : 7)) {
-            grips = false;
-            break;
-          }
-          found = true;
-        }
-      }
+    scan.LogProduct(dev->product);
+    if (!HidD_GetPreparsedData(dev->file,&data)) {
+      scan.diagnostics += " steam-skip=preparsed-data";
+      continue;
     }
+    const auto reason = InspectReports(*dev,data,scan.choices ? &scan.diagnostics : nullptr);
     HidD_FreePreparsedData(data);
-    if (!grips) {
-      scan.diagnostics += " steam-skip-usage="+std::to_string(caps.Usage)+" output="+std::to_string(caps.OutputReportByteLength);
+    if (reason) {
+      scan.diagnostics += std::string(" steam-skip=") + reason;
       continue;
     }
     CloseHandle(dev->file);
@@ -220,9 +266,10 @@ void Discover(Scan& scan) {
   SetupDiDestroyDeviceInfoList(list);
 }
 #else
-bool Reports(const hidraw_report_descriptor& desc, bool& pads) {
+bool Reports(const hidraw_report_descriptor& desc, bool& pads, std::string* log) {
   unsigned page=0,usage=0,depth=0,id=0,bits=0,count=0;
-  bool controller=false,grips=false;
+  bool controller=false;
+  HapticReports reports;
   for (unsigned i=0; i<desc.size;) {
     const auto tag=desc.value[i++];
     const unsigned size=(tag&3)==3 ? 4 : tag&3;
@@ -236,27 +283,27 @@ bool Reports(const hidraw_report_descriptor& desc, bool& pads) {
       case 0x84: id=value; break;
       case 0x94: count=value; break;
       case 0xa0:
-        if (!depth++) controller=page==0xff00 && usage==1 && value==1;
+        if (!depth++) {
+          controller=page==0xff00 && usage==1 && value==1;
+          if (log) {
+            char info[64];
+            std::snprintf(info,sizeof(info)," page=0x%04x usage=0x%04x",page,usage);
+            *log += info;
+          }
+        }
         break;
       case 0xc0:
         if (!depth) return false;
         --depth; break;
       case 0xa4: case 0xb4: return false;
       case 0x90:
-        if (id!=0x80 && id!=0x81) break;
-        if (!depth || !controller || (value&1) || bits!=8) return false;
-        if (id==0x80) {
-          if (grips || count!=9) return false;
-          grips=true;
-        } else {
-          if (pads || count!=7) return false;
-          pads=true;
-        }
+        reports.Observe(id,bits,count,depth && controller && !(value&1),log);
         break;
     }
     if (!(tag&0x0c)) usage=0;
   }
-  return !depth && grips;
+  pads=reports.pads;
+  return !depth && reports.grips && !reports.invalid;
 }
 
 void Discover(Scan& scan) {
@@ -274,13 +321,16 @@ void Discover(Scan& scan) {
       if (line.rfind("HID_PHYS=",0)==0) physical=line.substr(9);
     }
     if (vendor!=0x28de || pid<0x1302 || pid>0x1305 || bus!=(pid==0x1303 ? BUS_BLUETOOTH : BUS_USB)) continue;
+    scan.LogProduct(pid);
     if (!unique.empty()) physical=unique;
-    if (physical.empty()) continue;
+    if (physical.empty()) { scan.diagnostics+=" steam-skip=no-identity"; continue; }
     auto dev=std::make_unique<Endpoint>();
     dev->product=pid;
     if (dev->receiver()) {
       unsigned slot=0;
-      if (!(std::ifstream(node.parent_path()/"bInterfaceNumber")>>std::hex>>slot) || slot<2 || slot>5) continue;
+      if (!(std::ifstream(node.parent_path()/"bInterfaceNumber")>>std::hex>>slot) || slot<2 || slot>5) {
+        scan.diagnostics+=" steam-skip=receiver-interface"; continue;
+      }
       physical += "/"+std::to_string(slot);
     }
     // Opening hid-steam's client node can withdraw a live kernel gamepad.
@@ -304,9 +354,11 @@ void Discover(Scan& scan) {
     hidraw_report_descriptor desc{};
     int size=0;
     if (ioctl(dev->file,HIDIOCGRAWINFO,&info)<0 || info.vendor!=0x28de || info.product!=int(pid) ||
-        info.bustype!=bus || ioctl(dev->file,HIDIOCGRDESCSIZE,&size)<0 || size<=0 || size>HID_MAX_DESCRIPTOR_SIZE) continue;
+        info.bustype!=bus || ioctl(dev->file,HIDIOCGRDESCSIZE,&size)<0 || size<=0 || size>HID_MAX_DESCRIPTOR_SIZE) {
+      scan.diagnostics+=" steam-skip=hid-info"; continue;
+    }
     desc.size=static_cast<unsigned>(size);
-    if (ioctl(dev->file,HIDIOCGRDESC,&desc)<0 || desc.size!=static_cast<unsigned>(size) || !Reports(desc,dev->pads)) {
+    if (ioctl(dev->file,HIDIOCGRDESC,&desc)<0 || desc.size!=static_cast<unsigned>(size) || !Reports(desc,dev->pads,scan.choices ? &scan.diagnostics : nullptr)) {
       scan.diagnostics+=" steam-skip=descriptor"; continue;
     }
     scan.Add(std::move(dev),physical);
@@ -331,10 +383,11 @@ unsigned TestSteamController(std::string_view id, int motor, float gain) {
   auto device=Open(id);
   const auto mask=SteamMotorMask(id);
   if (!device || motor>3 || (motor>=0 && !(mask&(1u<<motor)))) return 0;
-  const auto level=[&](int i) { return (motor<0 || i==motor) ? HapticUnit(gain)*.45f : 0.f; };
+  const auto level=[&](int i) { return (motor<0 || i==motor) ? HapticUnit(gain)*(motor < 0 ? .45f : 1.f) : 0.f; };
   MotorWriter writer;
   bool ok=true;
-  for (int n=0; n<12 && ok; ++n) {
+  const auto end = Clock::now() + std::chrono::milliseconds(motor < 0 ? 300 : kMotorPulseMs);
+  while (Clock::now() < end && ok) {
     ok=writer.Send(*device,{level(0),level(1),level(2),level(3)});
     std::this_thread::sleep_for(25ms);
   }

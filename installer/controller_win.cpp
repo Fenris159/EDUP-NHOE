@@ -595,10 +595,10 @@ static ControllerTestResult send_test(const fs::path& package, std::string_view 
         }
         if (motor >= 0 && !(target->choice.motors & (1u << motor))) throw std::runtime_error("This motor is unavailable.");
         const auto level = [&](int i) { return (motor < 0 || motor == i) && (target->choice.motors & (1u << i))
-            ? gain * (i < 2 ? .45f : .6f) : 0.f; };
+            ? gain * (motor >= 0 ? 1.f : i < 2 ? .45f : .6f) : 0.f; };
         const gi::GameInputRumbleParams pulse{level(0),level(1),level(2),level(3)};
         target->device->SetRumbleState(&pulse);
-        Sleep(450);
+        Sleep(motor < 0 ? 450 : edtrace::kMotorPulseMs);
         const gi::GameInputRumbleParams stop{};
         target->device->SetRumbleState(&stop);
         result = {target->choice.id, target->choice.motors};

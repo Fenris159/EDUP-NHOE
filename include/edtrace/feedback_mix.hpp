@@ -1,10 +1,14 @@
 #pragma once
 #include "edtrace/feedback_routes.hpp"
 #include <atomic>
+#include <string>
 
 namespace edtrace::routing {
 // The control worker owns the plan, context, and per-device frames.
 inline FeedbackRoutes plan{};
+inline std::string pulse_id;
+inline MotorPulse pulse{};
+inline bool Pulsing(std::string_view id) { return !pulse_id.empty() && id == pulse_id; }
 inline float pad_main = 1, pad_triggers = 1;
 inline std::atomic<bool> seat_enabled{false};
 inline SeatEffects seat_effects{};

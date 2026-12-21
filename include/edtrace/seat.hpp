@@ -43,6 +43,10 @@ struct Profile {
   int boost_gain = 100, travel_gain = 100, shield_gain = 100, sweep = 0;
   bool NeedsV2() const;
   bool Matches(const Device& d) const;
+  bool SameRouting(const Profile& p) const {
+    return model==p.model && id==p.id && shared==p.shared && layout==p.layout &&
+           zones==p.zones && locations==p.locations;
+  }
   float Peak(const SeatEffects& e,int mode) const;
   HapticFrame AudioFrame(const SeatEffects& e,int mode) const;
   bool Linux() const { return id.rfind("linux-", 0) == 0; }
@@ -85,16 +89,19 @@ class Output {
  public:
   ~Output();
   void Start(Profile profile, Digest hash);
+  void Tune(const Profile& profile);
   void Stop();
-  void Submit(const SeatEffects& effects, int context, std::uint64_t now);
-  bool Test(const Profile& profile, int channel, Digest hash);
+  void Submit(const SeatEffects& effects, int context, std::uint64_t now, MotorPulse pulse = {});
+  bool Test(const Profile& profile, int channel, Digest hash, int level = -1);
   std::atomic<bool> connected{false};
  private:
-  bool Run(const Profile& profile, int test, Digest hash);
+  bool Run(Profile& profile, int test, Digest hash, int level = -1);
+  Profile pending;
   std::thread worker;
   std::atomic<bool> stop{false};
   std::mutex lock;
   SeatEffects current{};
+  MotorPulse sample{};
   int mode = -1;
   std::uint64_t updated = 0;
 };
@@ -102,9 +109,10 @@ class Output {
 class Output {
  public:
   ~Output();
-  bool Test(const Profile& profile, int channel, Digest);
+  bool Test(const Profile& profile, int channel, Digest, int level = -1);
   unsigned Select(std::string_view selection);
-  bool Apply(HapticFrame frame, unsigned milliseconds);
+  void Tune(const Profile& next) { profile=next; }
+  bool Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse = {});
   unsigned MotorMask() const { return device ? 1 : 0; }
   bool DirectHid() const { return false; }
   unsigned DeviceEpoch() const { return epoch; }

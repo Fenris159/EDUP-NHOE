@@ -59,6 +59,7 @@ bool gamepad_focused = true;
 bool explicit_quiet_mode = false;
 bool gain_active = false;
 std::atomic<bool> fallback_active{false};
+bool sampling = false;
 std::atomic<float> native_main_scale{1.0f}, native_trigger_scale{1.0f};
 std::atomic<bool> station_menu_muted{false};
 std::atomic<bool> mute_menu_cameras_enabled{true};
@@ -248,6 +249,7 @@ DWORD WINAPI SelectedOutput(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     }
     // Independent outputs consume the unattenuated frame. GameInputOutputSubmit
     // and the XInput fallback below apply per-pad strength, trigger, and motor levels.
+    if (index == 0 && sampling) { SetLastError(incoming); return ERROR_SUCCESS; }
     const auto outcome = GameInputOutputSubmit(index, selected_request, selected_left, selected_right);
     if (outcome != GameInputSubmission::NativeFallback) {
       // Stop any previously active slot-0 XInput fallback regardless of which
@@ -483,7 +485,7 @@ bool XInputOutputRefresh() noexcept {
 #endif
 }
 void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool focused, bool unique_gamepad,
-                          bool explicit_quiet) noexcept {
+                          bool explicit_quiet, bool allow_auto_rumble) noexcept {
   const DWORD incoming = GetLastError();
   AcquireSRWLockExclusive(&mixer_lock);
   const bool base_ready = installed.load(std::memory_order_acquire) && gain_enabled &&
@@ -523,10 +525,20 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
     comfort_config_dirty = false;
   }
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
-  if ((!enabled || !focused) && fallback_active.load(std::memory_order_acquire)) {
+  // In forced XInput mode the game owns slot zero even while the installer has focus.
+  const bool sample = routing::Pulsing("auto") && !explicit_quiet && unique_gamepad && controller_connected &&
+                      !shutdown_mute && installed.load() && (!allow_auto_rumble || !GameInputOutputGetStats().initialized);
+  if (sample) {
+    const auto frame = routing::pulse.Pad(3);
+    XINPUT_VIBRATION pulse{Word(frame.low), Word(frame.high)};
+    AcquireSRWLockExclusive(&original_slot_lock);
+    if (original.load()(0,&pulse) == ERROR_SUCCESS) fallback_active.store(true);
+    ReleaseSRWLockExclusive(&original_slot_lock);
+  } else if ((!enabled || !focused || sampling) && fallback_active.load(std::memory_order_acquire)) {
     XINPUT_VIBRATION zero{};
     DispatchOwnedMotor(&ClearFallbackSlot0Callback, true, true, Writer::OnFoot, 0, &zero, true, zero);
   }
+  sampling = sample;
   ReleaseSRWLockExclusive(&mixer_lock); SetLastError(incoming);
 }
 void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view di_id) noexcept {
@@ -593,12 +605,23 @@ void XInputOutputRefreshSteam(SteamControllerOutput* pad) noexcept {
 HapticFrame XInputOutputLastMix() noexcept {
   AcquireSRWLockShared(&mixer_lock);
   auto frame = LastMixLocked();
-  ReleaseSRWLockShared(&mixer_lock);
   if (!routing::enabled.load(std::memory_order_relaxed) &&
       (routing::pad_main != 1 || routing::pad_triggers != 1 || routing::track_motors)) {
     frame = routing::PadOutput(frame, 15, routing::pad_levels, routing::pad_main, routing::pad_triggers);
   }
+  ReleaseSRWLockShared(&mixer_lock);
   return frame;
+}
+void XInputOutputSetPadTuning(const MotorLevels& levels, float main, float triggers) noexcept {
+  AcquireSRWLockExclusive(&mixer_lock);
+  if (routing::pad_main!=main || routing::pad_triggers!=triggers || routing::pad_levels.activity!=levels.activity) {
+    routing::pad_levels=levels;
+    routing::pad_main=main;
+    routing::pad_triggers=triggers;
+    last_dispatched_valid=false;
+    comfort_config_dirty=true;
+  }
+  ReleaseSRWLockExclusive(&mixer_lock);
 }
 MotorBackend XInputOutputNativeBackend() noexcept { return original.load(std::memory_order_acquire); }
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool active) noexcept {

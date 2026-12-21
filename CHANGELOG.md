@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.6
+
+- Reload saved game effects, per-motor strengths, device mix levels and seat tuning during play. Keep installation, device and channel routing changes locked while Elite is running.
+- Preview an individual motor for 1.5 seconds when you release its slider. In game, the mod sends the sample through the active output.
+- Check GitHub at installer startup. Show updates beside the status message, compare the installed mod and installer separately, and restart the installer after a confirmed upgrade.
+- Add package-managed upgrades for Debian and Ubuntu via APT and for Arch via makepkg and pacman, alongside Windows, AppImage and portable Linux updates.
+- Validate Steam Controller grip and trackpad report layouts individually. Pad Windows writes to the advertised collection size and log report details and rejection reasons.
+- Show Steam Input virtual slots detected in the running game separately from physical outputs. Keep Automatic and simultaneous SteamVR feedback available.
+
 ## 0.19.5
 
 - Restore ShakeKit and U-Shake6 in **Haptic seats**. Both installer tabs edit the same SRS output.

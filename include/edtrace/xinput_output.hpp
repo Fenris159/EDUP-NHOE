@@ -33,7 +33,7 @@ void XInputOutputRequireScopedWwiseFrames() noexcept;
 // passed separately so callers can keep gamepad output active during a focused
 // VR session or quiet XInput fallback independently.
 void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool gamepad_focused = true,
-                         bool unique_gamepad = true, bool explicit_quiet = false) noexcept;
+                         bool unique_gamepad = true, bool explicit_quiet = false, bool allow_auto_rumble = true) noexcept;
 // Keep the verified authored writer quiet on both original and routed slots
 // until native gain restoration completes. Other callers retain forwarding.
 void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view di_id) noexcept;
@@ -54,6 +54,7 @@ MotorBackend XInputOutputNativeBackend() noexcept;
 void XInputOutputSetOnFootFrame(HapticFrame frame, bool ready) noexcept;
 // Scales native Frontier Wwise rumble independently of added haptics (1.0 = unmodified).
 void XInputOutputSetNativeStrength(float main_scale, float trigger_scale) noexcept;
+void XInputOutputSetPadTuning(const MotorLevels& levels, float main, float triggers) noexcept;
 // Configures the mixer-stage ergonomic peak ceiling, sustain taper, and camera mute.
 void XInputOutputSetComfortConfig(const ComfortConfig& config) noexcept;
 ComfortConfig XInputOutputGetComfortConfig() noexcept;

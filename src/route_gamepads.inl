@@ -30,7 +30,7 @@ bool GameInputPollRoutes(bool active, DWORD di_product) noexcept {
     const std::string_view id(plan.rows[i].id);
     if (!IsGameInputRumbleId(id)) continue;
     gi::IGameInputDevice* match = nullptr;
-    if (active && input && initialized.load()) {
+    if ((active || routing::Pulsing(id)) && input && initialized.load()) {
       AcquireSRWLockShared(&cache_lock);
       bool exact = false;
       if (!overflowed) for (const auto& entry : devices) {
@@ -60,7 +60,8 @@ void GameInputRouteOutputs() noexcept {
     const std::string_view id(routing::plan.rows[i].id);
     auto& dest = routed[i];
     if (!dest.device || !IsGameInputRumbleId(id)) continue;
-    const auto f = routing::PadOutput(routing::For(id),dest.device->GetSupportedRumbleMotors(),routing::route_levels[i]);
+    const auto mask = dest.device->GetSupportedRumbleMotors();
+    const auto f = routing::Pulsing(id) ? routing::pulse.Pad(mask) : routing::PadOutput(routing::For(id),mask,routing::route_levels[i]);
     const gi::GameInputRumbleParams output{f.low,f.high,f.left,f.right};
     if (dest.running || HapticNonzero(f)) dest.device->SetRumbleState(&output);
     dest.running = HapticNonzero(f);

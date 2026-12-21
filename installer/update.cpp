@@ -10,9 +10,22 @@
 #include <winhttp.h>
 #else
 #include <curl/curl.h>
+#include <unistd.h>
 #endif
 
 namespace nhoe {
+SystemPackage system_package() {
+#ifndef _WIN32
+    if (executable_path() == "/usr/bin/edup-nhoe-installer" && access("/usr/bin/pkexec", X_OK) == 0) {
+        if (plain_file("/var/lib/dpkg/info/edup-nhoe-installer.list") && access("/usr/bin/apt-get", X_OK) == 0)
+            return SystemPackage::Debian;
+        if (access("/usr/bin/pacman", X_OK) == 0 && access("/usr/bin/makepkg", X_OK) == 0 &&
+            access("/usr/bin/fakeroot", X_OK) == 0)
+            return SystemPackage::Arch;
+    }
+#endif
+    return SystemPackage::Unmanaged;
+}
 #ifndef _WIN32
 fs::path running_appimage() {
     const auto image = environment("APPIMAGE");
@@ -291,7 +304,15 @@ std::string installer_name(std::string_view version) {
 #ifdef _WIN32
     const char* suffix = "-win64.exe";
 #else
-    const char* suffix = running_appimage().empty() ? "-linux-x86_64.tar.gz" : "-x86_64.AppImage";
+    const auto package = system_package();
+    if (package == SystemPackage::Debian) {
+        std::string label(version);
+        const auto preview = label.find("-preview.");
+        if (preview != label.npos) label.replace(preview, 9, ".preview");
+        return "edup-nhoe-installer_" + label + "_amd64.deb";
+    }
+    const char* suffix = package == SystemPackage::Arch ? "-aur.tar.gz" :
+                         running_appimage().empty() ? "-linux-x86_64.tar.gz" : "-x86_64.AppImage";
 #endif
     return "EDUP-NHOE-Installer-" + std::string(version) + suffix;
 }

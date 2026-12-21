@@ -330,21 +330,31 @@ unsigned Output::Select(std::string_view selection) {
   ++epoch;
   return 1;
 }
-bool Output::Apply(HapticFrame frame, unsigned milliseconds) {
+bool Output::Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse) {
   if (!device) return false;
   if (!milliseconds) frame={};
-  if (device->Render(profile,device->audio ? Levels{} : profile.Channels(frame),&frame)) return true;
+  if (milliseconds && pulse.level && pulse.Valid() && !profile.muted &&
+      pulse.motor < profile.zones.size() && profile.zones[pulse.motor]!='X') {
+    Levels levels{};
+    levels[pulse.motor] = pulse.SeatGain();
+    const auto hz = profile.hz;
+    profile.hz = pulse.hz;
+    const bool sent = device->Render(profile,levels);
+    profile.hz = hz;
+    if (sent) return true;
+  } else if (device->Render(profile,device->audio ? Levels{} : profile.Channels(frame),&frame)) return true;
   delete device;
   device = nullptr;
   return false;
 }
-bool Output::Test(const Profile& p,int channel,Digest) {
+bool Output::Test(const Profile& p,int channel,Digest,int level) {
   Native output;
   if (channel < 0 || channel >= static_cast<int>(p.zones.size()) || !output.Open(p)) return false;
   const auto start = Clock::now();
-  while (Clock::now()-start < std::chrono::milliseconds(350)) {
+  const auto duration = std::chrono::milliseconds(level < 0 ? 220 : kMotorPulseMs);
+  while (Clock::now()-start < duration + std::chrono::milliseconds(130)) {
     Levels levels{};
-    if (Clock::now()-start < std::chrono::milliseconds(220)) levels[channel] = p.gain*.01f;
+    if (Clock::now()-start < duration) levels[channel] = p.gain*(level < 0 ? 100 : level)*.0001f;
     if (!output.Render(p,levels)) return false;
     usleep(10000);
   }

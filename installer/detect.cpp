@@ -1,6 +1,7 @@
 #include "installer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <set>
@@ -471,6 +472,62 @@ std::string validate_game(const fs::path& game) {
         return "Verified Live build";
     }
     return "Live build. The mod checks compatibility at launch.";
+}
+
+// Steam Input may expose its virtual pads only inside Elite. Never turn a log entry into a device ID.
+std::string steam_virtual_slots(const fs::path& logs, const fs::path& game) {
+    if (logs.empty()) return {};
+#ifndef _WIN32
+    if (game.empty() || running_game(GameCheck::TestPulse).empty()) return {};
+#endif
+    const auto sessions = children(logs);
+    for (auto it = sessions.rbegin(); it != sessions.rend(); ++it) try {
+        const auto& session = *it;
+        const auto name = utf8(session.filename());
+        if (name.size() < 24 || name.compare(19,4,"_pid") || !fs::is_directory(fs::symlink_status(session))) continue;
+        const auto status = session / "restoration-status.json";
+        if (!plain_file(status)) continue;
+        const auto age = fs::file_time_type::clock::now() - fs::last_write_time(status);
+        if (age < -std::chrono::seconds(2) || age > std::chrono::seconds(20)) continue;
+#ifdef _WIN32
+        const auto pid = std::stoul(name.substr(23));
+        std::unique_ptr<void,decltype(&CloseHandle)> process(
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,FALSE,pid), CloseHandle);
+        FILETIME created{}, exited{}, kernel{}, user{};
+        wchar_t exe[32768];
+        DWORD length = 32768;
+        if (!process || WaitForSingleObject(process.get(),0) != WAIT_TIMEOUT ||
+            !GetProcessTimes(process.get(),&created,&exited,&kernel,&user) ||
+            !QueryFullProcessImageNameW(process.get(),0,exe,&length) ||
+            lower(utf8(fs::path(exe).filename())) != "elitedangerous64.exe" ||
+            (!game.empty() && !fs::equivalent(fs::path(exe).parent_path(),game))) continue;
+        auto stamp = std::to_wstring((ULONGLONG(created.dwHighDateTime)<<32) | created.dwLowDateTime);
+        stamp.insert(0,20-stamp.size(),L'0');
+        if (read_if_exists(session / "process-instance.txt",40) !=
+            std::string(reinterpret_cast<const char*>(stamp.data()),40)) continue;
+#endif
+        const auto state = Json::parse(read(status,65536));
+        if (state.value("startup_stage","") != "running" || state.value("stopped",1)) continue;
+        const auto log = read_if_exists(session / "controller-routing.log",256*1024);
+        if (!log || log->empty() || log->back() != '\n') continue;
+        const auto last = log->substr(log->rfind('\n',log->size()-2)+1);
+        if (last.find(" stage=running ") == last.npos) continue;
+        std::string slots;
+        for (int slot = 0; slot < 4; ++slot) {
+            const auto key = " vid:pid=28de:11ff slot=" + std::to_string(slot) + " motor_mask=";
+            const auto pos = last.find(key);
+            if (pos == last.npos) continue;
+            const auto end = last.find('}',pos);
+            if (end == last.npos) continue;
+            if (!slots.empty()) slots += ", ";
+            slots += std::to_string(slot);
+            if (last.find(" selected=1}",pos) < end) slots += " (selected)";
+        }
+        return slots;
+    } catch (const std::exception&) {
+        // A snapshot can change or disappear during a refresh.
+    }
+    return {};
 }
 
 std::optional<std::string> hid_notice() {

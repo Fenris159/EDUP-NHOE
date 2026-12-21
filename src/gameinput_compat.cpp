@@ -73,7 +73,7 @@ std::uint64_t submissions = 0, trigger_submissions = 0, stops = 0;
 std::uint64_t stale_suppressed = 0, quieted = 0, native_forwards = 0;
 std::uint64_t native_events = 0, native_identity_matches = 0, native_fences = 0;
 Params held{};
-bool held_nonzero = false, output_quiet = true;
+bool held_nonzero = false, output_quiet = true, preview = false;
 ULONGLONG last_refresh_tick = 0;
 std::uint64_t refreshes = 0, focus_stops = 0;
 thread_local bool inside_native = false;
@@ -228,7 +228,7 @@ bool Nonzero(const Params& value) noexcept {
   return value.lowFrequency || value.highFrequency || value.leftTrigger || value.rightTrigger;
 }
 void ClearHeld() noexcept {
-  held = {}; held_nonzero = false; output_quiet = true; last_refresh_tick = 0;
+  held = {}; held_nonzero = preview = false; output_quiet = true; last_refresh_tick = 0;
 }
 void AbortInitial(DWORD reason) noexcept {
   // No HID frame has been submitted while awaiting the first native fence.
@@ -322,8 +322,9 @@ void WINAPI Rumble(Device* self, const Params* value) noexcept {
       const bool readable = !value || Read(reinterpret_cast<std::uintptr_t>(value), &copied, sizeof(copied));
       if (readable) {
         copied = {Bound(copied.lowFrequency), Bound(copied.highFrequency), Bound(copied.leftTrigger), Bound(copied.rightTrigger)};
-        held = copied; held_nonzero = Nonzero(held);
-        if (!Foreground()) copied = {};
+        preview = value && value == gameinput_preview;
+        held = preview ? Params{} : copied; held_nonzero = Nonzero(held);
+        if (!preview && !Foreground()) copied = {};
         if (GameInputCompatHidSubmit(copied.lowFrequency, copied.highFrequency, copied.leftTrigger, copied.rightTrigger)) {
           ++submissions;
           if (copied.leftTrigger || copied.rightTrigger) ++trigger_submissions;
@@ -397,7 +398,7 @@ void FinishInitialAbort() noexcept {
   phase = Phase::Native; error = initial_failure_reason; ReleaseSelected();
 }
 void RefreshHeld() noexcept {
-  if (phase != Phase::Hid || stopping || !GameInputCompatHidReady()) return;
+  if (phase != Phase::Hid || stopping || preview || !GameInputCompatHidReady()) return;
   const bool focused = Foreground();
   const auto now = GetTickCount64();
   if (!focused) {

@@ -247,7 +247,7 @@ struct Shaker {
     if (opened && valid_bits) samples.resize(capacity*format->nChannels);
     return opened;
   }
-  bool Render(const Profile& p, const Levels& levels, HapticFrame audio, bool test) {
+  bool Render(const Profile& p, const Levels& levels, HapticFrame audio, int test) {
     if (!test && format->nChannels != p.zones.size()) return false;
     UINT32 queued = 0;
     if (FAILED(client->GetCurrentPadding(&queued))) return false;
@@ -256,7 +256,7 @@ struct Shaker {
     BYTE* data = nullptr;
     if (FAILED(render->GetBuffer(frames, &data))) return false;
     auto* out = valid_bits ? samples.data() : reinterpret_cast<float*>(data);
-    if (test) tone.Fill(out, frames, format->nChannels, format->nSamplesPerSec, levels, p.hz);
+    if (test) tone.Fill(out, frames, format->nChannels, format->nSamplesPerSec, levels, test);
     else tone.Render(out,frames,format->nSamplesPerSec,p,audio);
     if (valid_bits) WritePcm(data, frames*format->nChannels);
     return SUCCEEDED(render->ReleaseBuffer(frames, 0));
@@ -412,7 +412,7 @@ std::vector<Device> Devices(int model, Digest hash, bool shared, AudioScan* scan
   return model == Off ? std::vector<Device>{} : AudioDevices(shared,scan);
 }
 
-bool Output::Run(const Profile& p, int test, Digest hash) {
+bool Output::Run(Profile& p, int test, Digest hash, int level) {
   Apartment apartment;
   const auto devices = Devices(p.model, hash,p.shared);
   const auto d = std::find_if(devices.begin(), devices.end(), [&](const Device& item) {
@@ -430,18 +430,27 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
     Levels levels{};
     HapticFrame audio{};
     const auto now = GetTickCount64();
+    int sample_hz = 0;
     if (test >= 0) {
-      if (now-start >= 320) break;
-      if (now-start < 220) levels[test] = p.gain*0.01f;
+      const unsigned duration = level < 0 ? 220 : kMotorPulseMs;
+      if (now-start >= duration+100) break;
+      if (now-start < duration) levels[test] = p.gain*(level < 0 ? 100 : level)*.0001f;
     } else {
       std::lock_guard<std::mutex> guard(lock);
+      if (pending.model) {
+        p=std::move(pending);
+        pending={};
+      }
       if (now <= updated+100) {
-        if (IsAudio(p.model)) audio=p.AudioFrame(current,mode);
+        if (sample.level) {
+          levels[sample.motor]=sample.SeatGain();
+          sample_hz=sample.hz;
+        } else if (IsAudio(p.model)) audio=p.AudioFrame(current,mode);
         else levels = p.Channels(p.Mix(current, mode));
       }
     }
     if (!(usb ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
-          shaker.Render(p,levels,audio,test>=0))) return false;
+          shaker.Render(p,levels,audio,test>=0 ? p.hz : sample_hz))) return false;
     Sleep(IsAudio(p.model) ? 10 : 20);
   }
   return true;
@@ -449,7 +458,7 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
 
 void Output::Start(Profile p, Digest hash) {
   stop = false;
-  worker = std::thread([this,p,hash] {
+  worker = std::thread([this,p,hash]() mutable {
     try {
       while (!stop) {
         Run(p,-1,hash);
@@ -461,19 +470,25 @@ void Output::Start(Profile p, Digest hash) {
     }
   });
 }
+void Output::Tune(const Profile& profile) {
+  std::lock_guard<std::mutex> guard(lock);
+  pending=profile;
+}
 void Output::Stop() {
   stop = true;
   if (worker.joinable()) worker.join();
   connected = false;
 }
-void Output::Submit(const SeatEffects& effects, int context, std::uint64_t now) {
+void Output::Submit(const SeatEffects& effects, int context, std::uint64_t now, MotorPulse pulse) {
   std::lock_guard<std::mutex> guard(lock);
   current = effects;
+  sample = pulse;
   mode = context;
   updated = now;
 }
-bool Output::Test(const Profile& p, int channel, Digest hash) {
-  return channel >= 0 && channel < static_cast<int>(p.zones.size()) && Run(p,channel,hash);
+bool Output::Test(const Profile& p, int channel, Digest hash, int level) {
+  auto test=p;
+  return channel >= 0 && channel < static_cast<int>(p.zones.size()) && Run(test,channel,hash,level);
 }
 Output::~Output() {
   Stop();
