@@ -3,14 +3,47 @@
 #include <sstream>
 
 namespace edtrace::seat {
+namespace {
+int PickHitChannel(const Profile& p, const SeatEffects& e) noexcept {
+  const bool pan_only = p.zones.find_first_of("BA") == p.zones.npos;
+  unsigned targets[8]{}, count = 0;
+  const auto limit = std::min<std::size_t>(p.zones.size(), 8);
+  for (std::size_t i = 0; i < limit; ++i) {
+    if ((p.events[i] & (1 << 7)) &&
+        (pan_only ? p.zones[i] == 'P' : p.zones[i] == 'B' || p.zones[i] == 'A') &&
+        p.motors.activity[2][i]) {
+      targets[count++] = static_cast<unsigned>(i);
+    }
+  }
+  if (!count) return -1;
+  const auto seed = static_cast<std::uint32_t>(e.hit_start) * 2654435769u;
+  return static_cast<int>(targets[(seed >> 16) % count]);
+}
+}  // namespace
+
+bool Profile::NeedsV2() const {
+  const Profile defaults;
+  return shared || muted || !layout.empty() || !locations.empty() || activity != defaults.activity ||
+         tones != defaults.tones || events != defaults.events || sweep ||
+         (model >= ShakeKit && (boost_gain != strength[0] || travel_gain != strength[0] || shield_gain != strength[3]));
+}
+
 std::string Profile::Encode() const {
   if (!model) return "off";
   std::ostringstream out;
   out << model << ' ' << gain << ' ' << hz << ' ' << ship << ' ' << srv << ' '
       << landing << ' ' << damage << ' ' << zones << ' ' << id;
   for (int value : strength) out << ' ' << value;
-  if (motors.activity != MotorLevels{}.activity)
+  const bool extended = NeedsV2();
+  if (extended || motors.activity != MotorLevels{}.activity)
     for (const auto& row : motors.activity) for (int level : row) out << ' ' << level;
+  if (extended) {
+    out << " v2 " << shared << ' ' << muted << ' ' << (layout.empty() ? "-" : layout);
+    for (int v : activity) out << ' ' << v;
+    for (int v : tones) out << ' ' << v;
+    for (int v : events) out << ' ' << v;
+    out << ' ' << boost_gain << ' ' << travel_gain << ' ' << shield_gain << ' ' << sweep << ' ' << (locations.empty() ? "-" : locations);
+  }
   return out.str();
 }
 Profile Profile::Parse(const std::string& text) {
@@ -19,25 +52,204 @@ Profile Profile::Parse(const std::string& text) {
   std::string extra;
   if (!(in >> p.model >> p.gain >> p.hz >> p.ship >> p.srv >> p.landing >> p.damage >> p.zones >> p.id)
       || p.model < HF8 || p.model > Custom || p.gain < 1 || p.gain > 60 ||
-      p.hz < 25 || p.hz > 80 || p.zones.size() > 8 || p.zones.find_first_not_of("XPBA") != p.zones.npos)
+      p.hz < 25 || p.hz > 80 || p.zones.empty() || p.zones.size() > 8 ||
+      p.zones.find_first_not_of("XPBA") != p.zones.npos)
     return {};
   if (in >> std::ws && !in.eof()) {
     for (int& value : p.strength) if (!(in >> value) || value < 0 || value > 100) return {};
+    if (p.model>=ShakeKit) { p.boost_gain=p.travel_gain=p.strength[0]; p.shield_gain=p.strength[3]; }
     if (in >> std::ws && !in.eof()) {
       for (auto& row : p.motors.activity)
         for (auto& level : row) if (!(in >> level) || level < 0 || level > 100) return {};
-      if (in >> extra) return {};
+      if (in >> extra) {
+        if (extra != "v2" || !(in >> p.shared >> p.muted >> p.layout)) return {};
+        if (p.layout == "-") p.layout.clear();
+        if ((p.model < ShakeKit && p.shared) ||
+            (!p.layout.empty() && (p.layout.size()!=p.zones.size() ||
+                                   p.layout.find_first_not_of("LRCWBDFGMSTZO") != p.layout.npos)) ||
+            (p.shared && p.layout.empty())) return {};
+        for (int& v : p.activity) if (!(in >> v) || v<0 || v>100) return {};
+        const auto frequency = [&](int& v) { return (in >> v) && (!v || (v>=25 && v<=80)); };
+        for (int& v : p.tones) if (!frequency(v)) return {};
+        for (int& v : p.events) if (!(in >> v) || v<0 || v>all_events) return {};
+        if (!(in >> p.boost_gain >> p.travel_gain >> p.shield_gain) || p.boost_gain<0 || p.boost_gain>100 ||
+            p.travel_gain<0 || p.travel_gain>100 || p.shield_gain<0 || p.shield_gain>100 || !frequency(p.sweep) || !(in >> p.locations) || (in >> extra)) return {};
+        if (p.locations == "-") p.locations.clear();
+        if (!p.locations.empty() && (p.locations.size()!=p.zones.size() || p.locations.find_first_not_of("0123456789")!=p.locations.npos)) return {};
+      }
     }
   }
   return p;
 }
 
-// The relay carries pan, back, individual hit and normalized hit channel.
+std::string SrsLocations(int model, std::string_view layout) {
+  std::string result(layout.size(),'0');
+  auto assign = [&](char channel, char role) {
+    const auto pos = layout.find(channel);
+    if (pos != layout.npos) result[pos] = role;
+  };
+  assign('L','4'); assign('R','5');
+  const bool rear = layout.find('B') != layout.npos && layout.find('D') != layout.npos;
+  assign(rear ? 'B' : 'S','6'); assign(rear ? 'D' : 'T','7');
+  if (model == UShake6) {
+    assign('C','2'); // Center top
+    assign('W','1'); // Center bottom
+  }
+  return result;
+}
+
+void AudioScan::Record(const Device& d, unsigned rate, const std::string& format, const std::string& reason) {
+  entries.push_back({d.name, " channels=" + std::to_string(d.channels) + " layout=" + d.layout +
+      " rate=" + std::to_string(rate) + " format=" + format + " default=" + (d.primary ? "yes" : "no") +
+      (reason.empty() ? " available" : " rejected=" + reason)});
+}
+
+bool Profile::Matches(const Device& d) const {
+  return !id.empty() && id == d.id && d.channels == static_cast<int>(zones.size()) &&
+         (!d.primary || shared) && (layout.empty() || layout == d.layout);
+}
+
+std::vector<Profile> ParseOutputs(const std::string& text) {
+  std::vector<Profile> result;
+  std::istringstream in(text);
+  std::string item;
+  while (result.size() < kMaxOutputs && std::getline(in,item,'|')) {
+    auto profile = Profile::Parse(item);
+    if (profile.model && std::none_of(result.begin(),result.end(),[&](const Profile& p){return p.id == profile.id;}))
+      result.push_back(std::move(profile));
+  }
+  return result;
+}
+
+std::string EncodeOutputs(const std::vector<Profile>& profiles) {
+  std::string text;
+  for (const auto& profile : profiles) {
+    if (!text.empty()) text += '|';
+    text += profile.Encode();
+  }
+  return text.empty() ? "off" : text;
+}
+
+// Eleven event amplitudes and a combined activity/hit byte fit in the four
+// normalized relay floats. Each component carries three exactly representable bytes.
+HapticFrame Profile::AudioFrame(const SeatEffects& e,int mode) const {
+  if (muted || mode<0 || mode>2 || !activity[mode] || (!mode && !ship) || (mode==1 && !srv)) return {};
+  Signals levels{};
+  int hit_channel = -1;
+  if (!mode) {
+    levels[0]=e.travel ? e.engine_only : e.engine;
+    levels[1]=e.weapons; levels[2]=e.equipment; levels[3]=e.impacts;
+    levels[8]=e.boost; levels[9]=e.travel; levels[10]=e.shields;
+  } else if (mode==1) {
+    levels[4]=e.srv; levels[5]=e.turret;
+  } else {
+    if (landing) levels[6]=e.landing;
+    if (damage && e.hit > 0) {
+      hit_channel = PickHitChannel(*this, e);
+      if (hit_channel >= 0) levels[7] = e.hit;
+    }
+  }
+  unsigned data[12]{};
+  bool active = false;
+  for (int i=0;i<voices;++i) {
+    const int percent=i==10 ? shield_gain : i==9 ? travel_gain : i==8 ? boost_gain : strength[i];
+    data[i]=static_cast<unsigned>(std::lround(HapticUnit(levels[i])*percent*2.55f));
+    active |= data[i]!=0;
+  }
+  if (!active) return {};
+  data[11]=static_cast<unsigned>(mode);
+  if (data[7] && hit_channel >= 0) data[11] |= static_cast<unsigned>(hit_channel) << 2;
+  const auto pack = [&](int i){return (data[i] | data[i+1]<<8 | data[i+2]<<16)/16777216.f;};
+  return {pack(0),pack(3),pack(6),pack(9)};
+}
+
+static float AudioTargets(const Profile& p,HapticFrame audio,std::array<Levels,voices>& targets) {
+  const auto channels=p.zones.size();
+  if (!channels || channels > 8) return 0.f;
+  unsigned data[12]{};
+  int n=0;
+  for (float v : {audio.low,audio.high,audio.left,audio.right}) {
+    const auto rounded = std::lround(HapticUnit(v)*16777216.f);
+    unsigned word = static_cast<unsigned>(std::clamp(rounded, 0L, 16777215L));
+    for (int i=0;i<3;++i) { data[n++]=word&255; word>>=8; }
+  }
+  const unsigned mode=data[11]&3;
+  float maximum=0;
+  if (mode<3 && !p.muted) for (unsigned c=0;c<channels;++c) {
+    const char zone=p.zones[c];
+    if (zone=='X') continue;
+    const float gain=p.gain*.01f*p.activity[mode]*.01f*p.motors.gain(mode,c);
+    float sum=0, peak=0;
+    for (int i=0;i<voices;++i) {
+      if (!data[i] || !(p.events[c] & (1<<i))) continue;
+      if (i==6 && zone=='B') continue;
+      if (i==7 && (c!=(data[11]>>2) || (zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos))) continue;
+      const float level=data[i]/255.f*gain*(i==8 && zone=='P' ? .45f : 1.f);
+      targets[i][c]=level;
+      sum+=level;
+      peak=std::max(peak,level);
+    }
+    maximum=std::max(maximum,peak);
+    // Simultaneous tones share the strongest event's headroom.
+    if (sum>peak) for (auto& target : targets) target[c]*=peak/sum;
+  }
+  return maximum;
+}
+
+float Profile::Peak(const SeatEffects& e,int mode) const {
+  if (model>=ShakeKit) {
+    std::array<Levels,voices> targets{};
+    return AudioTargets(*this,AudioFrame(e,mode),targets);
+  }
+  const auto levels=Channels(Mix(e,mode));
+  return *std::max_element(levels.begin(),levels.end());
+}
+
+void Tone::Render(float* out,unsigned frames,unsigned rate,const Profile& p,HapticFrame audio) {
+  const auto channels=p.zones.size();
+  if (!out || !frames || !rate || !channels || channels > 8) return;
+  std::array<Levels,voices> targets{};
+  AudioTargets(p,audio,targets);
+  const bool travel_target = *std::max_element(targets[9].begin(),targets[9].end()) > 0;
+  const bool travel_fading = *std::max_element(previous[9].begin(),previous[9].end()) >= .00001f;
+  const bool sweeping = p.sweep && (travel_target || travel_fading);
+  if (!sweeping) travel_seconds = 0;
+  std::fill_n(out,frames*channels,0.f);
+  constexpr double tau=6.283185307179586;
+  const float alpha = std::min(1.f, 1000.f / (3.f * rate));
+  for (int i=0;i<voices;++i) {
+    const int base=p.tones[i] ? p.tones[i] : p.hz;
+    auto& last_voice=previous[i];
+    if (*std::max_element(targets[i].begin(),targets[i].end())==0 &&
+        *std::max_element(last_voice.begin(),last_voice.end())<.00001f) {
+      last_voice={};
+      if (i == 9) travel_seconds = 0;
+      phases[i]=std::fmod(phases[i]+tau*base*frames/rate,tau);
+      continue;
+    }
+    for (unsigned f=0;f<frames;++f) {
+      double frequency=base;
+      if (i==9 && sweeping) {
+        frequency+=(p.sweep-base)*std::min(1.,travel_seconds/2.);
+        if (travel_target) travel_seconds+=1./rate;
+      }
+      const auto sample=static_cast<float>(std::sin(phases[i]));
+      phases[i]+=tau*frequency/rate;
+      if (phases[i]>=tau) phases[i]-=tau;
+      for (unsigned c=0;c<channels;++c) {
+        last_voice[c]+=(targets[i][c]-last_voice[c])*alpha;
+        out[f*channels+c]+=sample*last_voice[c];
+      }
+    }
+  }
+}
+
 HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
+  if (muted || mode < 0 || mode > 2 || !activity[mode]) return {};
   const auto level = [&](unsigned i, float x) { return HapticUnit(x) * strength[i] * .01f; };
   float pan = 0, back = 0, hit = 0, index = 0;
   if (mode == 0 && ship) {
-    pan = back = std::max({level(0,e.engine),level(1,e.weapons),level(2,e.equipment),level(3,e.impacts)});
+    pan = back = std::max({level(0,e.engine),level(1,e.weapons),level(2,e.equipment),level(3,std::max(e.impacts,e.shields))});
     pan = std::max(pan, level(0,e.boost)*.45f);
     back = std::max(back, level(0,e.boost));
   } else if (mode == 1 && srv) {
@@ -45,20 +257,17 @@ HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
   } else if (mode == 2) {
     if (landing) pan = level(6,e.landing);
     if (damage && e.hit > 0) {
-      const bool pan_only = zones.find_first_of("BA") == zones.npos;
-      unsigned targets[8]{}, count = 0;
-      for (unsigned i=0; i<zones.size(); ++i)
-        if ((pan_only ? zones[i] == 'P' : zones[i] == 'B' || zones[i] == 'A') && motors.activity[2][i]) targets[count++] = i;
-      if (count) {
-        const auto seed = static_cast<std::uint32_t>(e.hit_start) * 2654435769u;
-        index = targets[(seed >> 16) % count] / 8.0f;
+      const int target = PickHitChannel(*this, e);
+      if (target >= 0) {
+        index = target / 8.0f;
         hit = level(7,e.hit);
       }
     }
   }
   if (pan == 0 && back == 0 && hit == 0) return {};
   // Only on-foot hits need the fourth relay channel for a motor index.
-  return {pan,back,hit,hit > 0 ? index : mode == 1 ? .25f : mode == 2 ? .5f : 0.f};
+  const float scale = activity[mode]*.01f;
+  return {pan*scale,back*scale,hit*scale,hit > 0 ? index : mode == 1 ? .25f : mode == 2 ? .5f : 0.f};
 }
 
 Levels Profile::Channels(HapticFrame mix) const {
@@ -87,13 +296,15 @@ std::string PadCommands(const Levels& levels, int (&previous)[8]) {
 }
 
 void Tone::Fill(float* out, unsigned frames, unsigned channels, unsigned rate, const Levels& levels, int hz) {
+  if (!out || !frames || !rate || !channels || channels > 8) return;
   constexpr double tau = 6.283185307179586;
+  const float alpha = std::min(1.0f, 1000.0f / (3.0f * rate));
   for (unsigned i=0; i<frames; ++i) {
     const auto tone = static_cast<float>(std::sin(phase));
     phase += tau*hz/rate;
     if (phase >= tau) phase -= tau;
     for (unsigned c=0; c<channels; ++c) {
-      last[c] += (levels[c]-last[c]) * (1000.0f/(3*rate));
+      last[c] += (levels[c]-last[c]) * alpha;
       *out++ = tone * last[c];
     }
   }

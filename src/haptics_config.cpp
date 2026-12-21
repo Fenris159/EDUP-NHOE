@@ -315,9 +315,9 @@ void ApplyKeyValue(std::string_view section, std::string_view key, std::string_v
     return;
   }
   if (EqualsIgnoreCase(section, "Seat") && EqualsIgnoreCase(key, "Profile")) {
-    config.seat_profile.fill(0);
-    if (value.size() < config.seat_profile.size())
-      std::copy(value.begin(), value.end(), config.seat_profile.begin());
+    if (value.size() <= 16384) {
+      try { config.seat_profile = value; } catch (...) {}
+    }
     return;
   }
   if (EqualsIgnoreCase(section, "Controller")) {
@@ -477,7 +477,13 @@ void ParseLines(std::string_view text, HapticsConfig& config) noexcept {
 
 void ParseUtf16LeLines(const char* data, std::size_t length, HapticsConfig& config) noexcept {
   ParseState state{};
-  std::array<char, (kControllerIdCapacity + 64) * FeedbackRoutes::capacity> line_buf{};
+  std::string line_buf;
+  try {
+    line_buf.resize(std::min<std::size_t>(length / 2, 16384));
+  } catch (...) {
+    FinalizeParse(state, config);
+    return;
+  }
   std::size_t line_len = 0;
   for (std::size_t i = 2; i + 1 < length; i += 2) {
     const unsigned char lo = static_cast<unsigned char>(data[i]);

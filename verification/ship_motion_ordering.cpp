@@ -411,6 +411,68 @@ void TestRuntimeParityAndSync() {
             "lost native Wwise stop silences every seat profile on the first 20 ms tick past 150 ms lease");
   }
 
+  // 9. Audio shaker voice separation (shields vs hull, travel vs engine_only) & simultaneous multi-output switching
+  {
+    HapticsConfig cfg{};
+    cfg.onfoot_enabled = true;
+    cfg.space_enabled = true;
+    cfg.space_strength = 1.0f;
+    cfg.srv_enabled = true;
+    cfg.srv_strength = 1.0f;
+    cfg.ship_combat_enabled = true;
+    cfg.ship_combat_strength = 1.0f;
+    configure(cfg, true, true);
+
+    // Build shared 7.1 LFE-only Dayton shaker (Ship=100%, SRV=100%, OnFoot=0%) alongside an HF8 seat
+    seat::Profile lfe{};
+    lfe.model = seat::Custom;
+    lfe.gain = 20;
+    lfe.hz = 40;
+    lfe.ship = lfe.srv = true;
+    lfe.landing = lfe.damage = false;
+    lfe.zones = "XXXAXXXX";
+    lfe.id = "win-lfe-71";
+    lfe.shared = true;
+    lfe.layout = "LRCWBDST";
+    lfe.locations = "00030000";
+    lfe.activity = {100, 100, 0};
+    lfe.tones = {30, 55, 46, 35, 38, 56, 28, 65, 40, 25, 65};
+    lfe.sweep = 55;
+
+    // Supercruise jump sets travel independently of engine_only while keeping HF8 engine active
+    QueueOnFootInput({Kind::Post, kShip, 95000, kSupercruiseJump, 0, 50});
+    TickOnFootFeedback(true, 95060, {}, true, true, true);
+    Check(routing::seat_effects.travel > 0.50f && routing::seat_effects.engine_only == 0.0f &&
+          routing::seat_effects.engine > 0.50f,
+          "FSD jump populates travel independently of engine_only while keeping combined engine for seats");
+    Check(lfe.Peak(routing::seat_effects, 0) > 0.10f && seats[0].Peak(routing::seat_effects, 0) > 0.25f,
+          "simultaneous LFE shaker and HF8 both receive FSD travel in Ship mode");
+
+    // Incoming ship shield hit populates shields independently of hull impacts
+    QueueOnFootInput({Kind::Post, kShip, 97000, odyssey::kEvShipShieldImpactSelf, 0, 51});
+    TickOnFootFeedback(true, 97015, {}, true, true, true);
+    Check(routing::seat_effects.shields > 0.20f && routing::seat_effects.impacts == 0.0f,
+          "incoming player ship shield hit drives shields voice independently of hull collision impacts");
+    // Hull collision populates impacts cleanly
+    QueueOnFootInput({Kind::Post, kShip, 98000, kShipImpactEvent, 0, 52});
+    TickOnFootFeedback(true, 98050, {}, true, true, true);
+    Check(routing::seat_effects.impacts > 0.50f, "ship cockpit impact drives hull collision impacts voice");
+
+    // Transition Ship -> SRV -> On foot: LFE shaker stays active in Ship & SRV and goes silent On foot!
+    QueueOnFootInput({Kind::Parameter, kGlobal, 99000, kContextRtpc, 0, 0, 1, 1.0f});
+    QueueOnFootInput({Kind::Post, kSrv, 99010, odyssey::kEvScarabTurretFireLod0, 0, 53});
+    TickOnFootFeedback(true, 99020, {}, true, true, true);
+    Check(routing::context.load() == 1 && lfe.Peak(routing::seat_effects, 1) > 0.05f,
+          "LFE shaker remains active in SRV context");
+
+    QueueOnFootInput({Kind::Parameter, kGlobal, 99500, kContextRtpc, 0, 0, 1, 0.0f});
+    QueueOnFootInput({Kind::Post, kGlobal, 99510, 3171319720u, 0, 54});
+    TickOnFootFeedback(true, 99520, {}, true, true, true);
+    Check(routing::context.load() == 2 && lfe.Peak(routing::seat_effects, 2) == 0.0f &&
+          !HapticNonzero(lfe.AudioFrame(routing::seat_effects, 2)),
+          "LFE shaker with OnFoot=0% stays completely silent on foot while controller receives on-foot haptics");
+  }
+
   ResetOnFootFeedback();
   routing::seat_enabled.store(false);
   routing::Configure({});

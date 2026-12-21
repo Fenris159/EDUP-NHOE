@@ -1,5 +1,6 @@
 #include "../installer/ui.hpp"
 #include "../installer/controller.hpp"
+#include "edtrace/seat.hpp"
 #include <iostream>
 
 using namespace nhoe;
@@ -60,6 +61,38 @@ int main() try {
             !items[4].value.empty() || !items[5].value.empty())
             throw std::runtime_error("read_tuning did not preserve inherited vs absent INI entries.");
         fs::remove_all(tuning_dir);
+    }
+    {
+        // Seat & audio shaker minimum-version gating (0.19.0 / 0.19.1 / 0.19.3)
+        if (!seat_minimum_version("off").empty())
+            throw std::runtime_error("off seat profile should not require a minimum version.");
+        edtrace::seat::Profile v1{};
+        v1.model = edtrace::seat::HF8;
+        v1.gain = 25;
+        v1.zones = "PPPPBBBB";
+        v1.id = "hf8-id";
+        if (seat_minimum_version(v1.Encode()) != "0.19.0")
+            throw std::runtime_error("v1 single seat should require 0.19.0.");
+        v1.motors.activity[0][0] = 50;
+        if (seat_minimum_version(v1.Encode()) != "0.19.1")
+            throw std::runtime_error("seat with per-motor tuning should require 0.19.1.");
+        edtrace::seat::Profile v2{};
+        v2.model = edtrace::seat::Custom;
+        v2.gain = 10;
+        v2.zones = "XXXAXXXX";
+        v2.id = "lfe-dac";
+        v2.shared = true;
+        v2.layout = "LRCWBDST";
+        v2.locations = "00030000";
+        v2.activity = {100, 100, 0};
+        if (seat_minimum_version(v2.Encode()) != "0.19.3")
+            throw std::runtime_error("v2 shared audio shaker should require 0.19.3.");
+        edtrace::seat::Profile plain1 = v1;
+        plain1.motors = {};
+        edtrace::seat::Profile plain2 = plain1;
+        plain2.id = "hf8-id-2";
+        if (seat_minimum_version(edtrace::seat::EncodeOutputs({plain1, plain2})) != "0.19.3")
+            throw std::runtime_error("multi-output seat profile should require 0.19.3.");
     }
     try {
         restart_installer(read(dir / "candidate"), "0.13.0-preview.2");

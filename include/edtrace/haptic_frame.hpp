@@ -19,6 +19,7 @@ struct SeatEffects {
   float engine = 0, boost = 0, weapons = 0, equipment = 0, impacts = 0;
   float srv = 0, turret = 0, landing = 0, hit = 0;
   std::uint64_t hit_start = 0, since = 0;
+  float travel = 0, engine_only = 0, shields = 0;
 };
 struct HapticFrame {
   float low = 0, high = 0, left = 0, right = 0;

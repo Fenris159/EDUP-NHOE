@@ -105,62 +105,126 @@ struct Shaker {
     if (render) client->Stop();
     CoTaskMemFree(format);
   }
-  bool Inspect(IMMDevice* device) {
-    if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(client.GetAddressOf()))) ||
-        FAILED(client->GetMixFormat(&format))) return false;
-    return format->nChannels && format->nChannels <= 8 && format->nSamplesPerSec >= 8000 &&
-           format->wBitsPerSample == 32 && format->nBlockAlign == 4*format->nChannels &&
-           (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-            (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22 &&
-             reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+  unsigned valid_bits = 0;
+  bool floating = false;
+  std::vector<float> samples;
+  std::string Inspect(IMMDevice* device) {
+    auto hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                               reinterpret_cast<void**>(client.GetAddressOf()));
+    if (FAILED(hr)) return "activate-" + std::to_string(hr);
+    hr = client->GetMixFormat(&format);
+    if (FAILED(hr)) return "mix-format-" + std::to_string(hr);
+    return CheckFormat();
+  }
+  std::string CheckFormat() {
+    if (!format->nChannels || format->nChannels > 8) return "channel-count";
+    if (format->nSamplesPerSec < 8000) return "sample-rate";
+    const bool ext = format->wFormatTag == WAVE_FORMAT_EXTENSIBLE;
+    if (ext && format->cbSize < 22) return "short-format";
+    const auto* wave = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(format);
+    const unsigned bits = format->wBitsPerSample;
+    if (format->nBlockAlign != (bits/8)*format->nChannels) return "block-alignment";
+    floating = ext ? wave->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
+    if (floating)
+      return bits == 32 ? "" : "float-width";
+    if (ext ? wave->SubFormat != KSDATAFORMAT_SUBTYPE_PCM : format->wFormatTag != WAVE_FORMAT_PCM)
+      return "non-pcm";
+    valid_bits = ext && wave->Samples.wValidBitsPerSample ? wave->Samples.wValidBitsPerSample : bits;
+    if ((bits != 16 && bits != 24 && bits != 32) || valid_bits < 2 || valid_bits > bits) return "pcm-width";
+    return {};
+  }
+  void WritePcm(BYTE* out, unsigned count) const {
+    const unsigned bits = format->wBitsPerSample;
+    const auto scale = std::int64_t{1} << (valid_bits-1);
+    for (unsigned i=0; i<count; ++i) {
+      const auto scaled = std::llround(std::clamp<double>(samples[i],-1.,1.)*scale);
+      const auto word = static_cast<std::uint32_t>(std::min<std::int64_t>(scaled,scale-1)) << (bits-valid_bits);
+      for (unsigned shift=0; shift<bits; shift+=8) *out++ = static_cast<BYTE>(word >> shift);
+    }
+  }
+  std::string Layout() const {
+    std::string result;
+    if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22) {
+      const auto mask = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(format)->dwChannelMask;
+      constexpr std::string_view positions="LRCWBDFGMST";
+      for (unsigned b=0;b<32;++b) if (mask & (1u<<b)) result += b<positions.size() ? positions[b] : 'Z';
+    }
+    if (result.size()!=format->nChannels)
+      return format->nChannels==1 ? "O" : format->nChannels==2 ? "LR" : std::string(format->nChannels,'Z');
+    return result;
   }
   bool Open(const Device& d) {
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDevice> device;
-    return SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
-           SUCCEEDED(devices->GetDevice(d.path.c_str(), &device)) && Inspect(device.Get()) &&
-           format->nChannels == d.channels &&
+    const bool opened = SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
+           SUCCEEDED(devices->GetDevice(d.path.c_str(), &device)) && Inspect(device.Get()).empty() &&
+           format->nChannels == d.channels && Layout()==d.layout &&
            SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 400000, 0, format, nullptr)) &&
            SUCCEEDED(client->GetBufferSize(&capacity)) &&
            SUCCEEDED(client->GetService(IID_PPV_ARGS(&render))) && SUCCEEDED(client->Start());
+    if (opened && valid_bits) samples.resize(capacity*format->nChannels);
+    return opened;
   }
-  bool Render(const Levels& levels, int hz) {
+  bool Render(const Profile& p, const Levels& levels, HapticFrame audio, bool test) {
+    if (!test && format->nChannels != p.zones.size()) return false;
     UINT32 queued = 0;
     if (FAILED(client->GetCurrentPadding(&queued))) return false;
     if (queued >= capacity) return true;
     const auto frames = capacity - queued;
     BYTE* data = nullptr;
     if (FAILED(render->GetBuffer(frames, &data))) return false;
-    auto* out = reinterpret_cast<float*>(data);
-    tone.Fill(out, frames, format->nChannels, format->nSamplesPerSec, levels, hz);
+    auto* out = valid_bits ? samples.data() : reinterpret_cast<float*>(data);
+    if (test) tone.Fill(out, frames, format->nChannels, format->nSamplesPerSec, levels, p.hz);
+    else tone.Render(out,frames,format->nSamplesPerSec,p,audio);
+    if (valid_bits) WritePcm(data, frames*format->nChannels);
     return SUCCEEDED(render->ReleaseBuffer(frames, 0));
   }
 };
 
-std::vector<Device> AudioDevices() {
+std::vector<Device> AudioDevices(bool shared, AudioScan* scan) {
   std::vector<Device> result;
   ComPtr<IMMDeviceEnumerator> devices;
   ComPtr<IMMDeviceCollection> list;
   ComPtr<IMMDevice> main;
   UINT count = 0;
+  if (scan) scan->error = "Cannot query Windows playback devices. Check Windows Audio and the default playback device.";
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) ||
       FAILED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &main)) ||
       FAILED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list)) ||
       FAILED(list->GetCount(&count))) return result;
   const auto exclude = EndpointId(main.Get());
   if (exclude.empty()) return result;
+  if (scan) scan->error.clear();
   for (UINT i=0; i<count; ++i) {
     ComPtr<IMMDevice> device;
     ComPtr<IPropertyStore> props;
     if (FAILED(list->Item(i, &device))) continue;
     const auto id = EndpointId(device.Get());
     Shaker shaker;
-    if (id == exclude || id.empty() || !shaker.Inspect(device.Get()) ||
-        FAILED(device->OpenPropertyStore(STGM_READ, &props))) continue;
+    Device d{Key(id), L"Audio output " + std::to_wstring(i+1), 0, id, {}, id == exclude};
     PROPVARIANT name{};
-    if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
-      result.push_back({Key(id), name.pwszVal, shaker.format->nChannels, id});
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props)) &&
+        SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR && name.pwszVal)
+      d.name = name.pwszVal;
+    auto reason = shaker.Inspect(device.Get());
+    const auto* fmt = shaker.format;
+    if (fmt) {
+      d.channels = fmt->nChannels;
+      if (d.channels > 0 && d.channels <= 8) d.layout = shaker.Layout();
+    }
+    if (d.id.empty()) reason = "invalid-id";
+    else if (!shared && d.primary) reason = "shared-disabled";
+    if (scan) {
+      std::string type = "unknown";
+      if (fmt) {
+        if (shaker.valid_bits) type = "pcm" + std::to_string(shaker.valid_bits);
+        else if (shaker.floating) type = "float";
+        else type = "tag" + std::to_string(fmt->wFormatTag);
+        type += "/" + std::to_string(fmt->wBitsPerSample);
+      }
+      scan->Record(d, fmt ? fmt->nSamplesPerSec : 0, type, reason);
+    }
+    if (reason.empty()) result.push_back(std::move(d));
     PropVariantClear(&name);
   }
   return result;
@@ -258,18 +322,18 @@ struct Sensa {
 
 }
 
-std::vector<Device> Devices(int model, Digest hash) {
+std::vector<Device> Devices(int model, Digest hash, bool shared, AudioScan* scan) {
   Apartment apartment;
   if (model == HF8) return Pads();
   if (model == Freyja) return SensaDevices(hash);
-  return model == Off ? std::vector<Device>{} : AudioDevices();
+  return model == Off ? std::vector<Device>{} : AudioDevices(shared,scan);
 }
 
 bool Output::Run(const Profile& p, int test, Digest hash) {
   Apartment apartment;
-  const auto devices = Devices(p.model, hash);
+  const auto devices = Devices(p.model, hash,p.shared);
   const auto d = std::find_if(devices.begin(), devices.end(), [&](const Device& item) {
-    return item.id == p.id && !p.id.empty() && item.channels == static_cast<int>(p.zones.size());
+    return p.Matches(item);
   });
   if (d == devices.end()) return false;
   Pad pad;
@@ -280,16 +344,20 @@ bool Output::Run(const Profile& p, int test, Digest hash) {
   const auto start = GetTickCount64();
   while (!stop) {
     Levels levels{};
+    HapticFrame audio{};
     const auto now = GetTickCount64();
     if (test >= 0) {
       if (now-start >= 320) break;
       if (now-start < 220) levels[test] = p.gain*0.01f;
     } else {
       std::lock_guard<std::mutex> guard(lock);
-      if (now <= updated+100) levels = p.Channels(p.Mix(current, mode));
+      if (now <= updated+100) {
+        if (p.model>=ShakeKit) audio=p.AudioFrame(current,mode);
+        else levels = p.Channels(p.Mix(current, mode));
+      }
     }
     if (!(p.model == HF8 ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
-          shaker.Render(levels, p.hz))) return false;
+          shaker.Render(p,levels,audio,test>=0))) return false;
     Sleep(p.model == HF8 || p.model == Freyja ? 20 : 10);
   }
   return true;

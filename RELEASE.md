@@ -1,27 +1,29 @@
-## EDUP-NHOE 0.19.2
+## EDUP-NHOE 0.19.4
 
-**The 2026 Steam Controller gets native haptics on Windows and Linux/Proton. WINWING URSA MINOR sticks gain Linux support and improved Windows detection.**
+**Run bass shakers, a haptic seat and your controls together.** On Windows and Linux/Proton you can feel a jump through your seat, keep recoil in your flight stick and switch to a gamepad when you disembark. Elite’s Wwise events drive the switch. Your bindings stay the same.
 
-### Steam Controller (2026)
+[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.4/EDUP-NHOE-Installer-0.19.4-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.4/EDUP-NHOE-Installer-0.19.4-x86_64.AppImage) · [Device coverage and setup](https://github.com/Fenris159/EDUP-NHOE/blob/v0.19.4/README.md#supported-devices)
 
-1. Connect the controller to the PC running Elite via USB, Bluetooth, the wireless puck or a built-in receiver. In **Controller**, click **Refresh**.
-2. Choose **Native HID** for grip rumble. Where available, **HID + trackpads** sends trigger cues to the left and right trackpads. Pick one profile per controller.
-3. Click **Test vibration**. Use the gear button to tune each output for **Ship**, **SRV** and **On foot**. You can also include the controller in **Multiple devices (experimental)**.
-4. Click **Save selection** before launching Elite.
+### What’s new since 0.19.2
 
-On Windows, the single-device profile forwards short pulses as they arrive. Wireless receiver checks run during discovery and sustained idle so they stay out of active rumble.
+- **Audio shakers** has its own installer tab. Add up to eight outputs across **Haptic seats** and **Audio shakers**, alongside your controllers. Each output has its own mute, overall strength and Ship, SRV and On foot levels.
+- **Channel routing** supports mono through 7.1, with presets for single shakers, stereo pairs, seat and back, four corners, surround and LFE only. Choose the effects and strength for each channel. **Identify channels** pulses assigned channels in order at up to 5% strength. Click **Stop** to end the sequence.
+- **Eleven effects** have independent strength and frequency controls from 25 to 80 Hz. Separate engine rumble, boost and FSD travel, or give shield hits a different tone from hull collisions. Try **Flight tones** for a two-second FSD pitch sweep.
+- **Hardware setup** suggests profiles for recognizable ButtKicker and SRS device names. ShakeKit uses the front and rear or side pairs. U-Shake6 adds center and subwoofer. The installer warns when the selected layout lacks the channels a profile needs.
+- Use **Controller → VR levels** to tune the active SteamVR, Meta or OpenXR output by activity. Until Elite reports your activity, VR uses the lowest of the three levels.
 
-If the controller is paired to Steam Frame and the PC only sees a virtual gamepad, try **Automatic**. The native profiles require direct access to the controller. Linux users need permission to access the corresponding hidraw device.
+### Using the same sound card for game audio and shakers
 
-### Flight sticks and installer
+Start with the amplifier low. In **Audio shakers**, select **+ Add output**, enable **Allow shared playback**, then choose your sound card. Shared channels start off. If your shakers share a subwoofer line, apply **Subwoofer / LFE only** and test before saving. Set **On foot** to 0% to stop added shaker effects while walking. Normal game bass still reaches everything wired to that line.
 
-- **WINWING / WINCTRL** — Linux/Proton now supports left and right URSA MINOR 32, Fighter and Space sticks, including vibration tests, grip tuning and simultaneous output with gamepads.
-- **Windows detection** — Fixes a [reported URSA MINOR detection problem](https://github.com/Fenris159/EDUP-NHOE/issues/9). Compatible WINWING and PXN devices can now use the output report advertised by Windows even when its report initializer disagrees. Device and report checks still apply.
-- **Test with the launcher open** — You can test controller and seat vibration while EDLaunch or MinEdLauncher is running. Close Elite and the VR helper first. Close the launcher too before changing game files.
-- **Version checks** — The installer queues new hardware selections until the installed mod supports them, including in mixed setups.
+### Compatibility and fixes
 
-### Updating from 0.19.1
+- Windows accepts shared-mode float audio and 16-, 24- and 32-bit integer PCM. Linux uses PulseAudio or PipeWire with `pipewire-pulse`. Missing audio libraries and unavailable services now have separate setup messages.
+- The Freyja diagram shows the correct left and right motors. Opening older profiles no longer flags changes by itself. Each Linux output tracks its connection and retries separately.
+- **Controller → Detailed device logging (24 hours)** records audio device names, channel layouts, rates, formats and rejection reasons after **Refresh outputs**. Use **Open device logs** to find `installer-devices.log`.
 
-Close Elite and the launcher. Choose **Check GitHub for updates** or download the [Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.2/EDUP-NHOE-Installer-0.19.2-win64.exe) or [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.19.2/EDUP-NHOE-Installer-0.19.2-x86_64.AppImage). Choose **Installation → Update mod** and confirm both versions read **0.19.2**. Existing settings and proxy chains are preserved.
+### Updating
 
-The new profiles are experimental. We simulated device output and welcome feedback on physical motor strength and timing. For troubleshooting, enable **Controller → Detailed device logging (24 hours)**, reproduce the issue and share `installer-devices.log` for detection or `controller-routing.log` for in-game output. Include your connection type and selected profile.
+Close Elite and its launcher. Update the installer, then select **Installation → Update mod**. Existing profiles are preserved. If you tried an earlier ShakeKit or U-Shake6 layout, apply the matching preset and choose **Save outputs** to adopt the updated mapping.
+
+The new seat and audio features cover Windows and Linux/Proton. macOS/CrossOver retains gamepad support. We verified routing with virtual audio devices on Linux and with the Windows build under Wine. [Hardware feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) is welcome, especially for channel placement and timing.

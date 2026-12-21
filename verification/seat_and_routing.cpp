@@ -1,5 +1,6 @@
 #include "edtrace/feedback_mix.hpp"
 #include "edtrace/feedback_routes.hpp"
+#include "edtrace/mac_haptics.hpp"
 #include "edtrace/seat.hpp"
 
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 int g_failures = 0;
@@ -79,6 +81,250 @@ void TestSeatProfileRoundTripAndValidation() {
   Check(Profile::Parse("1 20 40 1 1 0 0 P id 101 75 60 100 100 85 100 100").model == seat::Off,
         "strength>100 rejected");
   Check(Profile::Parse(encoded_custom_motors + " 99").model == seat::Off, "trailing extra token rejected");
+
+  // v1 audio shaker backward compatibility: boost/travel inherit strength[0], shield inherits strength[3]
+  Profile v1_audio{};
+  v1_audio.model = seat::ButtKicker;
+  v1_audio.gain = 25;
+  v1_audio.hz = 40;
+  v1_audio.zones = "P";
+  v1_audio.id = "win-bk";
+  v1_audio.strength = {60, 75, 50, 80, 100, 85, 100, 100};
+  v1_audio.boost_gain = 60;
+  v1_audio.travel_gain = 60;
+  v1_audio.shield_gain = 80;
+  Check(!v1_audio.NeedsV2(), "v1 audio profile with inherited gains does not require v2");
+  const auto v1_encoded = v1_audio.Encode();
+  Check(v1_encoded.find(" v2 ") == std::string::npos, "v1 audio profile stays compact without v2 tag");
+  const auto v1_parsed = Profile::Parse(v1_encoded);
+  Check(v1_parsed.model == seat::ButtKicker && v1_parsed.boost_gain == 60 &&
+        v1_parsed.travel_gain == 60 && v1_parsed.shield_gain == 80,
+        "v1 audio profile restores inherited boost/travel/shield gains");
+
+  // Full v2 extended audio shaker profile round-trip (shared 7.1 LFE-only, tones, sweep, per-channel events, activity)
+  Profile v2{};
+  v2.model = seat::Custom;
+  v2.gain = 15;
+  v2.hz = 40;
+  v2.ship = true;
+  v2.srv = true;
+  v2.landing = true;
+  v2.damage = false;
+  v2.zones = "XXXAXXXX";
+  v2.id = "linux-audio-71646163";
+  v2.shared = true;
+  v2.muted = false;
+  v2.layout = "LRCWBDST";
+  v2.locations = "00030000";
+  v2.activity = {100, 85, 0};
+  v2.tones = {30, 55, 46, 35, 38, 56, 28, 65, 40, 25, 65};
+  v2.events[3] = (1 << 0) | (1 << 3) | (1 << 8) | (1 << 9) | (1 << 10);
+  v2.boost_gain = 90;
+  v2.travel_gain = 70;
+  v2.shield_gain = 80;
+  v2.sweep = 55;
+  Check(v2.NeedsV2(), "extended shared audio profile requires v2");
+  const auto v2_encoded = v2.Encode();
+  Check(v2_encoded.find(" v2 ") != std::string::npos, "v2 profile includes v2 marker");
+  const auto v2_parsed = Profile::Parse(v2_encoded);
+  Check(v2_parsed.model == seat::Custom && v2_parsed.shared && !v2_parsed.muted &&
+        v2_parsed.layout == "LRCWBDST" && v2_parsed.locations == "00030000" &&
+        v2_parsed.activity == v2.activity && v2_parsed.tones == v2.tones &&
+        v2_parsed.events == v2.events && v2_parsed.boost_gain == 90 &&
+        v2_parsed.travel_gain == 70 && v2_parsed.shield_gain == 80 && v2_parsed.sweep == 55,
+        "v2 extended audio profile round-trips all fields cleanly");
+
+  // Mono 'O' and Front Left/Right of Center 'F'/'G' layout codes round-trip
+  Profile mono{};
+  mono.model = seat::ButtKicker;
+  mono.gain = 20;
+  mono.zones = "P";
+  mono.id = "mono-dac";
+  mono.layout = "O";
+  Check(Profile::Parse(mono.Encode()).layout == "O", "Mono layout code 'O' round-trips cleanly");
+
+  // v2 validation rejections
+  auto bad_layout_char = v2;
+  bad_layout_char.layout = "LRCWBD!T";
+  Check(Profile::Parse(bad_layout_char.Encode()).model == seat::Off, "invalid layout character rejected");
+  auto bad_shared_no_layout = v2;
+  bad_shared_no_layout.layout.clear();
+  Check(Profile::Parse(bad_shared_no_layout.Encode()).model == seat::Off, "shared audio without layout rejected");
+  auto bad_shared_hf8 = hf8;
+  bad_shared_hf8.shared = true;
+  bad_shared_hf8.layout = "LRCWBDST";
+  Check(Profile::Parse(bad_shared_hf8.Encode()).model == seat::Off, "shared flag on non-audio HF8 rejected");
+  auto bad_tone = v2;
+  bad_tone.tones[0] = 24;
+  Check(Profile::Parse(bad_tone.Encode()).model == seat::Off, "sub-25 Hz voice tone rejected");
+  auto bad_sweep = v2;
+  bad_sweep.sweep = 81;
+  Check(Profile::Parse(bad_sweep.Encode()).model == seat::Off, "over-80 Hz sweep frequency rejected");
+
+  // Multi-output ParseOutputs / EncodeOutputs: round-trip, deduplication, and kMaxOutputs cap
+  Check(seat::EncodeOutputs({}) == "off", "empty output list encodes to off");
+  const auto combined = seat::EncodeOutputs({hf8, v2});
+  Check(combined.find('|') != std::string::npos, "multiple outputs join with pipe separator");
+  const auto parsed_multi = seat::ParseOutputs(combined + "|" + v2_encoded);
+  Check(parsed_multi.size() == 2 && parsed_multi[0].id == hf8.id && parsed_multi[1].id == v2.id,
+        "ParseOutputs round-trips multiple outputs and deduplicates identical device IDs");
+  std::vector<Profile> too_many;
+  for (std::size_t i = 0; i < seat::kMaxOutputs + 4; ++i) {
+    Profile item = mono;
+    item.id = "dac-" + std::to_string(i);
+    too_many.push_back(item);
+  }
+  const auto capped = seat::ParseOutputs(seat::EncodeOutputs(too_many));
+  Check(capped.size() == seat::kMaxOutputs, "ParseOutputs caps simultaneous outputs at kMaxOutputs");
+
+  // Profile::Matches safety checks (default/primary guard, channel count, layout match)
+  seat::Device default_71{"linux-audio-71646163", {}, 8, {}, "LRCWBDST", true};
+  seat::Device stereo_changed{"linux-audio-71646163", {}, 2, {}, "LR", true};
+  seat::Device reordered_71{"linux-audio-71646163", {}, 8, {}, "LRCWSTBD", true};
+  Check(v2.Matches(default_71), "shared v2 profile matches primary device with exact channel layout");
+  Check(!v2.Matches(stereo_changed), "profile rejects device whose channel count changed");
+  Check(!v2.Matches(reordered_71), "profile rejects device whose speaker layout changed");
+  v2.shared = false;
+  Check(!v2.Matches(default_71), "non-shared profile refuses primary default playback device");
+  default_71.primary = false;
+  Check(v2.Matches(default_71), "non-shared profile matches non-primary dedicated device");
+}
+
+void TestAudioDspAndVrActivity() {
+  using namespace edtrace;
+  using seat::Profile;
+  using seat::Tone;
+
+  // 1. AudioFrame 11-voice packing survives macbridge::Encode/Decode bit-for-bit
+  Profile rig{};
+  rig.model = seat::Custom;
+  rig.gain = 50;
+  rig.hz = 40;
+  rig.ship = rig.srv = rig.landing = rig.damage = true;
+  rig.zones = "PB";
+  rig.id = "linux-audio-73746572656f";
+  rig.layout = "LR";
+  rig.tones = {30, 55, 46, 35, 38, 56, 28, 65, 40, 25, 65};
+  rig.sweep = 55;
+
+  SeatEffects multi_fx{};
+  multi_fx.engine_only = 0.40f;
+  multi_fx.engine = 0.80f;
+  multi_fx.travel = 0.80f;
+  multi_fx.boost = 0.90f;
+  multi_fx.weapons = 0.70f;
+  multi_fx.impacts = 0.60f;
+  multi_fx.shields = 0.75f;
+  const auto audio_frame = rig.AudioFrame(multi_fx, 0);
+  Check(HapticNonzero(audio_frame), "AudioFrame packs active ship effects into nonzero frame");
+
+  macbridge::Message tx{};
+  tx.kind = macbridge::Kind::Frame;
+  tx.active = true;
+  tx.token[0] = 0x5A;
+  tx.sequence = 7;
+  tx.generation = 1;
+  tx.frame = audio_frame;
+  const auto wire = macbridge::Encode(tx);
+  macbridge::Message rx{};
+  Check(macbridge::Decode(wire.data(), wire.size(), rx) &&
+        rx.frame.low == audio_frame.low && rx.frame.high == audio_frame.high &&
+        rx.frame.left == audio_frame.left && rx.frame.right == audio_frame.right,
+        "macbridge Encode/Decode preserves packed 24-bit AudioFrame floats bit-for-bit");
+
+  // 2. Simultaneous multi-tone headroom scaling never clips above peak gain (<= 0.50 at gain=50%)
+  Tone tone{};
+  std::vector<float> pcm(4800 * 2, 0.0f);
+  tone.Render(pcm.data(), 4800, 48000, rig, rx.frame);
+  float peak_pan = 0.0f, peak_back = 0.0f;
+  for (std::size_t f = 0; f < 4800; ++f) {
+    peak_pan = std::max(peak_pan, std::fabs(pcm[f * 2 + 0]));
+    peak_back = std::max(peak_back, std::fabs(pcm[f * 2 + 1]));
+  }
+  Check(peak_pan > 0.15f && peak_pan <= 0.505f && peak_back > 0.25f && peak_back <= 0.505f,
+        "simultaneous 11-voice Tone::Render shares headroom cleanly without clipping above gain");
+
+  // 3. Per-channel event filter isolates voices cleanly across channels
+  Profile split = rig;
+  split.events[0] = (1 << 8);   // Channel 0: Boost only (pan = 45%)
+  split.events[1] = (1 << 10);  // Channel 1: Shield hits only (back = 100%)
+  SeatEffects shield_only{};
+  shield_only.shields = 1.0f;
+  Tone split_tone{};
+  std::fill(pcm.begin(), pcm.end(), 0.0f);
+  split_tone.Render(pcm.data(), 2400, 48000, split, split.AudioFrame(shield_only, 0));
+  float ch0 = 0.0f, ch1 = 0.0f;
+  for (std::size_t f = 0; f < 2400; ++f) {
+    ch0 = std::max(ch0, std::fabs(pcm[f * 2 + 0]));
+    ch1 = std::max(ch1, std::fabs(pcm[f * 2 + 1]));
+  }
+  Check(ch0 == 0.0f && ch1 > 0.45f && ch1 <= 0.505f,
+        "per-channel event filter routes shields only to channel 1 while channel 0 stays silent");
+
+  // 4. On-foot hit filtered out of every channel returns exact zero AudioFrame (never bogus channel 4)
+  Profile filtered_hit = rig;
+  filtered_hit.zones = "PBBBB";
+  filtered_hit.layout = "LRCWB";
+  for (int& mask : filtered_hit.events) mask &= ~(1 << 7);  // disable incoming hits on every channel
+  SeatEffects onfoot_hit{};
+  onfoot_hit.hit = 0.90f;
+  onfoot_hit.hit_start = 42;
+  Check(!HapticNonzero(filtered_hit.AudioFrame(onfoot_hit, 2)),
+        "filtered-out on-foot hit produces exact zero AudioFrame without encoding a bogus hit channel");
+
+  // 5. FSD 2-second frequency sweep increases frequency over time, holds pitch during fade-out, then resets
+  Profile sweep_prof{};
+  sweep_prof.model = seat::Custom;
+  sweep_prof.gain = 50;
+  sweep_prof.hz = 40;
+  sweep_prof.zones = "A";
+  sweep_prof.id = "sweep";
+  sweep_prof.layout = "O";
+  sweep_prof.tones[9] = 25;
+  sweep_prof.sweep = 55;
+  SeatEffects fsd{};
+  fsd.travel = 1.0f;
+  fsd.engine = 1.0f;
+  Tone sweep_tone{};
+  auto count_zero_crossings = [](const std::vector<float>& samples) {
+    int crossings = 0;
+    for (std::size_t i = 1; i < samples.size(); ++i)
+      if ((samples[i - 1] <= 0.0f && samples[i] > 0.0f) || (samples[i - 1] >= 0.0f && samples[i] < 0.0f))
+        ++crossings;
+    return crossings;
+  };
+  std::vector<float> early(24000, 0.0f), mid(48000, 0.0f), late(24000, 0.0f), fade(4800, 0.0f), after(480, 0.0f);
+  const auto fsd_frame = sweep_prof.AudioFrame(fsd, 0);
+  sweep_tone.Render(early.data(), 24000, 48000, sweep_prof, fsd_frame);  // 0.0..0.5 s (~25..32.5 Hz)
+  sweep_tone.Render(mid.data(), 48000, 48000, sweep_prof, fsd_frame);    // 0.5..1.5 s
+  sweep_tone.Render(late.data(), 24000, 48000, sweep_prof, fsd_frame);   // 1.5..2.0 s (~47.5..55 Hz)
+  const int early_zc = count_zero_crossings(early);
+  const int late_zc = count_zero_crossings(late);
+  Check(late_zc > early_zc + 15, "FSD 2-second sweep rises from ~25 Hz toward ~55 Hz");
+  Check(sweep_tone.travel_seconds >= 1.99, "FSD sweep advances travel_seconds");
+  // Release to silence: first fade chunk holds travel_seconds > 0 during decay, then resets once silent
+  sweep_tone.Render(fade.data(), 4800, 48000, sweep_prof, {});
+  Check(sweep_tone.travel_seconds >= 1.99, "FSD sweep holds swept frequency during fade-out tail (no pitch-snap click)");
+  sweep_tone.Render(after.data(), 480, 48000, sweep_prof, {});
+  float residual = 0.0f;
+  for (float sample : after) residual = std::max(residual, std::fabs(sample));
+  Check(residual == 0.0f && sweep_tone.travel_seconds == 0.0,
+        "Tone::Render converges to exact silence and resets travel_seconds after fade completes");
+
+  // 6. Tone::Render guards invalid zero rate / empty zones safely
+  Profile empty{};
+  sweep_tone.Render(after.data(), 10, 0, sweep_prof, fsd_frame);
+  sweep_tone.Render(after.data(), 10, 48000, empty, fsd_frame);
+
+  // 7. routing::VrActivityGain atomic helpers (Ship/SRV/OnFoot + unknown context minimum)
+  routing::SetVrActivity(0, 45, 100);
+  Check(!routing::VrActivityDefault() &&
+        routing::VrActivityGain(0) == 0 && routing::VrActivityGain(1) == 45 &&
+        routing::VrActivityGain(2) == 100 && routing::VrActivityGain(-1) == 0,
+        "VR activity helpers return per-activity gain and minimum when context is unknown");
+  routing::SetVrActivity(100, 100, 100);
+  Check(routing::VrActivityDefault() && routing::VrActivityGain(-1) == 100,
+        "VR activity helpers reset to 100% default cleanly");
 }
 
 void TestSeatMixAndChannelsAllModels() {
@@ -300,6 +546,7 @@ void TestSeatPeakAndPadOutput() {
 
 int main() {
   TestSeatProfileRoundTripAndValidation();
+  TestAudioDspAndVrActivity();
   TestSeatMixAndChannelsAllModels();
   TestHf8PadCommandsFadeFloor();
   TestFeedbackRoutesAndParsing();

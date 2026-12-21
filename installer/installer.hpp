@@ -167,6 +167,7 @@ struct InstallOptions {
     bool repair = false;
     std::optional<std::string> controller_device;
     bool viper_group = false;
+    std::optional<std::string> seat_profile;
     std::optional<std::string> chain_dll;
 };
 struct InstallStatus {
@@ -190,6 +191,7 @@ void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings);
 void save_tuning(const fs::path& game, const std::vector<TuningSetting>& settings);
 std::optional<std::string> saved_controller(const fs::path& game);
 std::string saved_seat(const fs::path& game);
+std::string seat_minimum_version(std::string_view profile);
 void save_seat(const fs::path& game, std::string_view profile);
 void save_controller(const fs::path& game, std::string_view id);
 std::optional<std::string> saved_chain_dll(const fs::path& game);

@@ -2,11 +2,13 @@
 
 **Native Haptics Odyssey Expanded** restores the original controller vibration in Elite Dangerous on PC and adds haptics for Odyssey. Feel the kick of a railgun, the rumble of Supercruise Overdrive and the difference between sprinting on metal and landing on a rocky surface.
 
-**[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Installation](#installation) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
+**[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
 ## Supported devices
 
-Use a single controller, or [combine multiple controllers](#fly-with-a-stick-and-walk-with-a-gamepad) on Windows and Linux/Proton alongside an optional haptic seat. Keep your existing Elite bindings.
+On **Windows and Linux/Proton**, combine gamepads, flight controls, VR controllers, haptic seats and bass shakers. Choose what you feel in your ship, in an SRV and on foot. NHOE follows Elite’s Wwise events and leaves your bindings alone. **macOS/CrossOver** supports gamepads.
+
+[Gamepads and VR](#gamepads-and-vr-controllers) · [Flight controls](#flight-controls) · [Seats and bass shakers](#seats-and-bass-shakers) · [Mix devices by activity](#fly-with-a-stick-and-walk-with-a-gamepad)
 
 ### Gamepads and VR controllers
 
@@ -25,7 +27,7 @@ Use a single controller, or [combine multiple controllers](#fly-with-a-stick-and
 
 Windows supports the profiles below. Linux/Proton also supports the left and right **URSA MINOR 32, Fighter and Space** sticks.
 
-**Expected support in 0.19.2** — Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad.
+Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad. Feedback on motor balance and timing helps us fine-tune these profiles.
 
 | Hardware | Models with profiles | Before testing |
 | --- | --- | --- |
@@ -38,6 +40,21 @@ Windows supports the profiles below. Linux/Proton also supports the left and rig
 [Share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) to help fine-tune motor strength, timing and switching. Tell us which device you used, what you were doing in Elite and what felt too strong, too faint or out of sync.
 
 Other sticks and wheels can use force feedback if their Windows driver exposes compatible GameInput or [DirectInput effects](docs/THRUSTMASTER.md#directinput-sticks). DirectInput requires Elite's desktop window to have focus. If identical sticks are missing, connect one at a time and click **Refresh**. NHOE skips devices it cannot distinguish.
+
+### Seats and bass shakers
+
+Add up to **eight outputs** across **Haptic seats** and **Audio shakers**. One multichannel sound card counts as one output. Your controllers have a separate device list.
+
+| Hardware | Platform | What to select |
+| --- | --- | --- |
+| Next Level Racing HF8 / HF8 Pro | Windows and Linux/Proton | **Haptic seats** · Use wired USB in PC mode. Close HFS and SimHub before testing the eight motors. |
+| Razer Freyja | Windows | **Haptic seats** · Six motors. Requires Razer Synapse and the supported SimHub 9.13.13 Sensa provider. |
+| SRS ShakeKit | Windows and Linux/Proton | **Audio shakers** · Select the USB sound card in surround mode. The standard four-shaker preset uses the front pair and rear or side pair. |
+| SRS U-Shake6 | Windows and Linux/Proton | **Audio shakers** · The six-shaker preset adds center and subwoofer for the upper and lower center positions. |
+| ButtKicker Gamer PLUS / PRO | Windows and Linux/Proton | **Audio shakers** · Choose the USB amplifier or the sound card feeding its analog input. |
+| Dayton Audio BST-1, BST-300EX, AuraSound and custom rigs | Windows and Linux/Proton | **Audio shakers → Custom audio / Dayton / Aura** · Choose the playback device feeding your amplifier. Passive shakers have no separate device entry. |
+
+The installer suggests profiles from recognizable audio device names. Generic USB sound cards may need manual selection. Support depends on the channels exposed by the driver and the wiring after the sound card. [Tell us how your rig feels](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) so we can refine the presets.
 
 ## Installation
 
@@ -53,7 +70,7 @@ Use **Elite Dangerous Live** (Odyssey or Live Horizons). Legacy 3.8 is unsupport
 
 1. Open **Installation** and select the Live game folder containing `EliteDangerous64.exe`. Use **Browse** if it isn't listed.
 2. Open **Controller**. Leave **Automatic** selected for your primary gamepad, or choose a specific device. Use **Test vibration** to check that you feel a short pulse and it stops. Click **Save selection**.
-3. Return to **Installation** and click **Install mod** or **Update mod**. If you queued a controller selection, this step applies it.
+3. Optionally [add seats or shakers](#set-up-seats-and-bass-shakers). Return to **Installation** and click **Install mod** or **Update mod** to apply any queued selections.
 4. On Linux, open **Launch setup** and copy the options into Steam, or exit Steam and preview the installer's changes. Enable **SteamVR companion** only for SteamVR. On either platform, [register OpenXR](docs/OPENXR.txt) only if you use it for VR.
 5. Launch Elite. Restart the game whenever you change your saved devices.
 
@@ -89,7 +106,26 @@ Click **Save selection** and complete any pending install or update. NHOE uses E
 
 To soften movement on the stick without reducing weapon recoil, open **By effect** and lower **Movement** on the stick’s row. **Native** controls Frontier's combined vibration. **Movement**, **Weapons**, **Impacts** and **Other** control added effects. Set a level to 0% to mute it.
 
-You can save up to 16 outputs, including one GameInput and one DirectInput force feedback device. The installer remembers offline devices. In this mode, select force feedback devices directly in the list. The separate mirror setting is ignored.
+You can save up to 16 controller outputs, including one GameInput and one DirectInput force feedback device. The installer remembers offline devices. In this mode, select force feedback devices directly in the list. The separate mirror setting is ignored.
+
+**VR controllers** have their own **Controller → VR levels** window. Set Ship, SRV and On foot levels for the active SteamVR, Meta or OpenXR runtime. The lowest level applies while Elite’s activity is unknown.
+
+## Set up seats and bass shakers
+
+1. Choose **Haptic seats** for USB seat pads or **Audio shakers** for audio amplifiers. Click **+ Add output**, choose a profile and select the connected device. Repeat for additional outputs.
+2. Start with the amplifier low. Use **Test** for one motor or channel. On audio outputs, **Identify channels** pulses assigned channels in order, skips zero channel levels for the selected activity and caps the test at 5%. Click **Stop** to end it.
+3. Adjust **Overall strength** and the **Ship**, **SRV** and **On foot** sliders. Click the gear and select a numbered motor or channel to fine-tune it. Check **ALL** to apply that level across activities.
+4. Choose **Save outputs** to save both tabs together. Complete any pending mod update and restart Elite.
+
+### Route audio to the right channels
+
+Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Linux uses PulseAudio or PipeWire with `pipewire-pulse` and `libpulse.so.0`. The installer supports one to eight channels per playback device. For a surround rig that only shows two channels, select 5.1 or 7.1 in system sound settings, then **Refresh outputs** and reselect the device.
+
+- **Dedicated amplifier** — Choose a single shaker, stereo pair, seat pan and back, four corners, full surround or an SRS preset. Assign each location to match your wiring. Amber marks the seat pan and blue marks the back. Use the channel’s **Effects** menu to choose which events it receives.
+- **Shared subwoofer** — Enable **Allow shared playback** to include the default device. All channels start off. Choose **Subwoofer / LFE only** if your sound card exposes LFE and that line feeds the shakers. Devices sharing one analog line receive the same signal. Test at low strength before saving.
+- **Custom tones** — Expand **Effect strengths and frequencies** to choose 25–80 Hz per effect. **Flight tones** includes a two-second FSD sweep. Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits independently.
+
+**Example — fly with shakers and walk with a gamepad.** Set the shaker’s Ship and SRV levels to taste and On foot to 0%. Under **Controller → Multiple devices**, set the gamepad’s Ship and SRV levels to 0% and On foot to 100%. A seat can still use its own levels for landings and incoming hits. Normal game bass continues through any shared audio line.
 
 ## What you can feel
 
@@ -120,9 +156,11 @@ Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game e
 | `[ShipCombat]`, `[ShipCombat.*]` | Master `Enabled` / `Strength`, `TriggerStrength`, `HullSizeScaling` (`1`/`0`), per-weapon-family sliders, incoming player `ShieldImpacts`, and countermeasure/utility sliders. |
 | `[SCO]` | Master `Enabled` / `Strength` plus `EngageJolt`, `Turbulence`, and `DisengageJolt`. |
 | `[Space]`, `[SRV]` | Master `Enabled` / `Strength` plus sliders for fuel scooping, FSD supercharge, flight dynamics (`FlightDynamics`), scanners, limpets, hostile hatch-breaker alarm, interdiction, caustic/Thargoid cues, escape pod, and Scarab/Scorpion/MEV Rhino cues. |
+| `[Seat]` | The installer saves seats, audio outputs, channel assignments and effect settings together in `Profile`. Use **Save outputs** and restart Elite after changes. |
+| `[VR]` | `Ship`, `Srv` and `OnFoot` scale the active VR output from 0 to 100%. |
 | `[Controller]` | `Output=auto` (four-motor GameInput or macOS companion with XInput fallback), `Output=macos` (macOS Core Haptics with XInput fallback, skipping GameInput), or `Output=xinput` (two-motor XInput), plus `DeviceId=auto` or an installer-saved device or mix. |
 
-Strength and category edits hot-reload every ~0.5 seconds while Elite Dangerous runs. Missing files or older four-section configs fall back safely to built-in defaults. Restart Elite after changing `[Controller]` or enabling a previously disabled top-level section.
+Gameplay strength and category edits hot-reload every ~0.5 seconds while Elite Dangerous runs. Missing files or older four-section configs fall back safely to built-in defaults. Restart Elite after changing `[Controller]` or enabling a previously disabled top-level section.
 
 To test Frontier's restored native vibrations alone, disable all added sections in `nhoe.ini` and restart Elite:
 
@@ -152,6 +190,8 @@ acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd
 At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState` slot dynamically through PE table lookup and masked signature scanning rather than hard-locking to one hash. If any core signature or converter layout changes, core restoration fails closed and records `resolution_stage` in `restoration-status.json`. Optional subsystems (supplemental hooks, per-category native scaling, and tracing) degrade independently.
 
 Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions.
+
+For missing audio outputs, enable **Controller → Detailed device logging (24 hours)**, return to **Audio shakers** and click **Refresh outputs**. Under **Controller → Open device logs**, find `installer-devices.log`. It includes device names, channel layouts, sample rates, formats and reasons for skipped outputs. Review the log before sharing it.
 
 When reporting feedback, test one action at a time and include the package version, OS/runtime version, device model, driver, connection, Steam Input state and which motors or hands you actually felt. For switching issues, include the activity you left and the one you entered. See the [Testing guide](docs/TESTING.md).
 
@@ -191,7 +231,7 @@ Native restoration and added effects have separate origins. Turning off added ef
 | Route | Implemented | Next milestone |
 | --- | --- | --- |
 | Windows and Proton gamepads | GameInput drives each exposed trigger independently, falling back to the idle grip when unavailable. Proton supports verified xpadneo Bluetooth profiles for Xbox Series X\|S, Elite Series 2, and One S. [GameInput](src/gameinput_output.cpp) · [Bluetooth HID](src/gameinput_compat_hid.cpp) | Refine Bluetooth profiles and multi-controller routing. |
-| Windows flight controls | Model-specific vibration, force feedback and per-device activity and effect levels. [Setup](#windows-flight-controls) | Fine-tune motor balance and the timing of activity changes using player feedback. |
+| Windows flight controls | Model-specific vibration, force feedback and per-device activity and effect levels. [Setup](#flight-controls) | Fine-tune motor balance and the timing of activity changes using player feedback. |
 | CrossOver gamepads | Gamepad-only build with a native macOS Core Haptics companion and GameInput/XInput fallback. A tester felt XInput rumble in an Intel bottle; ARM64EC/FEX remains experimental. [Mac guide](docs/INSTALL-MAC.txt) | Compare motor balance on Intel and Apple silicon across output modes. |
 | SteamVR and legacy Meta | Auto-detected adapters that blend trigger cues into each hand. [Windows guide](docs/INSTALL-WINDOWS.txt) | Tune per-hand balance and handoff when focus changes. |
 | OpenXR | Uses the game's negotiated Touch Pro profile and bound triggers when exposed; other profiles use per-hand output. [OpenXR setup](docs/OPENXR.txt) | Tune trigger separation on Touch Pro and per-hand fallback elsewhere. |

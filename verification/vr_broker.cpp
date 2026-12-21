@@ -1,7 +1,9 @@
 #include <winsock2.h>
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/vr_output.hpp"
 #include "edtrace/vr_backend.hpp"
 #include "edtrace/vr_haptics.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -34,6 +36,18 @@ int main() {
   edtrace::VrBridgeFrame frame{}; SetLastError(0x12345);
   Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&GetLastError()==0x12345,"native session automatically acquires output without input hooks");
   Check(frame.frame.low==.25f&&frame.frame.high==.5f&&frame.frame.left==.75f&&frame.frame.right==1,"all four source channels reach native adapter");
+  // VR per-activity scaling (unknown context uses minimum; Ship=0%, SRV=50%, OnFoot=100%)
+  edtrace::routing::SetVrActivity(0,50,100);
+  edtrace::routing::context.store(-1);
+  frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&!edtrace::HapticNonzero(frame.frame),"unknown context applies lowest VR activity level (0%)");
+  edtrace::routing::context.store(0);
+  frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&!edtrace::HapticNonzero(frame.frame),"Ship VR activity 0% mutes VR controllers");
+  edtrace::routing::context.store(1);
+  frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&std::fabs(frame.frame.high-.25f)<.002f&&std::fabs(frame.frame.right-.5f)<.002f,"SRV VR activity 50% scales VR controllers to half");
+  edtrace::routing::context.store(2);
+  frame={}; Check(edtrace::VrOutputReadFrame(2,TRUE,&frame)&&frame.frame.high==.5f&&frame.frame.right==1,"OnFoot VR activity 100% preserves full VR controller strength");
+  edtrace::routing::SetVrActivity(100,100,100);
+  edtrace::routing::context.store(-1);
   frame={};
   Check(!edtrace::VrOutputReadFrame(1,TRUE,&frame)&&!edtrace::HapticNonzero(frame.frame),"standby gets no output even with live source");
   Check(edtrace::VrOutputGetStats().backend==2,"standby cannot steal native route");

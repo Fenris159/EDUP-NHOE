@@ -48,8 +48,25 @@ inline std::atomic<bool> enabled{false};
 inline std::atomic<unsigned> stop_epoch{0};
 inline unsigned frame_epoch = 0;
 inline std::atomic<int> context{-1};
+inline std::array<std::atomic<int>,3> vr_activity{100,100,100};
+inline void SetVrActivity(int ship, int srv, int onfoot) noexcept {
+  vr_activity[0].store(ship, std::memory_order_relaxed);
+  vr_activity[1].store(srv, std::memory_order_relaxed);
+  vr_activity[2].store(onfoot, std::memory_order_relaxed);
+}
+inline bool VrActivityDefault() noexcept {
+  return vr_activity[0].load(std::memory_order_relaxed) == 100 &&
+         vr_activity[1].load(std::memory_order_relaxed) == 100 &&
+         vr_activity[2].load(std::memory_order_relaxed) == 100;
+}
+inline int VrActivityGain(int mode) noexcept {
+  const int ship = vr_activity[0].load(std::memory_order_relaxed);
+  const int srv = vr_activity[1].load(std::memory_order_relaxed);
+  const int onfoot = vr_activity[2].load(std::memory_order_relaxed);
+  return mode == 0 ? ship : mode == 1 ? srv : mode == 2 ? onfoot : std::min({ship, srv, onfoot});
+}
 inline MotorLevels pad_levels, route_levels[FeedbackRoutes::capacity], stick_levels[std::size(kFlightStickModels)];
-inline bool track_motors = false;
+inline std::atomic<bool> track_motors{false};
 inline HapticFrame PadOutput(HapticFrame f, unsigned mask, const MotorLevels& levels,
                              float main_gain = 1.f, float trigger_gain = 1.f) {
   const int mode = context.load(std::memory_order_relaxed);

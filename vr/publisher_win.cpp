@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include "edtrace/vr_output.hpp"
+#include "edtrace/feedback_mix.hpp"
 #include "edtrace/vr_backend.hpp"
 #include "edtrace/vr_haptics.hpp"
 #include "edtrace/vr_route_policy.hpp"
@@ -69,6 +70,9 @@ BOOL WINAPI VrOutputReadFrame(DWORD route,BOOL session_ready,VrBridgeFrame* outp
   const bool owned=gain_ready.load(std::memory_order_acquire)&&session_ready&&policy.Owns(route,now);
   if(owned) {
     output->frame=vrbridge::FreshFrame(latest,true,now,latest_written,latest_known);
+    const auto mode=routing::context.load(std::memory_order_relaxed);
+    const int gain=routing::VrActivityGain(mode);
+    output->frame=HapticScale(output->frame,gain*.01f);
     if(HapticNonzero(output->frame)) policy.NoteNonzero(route);
   }
   ReleaseSRWLockExclusive(&lock); SetLastError(incoming); return owned?TRUE:FALSE;

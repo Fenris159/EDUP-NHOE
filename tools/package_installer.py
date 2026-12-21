@@ -87,7 +87,7 @@ def build_deb(install, output):
         f"Package: edup-nhoe-installer\nVersion: {VERSION.replace('-preview.', '~preview')}\n"
         "Architecture: amd64\nSection: games\nPriority: optional\n"
         "Maintainer: Fenris159 <https://github.com/Fenris159>\n"
-        "Depends: libc6 (>= 2.34), libcurl4, libssl3, libsdl2-2.0-0 (>= 2.0.18), libsqlite3-0, libglib2.0-0, ca-certificates\n"
+        "Depends: libc6 (>= 2.34), libcurl4, libssl3, libsdl2-2.0-0 (>= 2.0.18), libsqlite3-0, libglib2.0-0, libpulse0, ca-certificates\n"
         "Description: Install EDUP-NHOE haptics for Elite Dangerous\n"
         " Manage game files and optional Steam or OpenXR settings in the desktop installer.\n")
     doc = install / "usr/share/doc/edup-nhoe-installer"

@@ -53,6 +53,10 @@ static void log_devices(const std::string& action, std::string_view versions) no
     } catch (...) {}
 }
 
+void log_audio(const std::string& action, std::string_view versions) noexcept {
+    log_devices(action, versions);
+}
+
 std::vector<edtrace::ControllerChoice> controllers(const fs::path&, std::string_view, std::string_view versions) {
     auto result = edtrace::SdlControllers();
     std::string diagnostics;

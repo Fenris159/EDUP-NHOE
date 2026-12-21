@@ -64,7 +64,7 @@ endif()
 set(installer_version "${CMAKE_MATCH_1}")
 
 add_library(installer_core STATIC files.cpp payload.cpp pe.cpp vdf.cpp detect.cpp deploy.cpp
-  update.cpp integrations.cpp)
+  update.cpp integrations.cpp ../src/seat.cpp)
 target_compile_definitions(installer_core PUBLIC NHOE_INSTALLER_VERSION="${installer_version}")
 target_include_directories(installer_core PUBLIC "../include")
 target_include_directories(installer_core SYSTEM PUBLIC "${json_headers_SOURCE_DIR}/single_include")
@@ -93,7 +93,7 @@ constexpr char tuning_defaults[] = R"INI(@tuning_defaults@)INI";
 ]=] @ONLY)
 
 set(IMGUI "${imgui_SOURCE_DIR}")
-add_library(installer_ui STATIC ui.cpp ../src/steam_controller.cpp ../src/seat.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
+add_library(installer_ui STATIC ui.cpp ../src/steam_controller.cpp "${IMGUI}/imgui.cpp" "${IMGUI}/imgui_draw.cpp"
   "${IMGUI}/imgui_tables.cpp" "${IMGUI}/imgui_widgets.cpp" "${IMGUI}/misc/cpp/imgui_stdlib.cpp"
   "${FONT_OUTPUT}/installer_fonts.hpp")
 target_include_directories(installer_ui PRIVATE "${IMGUI}" "${FONT_OUTPUT}")

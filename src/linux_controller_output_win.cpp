@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <deque>
 
 #include "edtrace/linux_controller_output.hpp"
 #include "edtrace/feedback_mix.hpp"
@@ -75,7 +76,8 @@ struct Relay {
   }
 
 };
-Relay controller, cushion;
+Relay controller;
+std::deque<Relay> cushions;
 struct LinuxRoute {
   Relay output;
   LinuxControllerStatus status{};
@@ -318,12 +320,23 @@ void StopLinuxRoutes() noexcept {
   }
 }
 
-bool StartLinuxSeat(const std::wstring& directory, std::string profile) {
+bool StartLinuxSeat(unsigned index, const std::wstring& directory, std::string profile) {
   if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ") != profile.npos) return false;
   for (auto& c : profile) if (c == ' ') c = ',';
-  return !cushion.Start(directory,profile,true);
+  if (index>=cushions.size()) cushions.resize(index+1);
+  return !cushions[index].Start(directory,profile,true);
 }
-LinuxControllerStatus PollLinuxSeat(bool wanted) noexcept { return cushion.Poll(wanted); }
-void PublishLinuxSeat(HapticFrame frame) noexcept { cushion.Publish(frame); }
-void StopLinuxSeat() noexcept { cushion.Stop(); }
+LinuxControllerStatus PollLinuxSeat(unsigned index, bool wanted) noexcept {
+  return index < cushions.size() ? cushions[index].Poll(wanted) : LinuxControllerStatus{};
+}
+void PublishLinuxSeat(unsigned index, HapticFrame frame) noexcept {
+  if (index < cushions.size()) cushions[index].Publish(frame);
+}
+void StopLinuxSeat(unsigned index) noexcept {
+  if (index < cushions.size()) cushions[index].Stop();
+}
+void StopLinuxSeat() noexcept {
+  for (auto& output : cushions) output.Stop();
+  cushions.clear();
+}
 }

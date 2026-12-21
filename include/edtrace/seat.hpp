@@ -21,25 +21,54 @@ struct Device {
   Text name;
   int channels;
   Text path;
+  std::string layout{};
+  bool primary = false;
 };
+constexpr int voices = 11;
+constexpr int all_events = (1 << voices) - 1;
+constexpr std::size_t kMaxOutputs = 8;
+using Signals = std::array<float,voices>;
 struct Profile {
   int model = Off, gain = 15, hz = 40;
   bool ship = true, srv = true, landing = false, damage = false;
   std::array<int,8> strength{100, 75, 60, 100, 100, 85, 100, 100};
   std::string zones, id;
   MotorLevels motors;
+  bool muted = false, shared = false;
+  std::string layout, locations;
+  std::array<int,3> activity{100,100,100};
+  std::array<int,voices> tones{};
+  std::array<int,8> events{all_events,all_events,all_events,all_events,all_events,all_events,all_events,all_events};
+  int boost_gain = 100, travel_gain = 100, shield_gain = 100, sweep = 0;
+  bool NeedsV2() const;
+  bool Matches(const Device& d) const;
+  float Peak(const SeatEffects& e,int mode) const;
+  HapticFrame AudioFrame(const SeatEffects& e,int mode) const;
   bool Linux() const { return id.rfind("linux-", 0) == 0; }
   HapticFrame Mix(const SeatEffects& effects, int mode) const;
   Levels Channels(HapticFrame mix) const;
   std::string Encode() const;
   static Profile Parse(const std::string& text);
 };
+std::string SrsLocations(int model, std::string_view layout);
 using Digest = std::string (*)(const std::wstring&);
-std::vector<Device> Devices(int model, Digest hash);
+std::vector<Profile> ParseOutputs(const std::string& text);
+std::string EncodeOutputs(const std::vector<Profile>& profiles);
+struct AudioScan {
+  struct Entry { Text name; std::string details; };
+  std::string error;
+  std::vector<Entry> entries;
+  void Record(const Device& device, unsigned rate, const std::string& format, const std::string& reason);
+};
+std::vector<Device> Devices(int model, Digest hash, bool shared = false, AudioScan* scan = nullptr);
 
 std::string PadCommands(const Levels& levels, int (&previous)[8]);
 
 struct Tone {
+  std::array<double,voices> phases{};
+  std::array<Levels,voices> previous{};
+  double travel_seconds = 0;
+  void Render(float* out, unsigned frames, unsigned rate, const Profile& p, HapticFrame audio);
   double phase = 0;
   Levels last{};
   void Fill(float* out, unsigned frames, unsigned channels, unsigned rate, const Levels& levels, int hz);

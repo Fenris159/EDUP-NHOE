@@ -7,15 +7,16 @@
 namespace edtrace {
 inline constexpr unsigned kLinuxDirectHid = 1;
 #ifdef _WIN32
-bool StartLinuxSeat(const std::wstring& directory, std::string profile);
-void PublishLinuxSeat(HapticFrame frame) noexcept;
+bool StartLinuxSeat(unsigned index, const std::wstring& directory, std::string profile);
+void PublishLinuxSeat(unsigned index, HapticFrame frame) noexcept;
+void StopLinuxSeat(unsigned index) noexcept;
 void StopLinuxSeat() noexcept;
 unsigned long StartLinuxControllerOutput(const std::wstring& directory, std::string_view id);
 struct LinuxControllerStatus {
   unsigned motors = 0, error = 0;
   bool timed_out = false, direct_hid = false, polled = false;
 };
-LinuxControllerStatus PollLinuxSeat(bool wanted) noexcept;
+LinuxControllerStatus PollLinuxSeat(unsigned index, bool wanted) noexcept;
 struct HapticsConfig;
 bool PollLinuxRoutes(const std::wstring& directory, bool active, const HapticsConfig& config);
 LinuxControllerStatus LinuxRouteStatus(unsigned index) noexcept;

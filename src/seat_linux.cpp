@@ -47,11 +47,14 @@ struct Audio {
   PULSE(context_unref); PULSE(context_get_server_info); PULSE(context_get_sink_info_list);
   PULSE(operation_get_state); PULSE(operation_unref);
   PULSE(stream_new); PULSE(stream_connect_playback); PULSE(stream_get_state); PULSE(stream_write);
+  PULSE(sample_format_to_string);
   PULSE(stream_writable_size); PULSE(stream_disconnect); PULSE(stream_unref);
 #undef PULSE
   pa_mainloop* loop = nullptr;
   pa_context* context = nullptr;
   pa_stream* stream = nullptr;
+  AudioScan* report = nullptr;
+  bool shared = false;
   std::string primary;
   std::vector<Device> found;
   std::vector<pa_channel_map> maps;
@@ -95,18 +98,43 @@ struct Audio {
     },this)) || primary.empty()) return false;
     return Complete(context_get_sink_info_list(context, [](pa_context*,const pa_sink_info* info,int end,void* data) {
       auto& a = *static_cast<Audio*>(data);
-      if (end || !info || !info->name || info->name == a.primary ||
-          !info->channel_map.channels || info->channel_map.channels > 8) return;
-      const auto id = EncodeControllerId("linux-audio-",info->name);
-      if (id.empty()) return;
-      a.found.push_back({id,info->description ? info->description : info->name,info->channel_map.channels,info->name});
+      if (end || !info || !info->name) return;
+      Device device{EncodeControllerId("linux-audio-",info->name), info->description ? info->description : info->name,
+                    info->channel_map.channels,info->name};
+      device.primary=info->name==a.primary;
+      for (unsigned j=0;j<info->channel_map.channels;++j) {
+        switch (info->channel_map.map[j]) {
+          case PA_CHANNEL_POSITION_FRONT_LEFT: device.layout+='L'; break;
+          case PA_CHANNEL_POSITION_FRONT_RIGHT: device.layout+='R'; break;
+          case PA_CHANNEL_POSITION_FRONT_CENTER: device.layout+='C'; break;
+          case PA_CHANNEL_POSITION_LFE: device.layout+='W'; break;
+          case PA_CHANNEL_POSITION_REAR_LEFT: device.layout+='B'; break;
+          case PA_CHANNEL_POSITION_REAR_RIGHT: device.layout+='D'; break;
+          case PA_CHANNEL_POSITION_FRONT_LEFT_OF_CENTER: device.layout+='F'; break;
+          case PA_CHANNEL_POSITION_FRONT_RIGHT_OF_CENTER: device.layout+='G'; break;
+          case PA_CHANNEL_POSITION_REAR_CENTER: device.layout+='M'; break;
+          case PA_CHANNEL_POSITION_SIDE_LEFT: device.layout+='S'; break;
+          case PA_CHANNEL_POSITION_SIDE_RIGHT: device.layout+='T'; break;
+          case PA_CHANNEL_POSITION_MONO: device.layout+='O'; break;
+          default: device.layout+='Z'; break;
+        }
+      }
+      const char* reason = device.channels < 1 || device.channels > 8 ? "channel-count" :
+                           device.id.empty() ? "invalid-id" : device.primary && !a.shared ? "shared-disabled" : "";
+      if (a.report) {
+        auto format = a.sample_format_to_string ? a.sample_format_to_string(info->sample_spec.format) : nullptr;
+        a.report->Record(device, info->sample_spec.rate, format ? format : "unknown", reason);
+      }
+      if (*reason) return;
+      a.found.push_back(std::move(device));
       a.maps.push_back(info->channel_map);
     },this));
   }
   bool Open(const Profile& p) {
+    shared = p.shared;
     if (!Scan()) return false;
     for (unsigned i=0; i<found.size(); ++i) {
-      if (found[i].id != p.id || maps[i].channels != p.zones.size()) continue;
+      if (!p.Matches(found[i])) continue;
       const pa_sample_spec spec{PA_SAMPLE_FLOAT32NE,48000,maps[i].channels};
       stream = stream_new(context,"Seat effects",&spec,&maps[i]);
       const unsigned frame = sizeof(float)*spec.channels;
@@ -117,15 +145,17 @@ struct Audio {
     }
     return false;
   }
-  bool Render(const Profile& p, const Levels& levels) {
+  bool Render(const Profile& p, const Levels& levels, const HapticFrame* frame) {
     if (!Pump() || stream_get_state(stream) != PA_STREAM_READY) return false;
     const auto bytes = stream_writable_size(stream);
     if (bytes == static_cast<size_t>(-1)) return false;
     const auto channels = p.zones.size();
+    if (!channels || channels > 8) return false;
     const auto frames = std::min<size_t>(2880,bytes/(channels*sizeof(float)));
     if (!frames) return true;
     float samples[2880*8];
-    tone.Fill(samples, frames, channels, 48000, levels, p.hz);
+    if (frame) tone.Render(samples,frames,48000,p,*frame);
+    else tone.Fill(samples, frames, channels, 48000, levels, p.hz);
     return stream_write(stream,samples,frames*channels*sizeof(float),nullptr,0,PA_SEEK_RELATIVE) >= 0 && Pump();
   }
 };
@@ -154,10 +184,15 @@ bool WriteAll(int fd, const char* data, std::size_t size, int timeout_ms = 50) {
 }
 }
 
-std::vector<Device> Devices(int model, Digest) {
+std::vector<Device> Devices(int model, Digest, bool shared, AudioScan* scan) {
   if (model == HF8) return Pads();
   Audio audio;
-  if (model >= ShakeKit && audio.Scan()) return audio.found;
+  if (model < ShakeKit) return {};
+  audio.report = scan;
+  audio.shared = shared;
+  if (audio.Scan()) return std::move(audio.found);
+  if (scan) scan->error = !audio.Available() ? "Install the PulseAudio client library (libpulse.so.0) and refresh." :
+      "Cannot query playback devices. Check PulseAudio or pipewire-pulse and your default output, then refresh.";
   return {};
 }
 
@@ -192,8 +227,8 @@ struct Output::Native {
     }
     return false;
   }
-  bool Render(const Profile& p, const Levels& levels) {
-    if (audio) return audio->Render(p,levels);
+  bool Render(const Profile& p, const Levels& levels, const HapticFrame* frame=nullptr) {
+    if (audio) return audio->Render(p,levels,frame);
     pollfd port{fd,0,0};
     if (poll(&port,1,0) > 0 && (port.revents & (POLLHUP|POLLERR|POLLNVAL))) return false;
     const auto cmd = PadCommands(levels,previous);
@@ -213,7 +248,8 @@ unsigned Output::Select(std::string_view selection) {
 }
 bool Output::Apply(HapticFrame frame, unsigned milliseconds) {
   if (!device) return false;
-  if (device->Render(profile,profile.Channels(milliseconds ? frame : HapticFrame{}))) return true;
+  if (!milliseconds) frame={};
+  if (device->Render(profile,device->audio ? Levels{} : profile.Channels(frame),&frame)) return true;
   delete device;
   device = nullptr;
   return false;

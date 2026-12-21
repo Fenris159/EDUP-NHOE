@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.4
+
+- Add **Audio shakers** alongside **Haptic seats** on Windows and Linux/Proton. Combine up to eight outputs across both tabs, each with independent mute, gain and Ship, SRV and On foot levels. Keep controllers and VR active alongside them.
+- Add opt-in shared playback, named speaker positions, LFE-only and multi-channel presets, channel filters and activity levels. Shared channels start off. Saved audio layouts are checked when reconnecting.
+- Add eleven adjustable 25–80 Hz effects, a two-second FSD sweep and a mixer that shares output headroom across simultaneous tones. Separate boost and travel from engines and shield hits from collisions.
+- Map ShakeKit and U-Shake6 by speaker position. Suggest profiles for recognizable SRS and ButtKicker names, warn about incomplete layouts and add a stoppable **Identify channels** sequence capped at 5% strength.
+- Support Windows integer PCM at 16, 24 and 32 bits in addition to float. Declare the PulseAudio client library in Debian and Arch packages. Report unavailable audio services and log device layouts, rates, formats and rejection reasons.
+- Add **Controller → VR levels** with live activity scaling and lowest-level fallback while the activity is unknown.
+- Correct Freyja left/right placement, avoid false unsaved-change warnings, queue output settings that require a newer mod and isolate Linux output retries and cleanup.
+
 ## 0.19.2
 
 - Add native Steam Controller (2026) grip rumble and optional trigger cues on the trackpads for Windows and Linux/Proton, with per-activity tuning, receiver slot detection and multi-device routing.

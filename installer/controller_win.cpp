@@ -475,6 +475,10 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
 }
 }
 
+void log_audio(const std::string& action, std::string_view versions) noexcept {
+    log_devices(action, {}, 0, false, versions);
+}
+
 std::vector<edtrace::ControllerChoice> controllers(const fs::path& package, std::string_view checksum, std::string_view versions) {
     std::vector<edtrace::ControllerChoice> result;
     std::exception_ptr gi_failure;

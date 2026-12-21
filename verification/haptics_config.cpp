@@ -395,6 +395,24 @@ void TestFullParsingEdgeCasesAndBoms() {
   }
 
   Check(!cfg.srv_enabled && Near(cfg.srv_strength, 0.35f), "SRV independent disabled master");
+  // Multi-output v2 [Seat] Profile parsing in UTF-8 and UTF-16LE (plus >16 KiB safety bound)
+  {
+    const std::string multi_seat =
+        "1 25 40 1 1 0 0 PPPPBBBB hf8-id 100 75 60 100 100 85 100 100|"
+        "6 10 40 1 1 0 0 XXXAXXXX linux-audio-71646163 100 75 60 100 100 85 100 100 "
+        "100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 "
+        "v2 1 0 LRCWBDST 100 100 0 30 55 46 35 38 56 28 65 40 25 65 2047 2047 2047 2047 2047 2047 2047 2047 100 100 100 55 00030000";
+    const std::string ini = "[Seat]\r\nProfile=" + multi_seat + "\r\n";
+    const auto parsed_utf8 = edtrace::ParseHapticsConfigIni(ini.data(), ini.size());
+    Check(parsed_utf8.seat_profile == multi_seat, "UTF-8 preserves long multi-output v2 [Seat] Profile");
+    std::string utf16("\xFF\xFE", 2);
+    for (unsigned char ch : ini) { utf16.push_back(static_cast<char>(ch)); utf16.push_back('\0'); }
+    const auto parsed_utf16 = edtrace::ParseHapticsConfigIni(utf16.data(), utf16.size());
+    Check(parsed_utf16.seat_profile == multi_seat, "UTF-16LE preserves long multi-output v2 [Seat] Profile");
+    const std::string huge = "[Seat]\nProfile=" + std::string(20000, 'a') + "\n";
+    const auto parsed_huge = edtrace::ParseHapticsConfigIni(huge.data(), huge.size());
+    Check(parsed_huge.seat_profile.empty(), "oversized >16 KiB [Seat] Profile is safely ignored");
+  }
   Check(Near(cfg.onfoot_scales.scarab_turret, 1.25f) && Near(cfg.onfoot_scales.scorpion_turret, 1.10f) &&
         Near(cfg.onfoot_scales.scorpion_missile, 1.40f) && Near(cfg.onfoot_scales.srv_thrusters, 0.95f) &&
         Near(cfg.onfoot_scales.srv_cargo_scoop, 1.30f) && Near(cfg.onfoot_scales.srv_shields, 0.75f) &&

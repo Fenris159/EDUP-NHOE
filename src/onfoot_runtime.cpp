@@ -210,7 +210,7 @@ static void Enqueue(const OnFootInput& input) noexcept {
                                   TelemetryRelevant(input);
   if (!input.ship.tracked && !ship_global && !sco_relevant && !telemetry_relevant &&
       !onfoot_configured.load(std::memory_order_relaxed) &&
-      !((routing::track_motors || routing::enabled.load(std::memory_order_relaxed)) && RoutingContextRelevant(input))) return;
+      !((routing::track_motors.load(std::memory_order_relaxed) || routing::enabled.load(std::memory_order_relaxed)) && RoutingContextRelevant(input))) return;
   const auto admitted = activity.load(std::memory_order_acquire);
   const auto sco_admitted = sco_activity.load(std::memory_order_acquire);
   auto position = write_position.load(std::memory_order_relaxed);
@@ -663,9 +663,12 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
                                   motion.drop && now < motion.drop + 190 ? motion.drop+190 : 0});
       }
       effects.boost = native_boost ? engines : boost;
-      effects.engine = std::max({effects.engine, seat ? HapticUnit(seat_sco.Sample(now).low) : 0.f,
-                                 native_boost ? 0.f : engines, travel_level, transition, dynamics_seat});
-      effects.impacts = std::max({HapticUnit(1.6f*effects.impacts),collision,hit});
+      effects.travel = std::max(travel_level,transition);
+      effects.engine_only = std::max({effects.engine, seat ? HapticUnit(seat_sco.Sample(now).low) : 0.f,
+                                      native_boost ? 0.f : engines, dynamics_seat});
+      effects.engine = std::max(effects.engine_only,effects.travel);
+      effects.shields = HapticUnit(1.6f*effects.impacts);
+      effects.impacts = std::max(collision,hit);
       effects.equipment = std::max(effects.equipment,motion.blast*decay(motion.detonation,600));
     } else if (routing::context == 1) {
       trace.expires = engine.ActiveSrvThrustersUntil();

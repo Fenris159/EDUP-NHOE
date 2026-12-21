@@ -4,6 +4,7 @@
 #include "edtrace/controller_choice.hpp"
 
 namespace nhoe {
+void log_audio(const std::string& action, std::string_view versions) noexcept;
 bool detailed_device_logging();
 bool set_detailed_device_logging(bool enabled, const fs::path& diagnostics);
 inline std::string device_versions(const InstallStatus& status, bool selected, const std::string& package) {

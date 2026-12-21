@@ -1,6 +1,7 @@
 #include "installer.hpp"
 #include "edtrace/feedback_routes.hpp"
 #include "edtrace/proxy_chain.hpp"
+#include "edtrace/seat.hpp"
 #include "prior_releases.hpp"
 
 #include <algorithm>
@@ -695,6 +696,16 @@ std::string saved_seat(const fs::path& game) {
     return ini ? find_ini_setting(config_ascii(*ini), "seat", "profile").value.value_or("") : "";
 }
 
+std::string seat_minimum_version(std::string_view profile) {
+    const auto outputs = edtrace::seat::ParseOutputs(std::string(profile));
+    if (outputs.empty()) return {};
+    if (outputs.size() > 1 || std::any_of(outputs.begin(), outputs.end(),
+            [](const auto& p) { return p.NeedsV2(); })) return "0.19.3";
+    if (std::any_of(outputs.begin(), outputs.end(),
+            [](const auto& p) { return p.motors.activity != edtrace::MotorLevels{}.activity; })) return "0.19.1";
+    return "0.19.0";
+}
+
 void save_seat(const fs::path& game, std::string_view profile) {
     require_game_stopped();
     validate_game(game);
@@ -786,8 +797,21 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
                 throw std::runtime_error("Select version " + minimum + " or newer to install this controller configuration.");
         }
     }
+    if (options.seat_profile) {
+        const auto& seat_text = *options.seat_profile;
+        if (seat_text != "off") {
+            const auto minimum = seat_minimum_version(seat_text);
+            if (minimum.empty()) {
+                throw std::runtime_error("The seat or audio shaker configuration is invalid.");
+            }
+            if (parse_version(payload.version) < parse_version(minimum)) {
+                throw std::runtime_error("Select version " + minimum +
+                                         " or newer to install this seat or audio shaker configuration.");
+            }
+        }
+    }
     const bool legacy_package = payload.files.count(legacy_config_name.data()) != 0;
-    if (legacy_package && (options.reset_config || options.controller_device || options.chain_dll)) {
+    if (legacy_package && (options.reset_config || options.controller_device || options.seat_profile || options.chain_dll)) {
         throw std::runtime_error("Use the current package to configure nhoe.ini.");
     }
 
@@ -895,6 +919,9 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         if (options.controller_device) {
             working = update_controller_setting(std::move(working), *options.controller_device);
         }
+        if (options.seat_profile) {
+            working = update_ini_setting(std::move(working), "Seat", "Profile", *options.seat_profile);
+        }
         if (explicit_chain_dll) {
             working = update_proxy_chain_setting(std::move(working), *explicit_chain_dll);
         } else if (auto_chain_dll &&
@@ -912,7 +939,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             read_if_exists(contained(game, legacy_config_name), 1024 * 1024) : std::nullopt;
         const auto& bytes = migrated ? *migrated : packaged;
         const auto expected = digest(bytes);
-        const bool select_controller = name == config_name && options.controller_device.has_value();
+        const bool select_controller = name == config_name && (options.controller_device.has_value() || options.seat_profile.has_value());
         const bool previously_seen = current.receipt && existing.at("files").contains(name);
         const bool previously_owned = previously_seen && existing.at("files").at(name).at("owned").get<bool>();
         const bool config = user_config(name);
