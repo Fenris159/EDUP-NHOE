@@ -350,16 +350,18 @@ bool Output::Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse) {
 bool Output::Test(const Profile& p,int channel,Digest,int level,int voice) {
   Native output;
   if (channel < 0 || channel >= static_cast<int>(p.zones.size()) || !output.Open(p)) return false;
+  auto test=p;
+  if (voice<0) test.hz=p.Channel(channel).hz;
   const auto start = Clock::now();
   const auto duration = std::chrono::milliseconds(level < 0 ? 220 : PreviewDuration(voice));
   while (Clock::now()-start < duration + std::chrono::milliseconds(130)) {
     Levels levels{};
     HapticFrame audio{};
     if (Clock::now()-start < duration) {
-      if (voice>=0) audio=p.Preview(voice);
+      if (voice>=0) audio=p.Preview(voice,channel);
       else levels[channel] = p.gain*(level < 0 ? 100 : level)*.0001f;
     }
-    if (!output.Render(p,levels,voice>=0 ? &audio : nullptr)) return false;
+    if (!output.Render(test,levels,voice>=0 ? &audio : nullptr)) return false;
     usleep(10000);
   }
   return true;

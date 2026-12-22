@@ -12,8 +12,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.21.0"
-MAC_COMPANION_VERSION = "0.21.0"
+VERSION = "0.21.1"
+MAC_COMPANION_VERSION = "0.21.1"
 PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 GAME_SHA256 = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"
 SDK = ROOT / "third_party/gameinput/4.0.306"
@@ -150,6 +150,7 @@ def collect(platform, windows, linux, gamepad, native_mac):
                 "mac_physical_output_verified": False, "mac_native_companion_included": mac, "vr_included": not mac,
                 "output_routing": "game-slots" if mac else "xinput-detour",
                 "linux_hid_compat_included": not mac,
+                "shaker_response": not mac,
                 "preserve_existing": ["nhoe.ini", "ed-vr-haptics.ini"],
                 "supplied_files_sha256": {name: digest(data) for name, data in sorted(files.items())}}
     files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()

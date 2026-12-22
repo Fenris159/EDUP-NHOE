@@ -446,7 +446,7 @@ bool Output::Run(Profile& p, int test, Digest hash, int level, int voice) {
       const unsigned duration = level < 0 ? 220 : PreviewDuration(voice);
       if (now-start >= duration+100) break;
       if (now-start < duration) {
-        if (voice>=0) audio=p.Preview(voice);
+        if (voice>=0) audio=p.Preview(voice,test);
         else levels[test] = p.gain*(level < 0 ? 100 : level)*.0001f;
       }
     } else {
@@ -466,7 +466,7 @@ bool Output::Run(Profile& p, int test, Digest hash, int level, int voice) {
       }
     }
     if (!(usb ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
-          shaker.Render(p,levels,audio,test>=0 && voice<0 ? p.hz : sample_hz))) return false;
+          shaker.Render(p,levels,audio,test>=0 && voice<0 ? p.Channel(test).hz : sample_hz))) return false;
     Sleep(IsAudio(p.model) ? 5 : 20);
   }
   return true;

@@ -6,7 +6,7 @@
 
 namespace edtrace {
 inline constexpr unsigned kLinuxDirectHid = 1;
-inline constexpr unsigned kSeatTuningBytes = 2048;
+inline constexpr unsigned kSeatTuningBytes = 4096;
 #ifdef _WIN32
 bool StartLinuxSeat(unsigned index, const std::wstring& directory, std::string profile);
 void TuneLinuxSeat(unsigned index, std::string profile);

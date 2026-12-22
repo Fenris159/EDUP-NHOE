@@ -81,6 +81,7 @@ struct Payload {
     std::string source_commit;
     std::string archive_hash;
     std::map<std::string, std::string> files;
+    bool shaker_response = false;
 };
 Payload verify_payload(std::string_view bytes);
 Payload load_payload(const fs::path& path = {}, std::string_view expected_hash = {});
@@ -182,6 +183,7 @@ struct InstallStatus {
     bool damaged_proxy = false;
     bool legacy_config = false;
     bool receipt = false;
+    bool shaker_response = false;
     bool recovery_pending = false;
     std::string chain_target;
     std::string saved_chain_dll;
@@ -194,7 +196,7 @@ void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings);
 void save_tuning(const fs::path& game, const std::vector<TuningSetting>& settings);
 std::optional<std::string> saved_controller(const fs::path& game);
 std::string saved_seat(const fs::path& game);
-std::string seat_minimum_version(std::string_view profile);
+std::string seat_minimum_version(std::string_view profile, bool shaker_response = false);
 void save_seat(const fs::path& game, std::string_view profile);
 void save_controller(const fs::path& game, std::string_view id);
 std::optional<std::string> saved_chain_dll(const fs::path& game);

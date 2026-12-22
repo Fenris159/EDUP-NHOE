@@ -785,15 +785,22 @@ void LogFeedback(ControllerRoutingLog& log, const std::vector<seat::Profile>& pr
     const auto& p=profiles[i];
     line += " seat"+std::to_string(i+1)+(seats[i].connected ? "=online" : "=offline");
     std::uint32_t mask=0;
-    const float level=p.Peak(e,seats[i].connected && seat_ready && !routing::paused ? routing::context.load() : -1,&mask);
+    std::array<unsigned,seat::voices> active_channels{};
+    const float level=p.Peak(e,seats[i].connected && seat_ready && !routing::paused ? routing::context.load() : -1,&mask,&active_channels);
     line += " endpoint="+std::to_string(seat::LiveLevels::Tag(p.id))+" peak="+value(level);
     if (seat::IsAudio(p.model)) {
       line+=" layout="+p.layout+" hz=";
       constexpr const char* names[]{"engine","weapons","equipment","hull","srv","turret","landing","hit","boost","travel","shields"};
       for (int v=0;v<seat::voices;++v) if (mask&(1u<<v)) {
-        line+=std::string(names[v])+":"+std::to_string(p.tones[v] ? p.tones[v] : p.hz);
-        if (v==9 && p.sweep) line+="->"+std::to_string(p.sweep);
-        line+=",";
+        for (unsigned c=0;c<p.zones.size();++c) {
+          if (!(active_channels[v]&(1u<<c))) continue;
+          const auto& channel=p.Channel(c);
+          if (p.split()) line+="ch"+std::to_string(c+1)+"/";
+          line+=std::string(names[v])+":"+std::to_string(channel.Frequency(v));
+          if (v==9 && channel.sweep) line+="->"+std::to_string(channel.sweep);
+          line+=",";
+          if (!p.split()) break;
+        }
       }
     }
   }
@@ -1317,9 +1324,9 @@ DWORD WINAPI Run(void*) noexcept {
           const auto sample = routing::Pulsing(p.id) && !p.muted && routing::pulse.master &&
               routing::pulse.motor < p.zones.size() && p.zones[routing::pulse.motor]!='X' ? routing::pulse : MotorPulse{};
           const bool preview = seat::IsAudio(p.model) && !p.muted && routing::pulse.level &&
-              routing::pulse.level<=seat::voices && !routing::pulse_id.empty() && routing::Pulsing("voice:"+p.id);
+              routing::pulse.level<=2*seat::preview_count && !routing::pulse_id.empty() && routing::Pulsing("voice:"+p.id);
           const int voice = routing::pulse.level-1;
-          const auto effects = preview ? seat::PreviewEffects(voice) : routing::seat_effects;
+          const auto effects = preview ? seat::PreviewRequest(voice,routing::pulse.motor) : routing::seat_effects;
           const bool wanted=preview || (seat_focused && !routing::paused);
           const int mode = preview ? seat::PreviewMode(voice) : wanted ? context : -1;
           auto& level=meter.levels.outputs[i];

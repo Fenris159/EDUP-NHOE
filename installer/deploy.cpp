@@ -462,6 +462,7 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
     result.receipt = !receipt.empty();
     if (result.receipt) {
         result.version = receipt.at("version").get<std::string>();
+        result.shaker_response = receipt.value("shaker_response", false);
         result.proxy = receipt.at("proxy").get<std::string>();
     }
     const bool has_new_chain = path_exists(contained(game, early_chain_target));
@@ -714,9 +715,12 @@ std::string saved_seat(const fs::path& game) {
     return ini ? find_ini_setting(config_ascii(*ini), "seat", "profile").value.value_or("") : "";
 }
 
-std::string seat_minimum_version(std::string_view profile) {
+std::string seat_minimum_version(std::string_view profile, bool shaker_response) {
+    if (profile.size()>16384) return {};
     const auto outputs = edtrace::seat::ParseOutputs(std::string(profile));
     if (outputs.empty()) return {};
+    if (std::any_of(outputs.begin(),outputs.end(),[](const auto& p) { return p.response.adjusted() || p.split(); }))
+        return shaker_response ? "0.21.0" : "0.21.1";
     if (std::any_of(outputs.begin(),outputs.end(),[](const auto& p) { return p.detailed() || p.effects.active(); }))
         return "0.21.0";
     if (std::any_of(outputs.begin(), outputs.end(),
@@ -811,7 +815,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     if (options.seat_profile) {
         const auto& seat_text = *options.seat_profile;
         if (seat_text != "off") {
-            const auto minimum = seat_minimum_version(seat_text);
+            const auto minimum = seat_minimum_version(seat_text,payload.shaker_response);
             if (minimum.empty()) {
                 throw std::runtime_error("The seat or audio shaker configuration is invalid.");
             }
@@ -843,6 +847,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     auto receipt = existing;
     receipt["schema"] = 1;
     receipt["version"] = payload.version;
+    receipt["shaker_response"] = payload.shaker_response;
     receipt["platform"] = platform;
     receipt["source_commit"] = payload.source_commit;
     receipt["proxy"] = chain ? "chain" : "standalone";

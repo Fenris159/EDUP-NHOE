@@ -122,6 +122,7 @@ struct SeatEffects {
   bool separated = false;
   std::array<float,fx::Count> raw{};
   float propulsion = 0, srv_motion = 0, sco = 0, acceleration = 0, environment = 0, touchdown = 0, srv_collision = 0, srv_shields = 0, rig = 0;
+  unsigned audio_preview = 0;
 };
 struct HapticFrame {
   float low = 0, high = 0, left = 0, right = 0;

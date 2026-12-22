@@ -4,7 +4,7 @@
 
 **[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
-**New in [0.21.0](RELEASE.md)** — [Tune each motor by activity and effect](#fly-with-a-stick-and-walk-with-a-gamepad). Put engine rumble in your throttle, recoil in your stick and impacts in your seat. New flight profiles cover more Windows and Linux devices. VR users can tune each hand separately.
+**New in [0.21.1](RELEASE.md)** — [Tune each audio shaker independently](#tune-and-preview-shaker-effects). Bring out faint engines and FSD travel without raising the peak strength. Try the same event on one channel or across your rig, then use the offline guide to fine-tune your setup.
 
 **Upgrading from an installer older than 0.19.6?** [Download the new installer](https://github.com/Fenris159/EDUP-NHOE/releases/latest) manually once, then use **Installation → Update mod**. Older clients can leave the installer itself behind.
 
@@ -144,9 +144,13 @@ Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Li
 
 ### Tune and preview shaker effects
 
-1. Select your output in **Audio shakers** and open the tuning gear. Choose **Hardware settings: frequencies**. New outputs start with **Flight tones**.
-2. Set strength under the activity, then choose a tone from **25–80 Hz** for each effect. Drag the tone fully left to follow the base tone. Try **Flight tones** for a two-second FSD sweep.
-3. Click **Play** beside an effect to preview it through its assigned channels. While Elite is running, save the output first. If **Play** is unavailable, check the output, activity levels, channel assignments and mute settings.
+Open **Audio shakers → Audio shaker guide** for offline setup and troubleshooting. In the tuning window, select a numbered channel or check **ALL** to apply edits across assigned channels. The three tabs work together. Turning a channel **Off** clears its individual frequency and response overrides. Use **Mute** to silence the whole output while keeping its tuning.
+
+1. **Activities** sets the strength for Ship, SRV and On foot. Expand an activity to adjust individual groups and effects.
+2. **Frequencies** sets the tone for each effect from **25–80 Hz**. Drag fully left to follow the base tone. New outputs start with **Flight tones**, including a two-second FSD sweep.
+3. **Advanced tuning** adjusts how faint signals feel. Try **Balanced** for several weak effects or raise **Amplification** for one. The output's overall strength still limits peaks.
+
+Choose **Typical gameplay** and click **Play** to preview the selected channel. With **ALL** checked, the preview follows the effect's normal routing. The percentage on **Play** is the simulated input before tuning. While Elite is running, save the output first.
 
 Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits separately. For example, send engines and boost to a seat pan shaker and impacts to a backrest shaker.
 

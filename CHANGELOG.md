@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.1
+
+- Tune base tones, effect frequencies and two-second FSD sweeps independently per audio channel on Windows and Linux.
+- Add Linear, Balanced, Enhanced and Custom response curves, minimum active strength and per-effect amplification. Keep the existing peak limit and respect muted channels and activities.
+- Preview full, typical and weak signals on one channel or through normal routing. Log active channel frequencies for troubleshooting.
+- Keep matching channel settings in the shared profile. Apply edits across assigned channels with ALL. Turning a channel off clears its frequency and response overrides.
+- Add an offline shaker setup, tuning and troubleshooting guide to the installer.
+
 ## 0.21.0
 
 - Keep short weapon and impact cues during sustained native vibration. Apply the lowest unfiltered motor level until Elite reports an activity.

@@ -162,6 +162,7 @@ Payload verify_payload(std::string_view bytes) {
         throw std::runtime_error("This release ZIP does not match the installer or operating system.");
     }
     Payload result{manifest.at("version").get<std::string>(), manifest.value("source_commit", ""), digest(bytes), {}};
+    result.shaker_response = manifest.value("shaker_response", false);
     const auto version = parse_version(result.version);
     const bool legacy_version = version < parse_version("0.13.0-preview.1");
     if (legacy && !legacy_version) {

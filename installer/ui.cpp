@@ -152,7 +152,7 @@ struct Tuning {
     bool all = false;
     Tune mode{};
     bool open = false, keys = false, subpopup_open = false;
-    int route = -1, bank = 0;
+    int route = -1, bank = 0, preview = 0;
     std::string title, group, search;
     std::vector<Dial> fields;
 };
@@ -642,6 +642,12 @@ std::string srs_positions(const edtrace::seat::Profile& p, std::string_view layo
 void remap_srs_levels(edtrace::seat::Profile& p, const std::string& from, const std::string& to) {
     const auto mixes=p.mix;
     p.mix={};
+    const auto channels=p.channels;
+    p.channels={};
+    for (size_t i=0;i<to.size();++i) {
+        const auto index=from.find(to[i]);
+        if (to[i]!='0' && index!=from.npos) p.channels[i]=channels[index];
+    }
     for (int a=0;a<3;++a) {
         auto& levels=p.motors.activity[a];
         const auto saved=levels;
@@ -666,6 +672,7 @@ bool reorder_channels(edtrace::seat::Profile& p, const edtrace::seat::Device& d)
         p.zones[i]=saved.zones[src];
         if (!p.locations.empty()) p.locations[i]=saved.locations[src];
         p.events[i]=saved.events[src];
+        p.channels[i]=saved.channels[src];
         for (int a=0;a<3;++a) {
             p.motors.activity[a][i]=saved.motors.activity[a][src];
             p.mix[a][i]=saved.mix[a][src];
@@ -992,12 +999,15 @@ void motor_sample(App& app, std::string id, int motor, int level, edtrace::seat:
         ? app.target.game : fs::path{};
     const bool saved=voice<0 || std::any_of(app.details.outputs.begin(),app.details.outputs.end(),
         [&](const auto& p){return p.Encode()==seat.Encode();});
-    app.run("Sampling motor…",[id,motor,level,seat,game,voice,saved,file=app.package,hash=app.package_hash,versions=app.device_versions()]() -> Finish {
+    const bool legacy_preview=voice>=edtrace::seat::voices && !app.details.status.shaker_response &&
+        (!app.details.status.receipt || parse_version(app.details.status.version)<parse_version("0.21.1"));
+    app.run("Sampling motor…",[id,motor,level,seat,game,voice,saved,legacy_preview,file=app.package,hash=app.package_hash,versions=app.device_versions()]() -> Finish {
         if (!running_game(GameCheck::TestPulse).empty()) {
             if (game.empty()) throw std::runtime_error("Choose the running game's installation to sample a motor.");
+            if (legacy_preview) throw std::runtime_error("Update the mod for per-channel and gameplay previews or close Elite to preview here.");
             if (!saved) throw std::runtime_error("Apply and save this output before previewing effects in Elite.");
             const edtrace::MotorPulse pulse{static_cast<unsigned char>(motor),static_cast<unsigned char>(voice<0 ? level : voice+1),
-                static_cast<unsigned char>(seat.model ? seat.gain : 0),static_cast<unsigned char>(seat.hz)};
+                static_cast<unsigned char>(seat.model ? seat.gain : 0),static_cast<unsigned char>(seat.model ? seat.Channel(motor).hz : seat.hz)};
             const auto path = game / "nhoe.motor-pulse";
             atomic_write(path,std::string(reinterpret_cast<const char*>(&pulse),sizeof(pulse))+(voice<0 ? id : "voice:"+id),false,false,true);
             for (int i=0; i<40 && path_exists(path); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -1227,7 +1237,7 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         for (int motor=0; motor<(pair ? 2 : 1); ++motor) {
             const float cy=y-44*motor;
             const auto center=at(x,cy);
-            if (mixing && zone && (i==t.motor || t.all || (seat && t.group=="Frequencies"))) draw->AddCircle(center,20*s,color,32,2*s);
+            if (mixing && zone && (i==t.motor || t.all)) draw->AddCircle(center,20*s,color,32,2*s);
             if (hover || (!mixing && (zone & t.highlight)) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
                 draw->AddCircleFilled(center,19*s,edge);
             draw->AddCircle(center,15*s,color,32,2*s);
@@ -1236,7 +1246,8 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
                 draw->PathStroke(ImGui::GetColorU32(amber),0,2*s);
             }
             draw->AddText(at(x-5,cy-9),color,label.c_str());
-            const bool custom=levels[i]!=100 || (mixing && (vr ? t.motor_mix[t.activity][i].filtered() : t.motor_mix[t.activity][i].active())) ||
+            const bool custom=seat && t.bank ? t.profile.channels[i].has_value() :
+                levels[i]!=100 || (mixing && (vr ? t.motor_mix[t.activity][i].filtered() : t.motor_mix[t.activity][i].active())) ||
                 (vr && t.motor_mix[t.activity][i+2].level!=100);
             if (zone && custom)
                 draw->AddCircleFilled(at(x+11,cy-11),4*s,ImGui::GetColorU32(amber));
@@ -1257,14 +1268,16 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
                 wrapped(motor_name(t.motor));
             }
             if (jet && t.motor<2) muted_wrapped("Both motors share this zone.");
-            if (seat && t.group=="Frequencies")
-                ImGui::TextWrapped("Frequencies apply to all assigned channels on this device.");
-            else if (t.motor_mask & (t.motor_mask-1)) {
+            if (t.motor_mask & (t.motor_mask-1)) {
                 ImGui::Checkbox(vr ? "ALL hands" : audio ? "ALL channels" : jet ? "ALL zones" : "ALL motors",&t.all);
-                ImGui::TextWrapped("Check ALL to edit this activity across %s.",vr ? "both hands" : audio ? "assigned channels" : jet ? "all zones" : "all motors");
+                if (seat && t.bank)
+                    ImGui::TextWrapped("%s",t.all ? "Showing this channel. Edits apply to all assigned channels." : "Check ALL to edit all assigned channels.");
+                else ImGui::TextWrapped("Check ALL to edit this activity across %s.",vr ? "both hands" : audio ? "assigned channels" : jet ? "all zones" : "all motors");
             }
-            ImGui::BeginDisabled(!t.online || app.job.valid() || !levels[t.motor]);
-            if (ImGui::Button("Test pulse")) motor_sample(app,id,t.motor,levels[t.motor],t.profile);
+            const int pulse=seat && t.bank ? std::max({edit.values.activity[0][t.motor],
+                edit.values.activity[1][t.motor],edit.values.activity[2][t.motor]}) : levels[t.motor];
+            ImGui::BeginDisabled(!t.online || app.job.valid() || !pulse);
+            if (ImGui::Button("Test pulse")) motor_sample(app,id,t.motor,pulse,t.profile);
             ImGui::EndDisabled();
             if (vr) {
                 ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -1462,7 +1475,12 @@ void activity_mix(App& app, MotorEdit* edit) {
 void store_outputs(App& app) {
     using namespace edtrace::seat;
     const auto encoded_outputs=EncodeOutputs(app.outputs);
-    const auto minimum=seat_minimum_version(encoded_outputs);
+    if (encoded_outputs.size()>16384) {
+        app.warning=true;
+        app.status_line="Output settings exceed 16 KiB. Reduce the number of overrides before saving.";
+        return;
+    }
+    const auto minimum=seat_minimum_version(encoded_outputs,app.details.status.shaker_response);
     const bool writable=app.details.has_config;
     const bool needs_upgrade=!minimum.empty() &&
         (!app.details.status.receipt || parse_version(app.details.status.version)<parse_version(minimum));
@@ -1508,6 +1526,70 @@ void store_controller(App& app,bool needs_upgrade,const std::string& minimum,boo
     }
 }
 
+void shaker_guide_link(bool tuning=false) {
+    const char* title="Audio shaker guide";
+    const bool requested=ImGui::TextLink(tuning ? "Tuning guide" : title);
+    if (requested) ImGui::OpenPopup(title);
+    if (!ImGui::IsPopupOpen(title)) return;
+    const auto* screen=ImGui::GetMainViewport();
+    const float s=instance().scale;
+    ImGui::SetNextWindowSize({std::min(650*s,screen->WorkSize.x-20),std::min(608*s,screen->WorkSize.y-20)});
+    ImGui::SetNextWindowPos(screen->GetWorkCenter(),ImGuiCond_Always,{.5f,.5f});
+    bool open=true;
+    if (!ImGui::BeginPopupModal(title,&open,ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove)) return;
+    const auto topic=[](const char* label,const char* text) {
+        ImGui::Spacing();
+        ImGui::TextColored(blue,"%s",label);
+        wrapped(text);
+    };
+    if (ImGui::BeginTabBar("Shaker help",ImGuiTabBarFlags_DrawSelectedOverline)) {
+        const auto page=[&](const char* label,bool first,auto content) {
+            if (!ImGui::BeginTabItem(label,nullptr,requested && first ? ImGuiTabItemFlags_SetSelected : 0)) return;
+            if (ImGui::BeginChild(label,{0,-ImGui::GetFrameHeightWithSpacing()})) {
+                if (requested) ImGui::SetScrollY(0);
+                content();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        };
+        page("Setup",!tuning,[&] {
+            topic("1. Choose the output feeding your amplifier",
+                "Start with the amplifier low. In Audio shakers, choose + Add output. For passive shakers such as Dayton or Aura, select Custom audio and the sound card feeding the amp. Add an SRS seat only once.");
+            topic("2. Match the wiring",
+                "Use a dedicated output when possible. For a shared subwoofer, enable Allow shared playback before selecting the device. Choose Subwoofer / LFE only if that channel feeds your shakers. Speakers on the same line will play the tones too.");
+            topic("3. Check each channel",
+                "With Elite closed, apply a routing preset or assign locations by hand. Leave unused channels Off. Click Identify channels and check the order by feel. Shakers sharing a single signal cannot be tuned separately.");
+            topic("4. Start with one effect",
+                "Open the tuning gear and pick a channel. In Frequencies, choose Typical gameplay and click Play next to Boost. To limit what a shaker receives in flight, use its effects menu under Channel routing.");
+        });
+        page("Tuning",tuning,[&] {
+            topic("Pick a channel on the diagram",
+                "All three tabs work together. Pick one channel or check ALL to edit assigned channels together. Overall strength limits the whole output to at most 60%.");
+            topic("Activities control when and how much",
+                "Expand Ship, SRV or On foot. Activity and group levels scale individual effects. For vehicle vibration only, set On foot to 0%. This leaves your controller settings alone.");
+            topic("Frequencies control the feel",
+                "Start with Flight tones. Drag an effect fully left to use the base tone. FSD travel can sweep to a second frequency over two seconds.");
+            topic("Advanced tuning brings out faint effects",
+                "Start with Linear. Try Balanced if several effects feel weak. Amplification boosts one effect. Raise Minimum active strength gradually if the shaker struggles to start. A muted effect stays silent.");
+            topic("Preview and save",
+                "Play shows simulated input before tuning. Save before previewing in Elite. If you see Apply, follow it with Save outputs.");
+        });
+        page("Troubleshooting",false,[&] {
+            topic("Missing device or only two channels?",
+                "The default device is hidden unless shared playback is enabled. For surround, select 5.1 or 7.1 in system sound settings and the sound card software, then Refresh outputs and select the device again.");
+            topic("Test works but Play is unavailable?",
+                "Test checks the connection. Play follows routing and tuning. Check Mute, the channel location, its effects menu and the activity, group and effect levels. Foot landings and incoming hits start off.");
+            topic("Strong test pulse but weak gameplay?",
+                "Compare the same effect at Full strength and Typical gameplay. If only the weaker signal needs help, try Balanced before raising the overall level. If effects blur together, reduce Engines or route fewer effects to that shaker.");
+            topic("Meter moves but nothing happens?",
+                "The meter shows what the mod requested. Check the system mixer, amplifier input, filters and wiring. For a missing output, enable Detailed device logging under Controller, then Refresh outputs and open the device logs.");
+        });
+        ImGui::EndTabBar();
+    }
+    if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void tuning_dialog(App& app) {
     auto& t = app.tuning;
     const bool game = t.mode == Tune::Game, hardware = t.mode == Tune::Hardware;
@@ -1541,6 +1623,7 @@ void tuning_dialog(App& app) {
     else if (vr) muted_wrapped(app.details.vr_haptics ?
         "Select L or R. Activity and group levels scale each effect. Save keeps both hands and all activities." :
         "VR haptics are off. Your levels will apply when you turn them back on.");
+    else if (seat && t.bank) muted_wrapped("Select a channel to tune it across activities. Save before previewing in Elite.");
     else if (staged) muted_wrapped("Choose a motor or channel. Activity and group levels scale its effects. Save keeps all activities.");
     else if (game) muted_wrapped("Shared across outputs that support each effect. Search all groups by event or INI key.");
     else if (hardware) muted_wrapped("Each model shares one profile. Use the lowest comfortable force feedback limit.");
@@ -1579,8 +1662,11 @@ void tuning_dialog(App& app) {
     const bool stick = hardware && std::any_of(std::begin(edtrace::kFlightStickModels),
         std::end(edtrace::kFlightStickModels),[&](const auto& model) { return t.group == model.section; });
     if (stick && t.bank==2) muted_wrapped("Raise Minimum gradually if short pulses are hard to feel. Silent motors stay off.");
-    if (stick) {
-        constexpr const char* tabs[]{"Gain","Mapping","Limits and smoothing"};
+    const bool audio_profile=seat && edtrace::seat::IsAudio(t.profile.model);
+    if (stick || audio_profile) {
+        constexpr const char* hardware_tabs[]{"Gain","Mapping","Limits and smoothing"};
+        constexpr const char* audio_tabs[]{"Activities","Frequencies","Advanced tuning"};
+        const auto tabs=stick ? hardware_tabs : audio_tabs;
         for (int i=0;i<3;++i) {
             if (i) ImGui::SameLine();
             if (t.bank==i) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
@@ -1588,12 +1674,10 @@ void tuning_dialog(App& app) {
             if (t.bank==i) ImGui::PopStyleColor();
             if (selected) { t.bank=i; reset_scroll=true; }
         }
-    }
-    const bool audio_profile=seat && edtrace::seat::IsAudio(t.profile.model);
-    const bool frequencies=audio_profile && t.group=="Frequencies";
-    if (audio_profile && ImGui::Button(frequencies ? "Back to activities" : "Hardware settings: frequencies")) {
-        t.group=frequencies ? "" : "Frequencies";
-        reset_scroll=true;
+        if (audio_profile) {
+            if (ImGui::GetContentRegionAvail().x>520*s) ImGui::SameLine();
+            shaker_guide_link(true);
+        }
     }
     const auto query = lower(t.search);
     const auto visible = [&](const Dial& f) {
@@ -1631,12 +1715,11 @@ void tuning_dialog(App& app) {
     if (ImGui::BeginChild("Levels",{0,rows_height})) {
         if (reset_scroll) ImGui::SetScrollY(0);
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(7*s,6*s));
-        if (frequencies) {
+        if (audio_profile && t.bank) {
             auto p=staged_output();
             audio_events(app,p,s);
-            t.profile.hz=p.hz;
-            t.profile.tones=p.tones;
-            t.profile.sweep=p.sweep;
+            static_cast<edtrace::seat::AudioChannel&>(t.profile)=p;
+            t.profile.channels=p.channels;
         } else if (staged) {
             activity_mix(app,has_map ? &motor_entry->second : nullptr);
         } else if (ImGui::BeginTable("Levels",2,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH)) {
@@ -1683,7 +1766,8 @@ void tuning_dialog(App& app) {
             if (edit.saved.activity[a][m] != edit.values.activity[a][m])
                 edits.push_back({section,motor_key(a,m),std::to_string(edit.values.activity[a][m])});
     const bool mix_changed=t.reset_trims || (staged && t.motor_mix!=t.saved_mix);
-    const auto changed = edits.size() + mix_changed + (audio_profile && (t.profile.hz!=app.current_output().hz || t.profile.tones!=app.current_output().tones || t.profile.sweep!=app.current_output().sweep)) + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
+    const bool audio_changed=audio_profile && (!(t.profile==app.current_output()) || t.profile.channels!=app.current_output().channels);
+    const auto changed = edits.size() + mix_changed + audio_changed + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
     ImGui::BeginDisabled(!changed);
     if (ImGui::Button("Revert changes")) {
         t.reset_trims=false;
@@ -1815,6 +1899,10 @@ void guides_section(App& app) {
     guide_link(app, "Linux and Proton", "INSTALL-LINUX.txt");
     guide_link(app, "Windows", "INSTALL-WINDOWS.txt");
     guide_link(app, "macOS and CrossOver", "INSTALL-MAC.txt");
+    ImGui::Spacing();
+    heading("Audio shakers");
+    shaker_guide_link();
+    muted_wrapped("Match channels to your wiring, tune effects and troubleshoot weak feedback.");
     ImGui::Spacing();
     if (columns) ImGui::TableNextColumn();
     heading("Controller guides");
@@ -2020,7 +2108,10 @@ void set_locations(edtrace::seat::Profile& p, std::string locations) {
     const auto previous=p.zones;
     locations.resize(p.zones.size(),'0');
     p.locations=std::move(locations);
-    for (size_t i=0;i<p.zones.size();++i) p.zones[i]="XPBAPPBBPP"[p.locations[i]-'0'];
+    for (size_t i=0;i<p.zones.size();++i) {
+        p.zones[i]="XPBAPPBBPP"[p.locations[i]-'0'];
+        if (p.zones[i]=='X') p.channels[i].reset();
+    }
     update_seat_groups(p,previous);
 }
 
@@ -2064,22 +2155,97 @@ void audio_presets(edtrace::seat::Profile& p, const std::string& display_layout)
     ImGui::EndCombo();
 }
 
-void flight_tones(edtrace::seat::Profile& p) {
+void flight_tones(edtrace::seat::AudioChannel& p) {
     p.tones={30,55,46,35,38,56,28,65,40,25,65};
     p.sweep=55;
 }
 
+template<class Edit>
+void audio_response(edtrace::seat::AudioResponse& r,float scale,const Edit& edit) {
+    constexpr const char* curves[]{"Linear","Balanced","Enhanced","Custom"};
+    if (begin_combo("Response curve",curves[r.curve])) {
+        for (int i=0;i<4;++i) if (combo_option(curves[i],i==r.curve)) {
+            r.curve=i;
+            edit([&](auto& c){
+                c.response.curve=i;
+                if (i!=3) c.response.custom=edtrace::seat::AudioResponse{}.custom;
+            });
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::GetContentRegionAvail().x>390*scale) ImGui::SameLine();
+    if (ImGui::Button("Reset advanced tuning")) {
+        r={};
+        edit([](auto& c){ c.response={}; });
+    }
+    if (r.curve==3) {
+        ImGui::SetNextItemWidth(165*scale);
+        if (ImGui::SliderInt("Weak signal gain",&r.custom,100,400,"%d%%",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+            edit([&](auto& c){ c.response.custom=r.custom; });
+    }
+    ImGui::SetNextItemWidth(165*scale);
+    if (ImGui::SliderInt("Minimum active strength",&r.minimum,0,30,"%d%%",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+        edit([&](auto& c){ c.response.minimum=r.minimum; });
+    ImGui::SetItemTooltip("Percentage of the selected strength. Fades below 2%% input taper to silence.");
+    const float w=ImGui::GetContentRegionAvail().x, h=64*scale;
+    const auto pos=ImGui::GetCursorScreenPos();
+    auto* draw=ImGui::GetWindowDrawList();
+    draw->AddRectFilled(pos,{pos.x+w,pos.y+h},ImGui::GetColorU32(background),4*scale);
+    draw->AddLine({pos.x,pos.y+h},{pos.x+w,pos.y},ImGui::GetColorU32(line),2*scale);
+    auto base=r;
+    base.amplification.fill(100);
+    for (int i=0;i<=100;++i)
+        draw->PathLineTo({pos.x+w*i*.01f,pos.y+h*(1-base.Apply(i*.01f,0))});
+    draw->PathStroke(ImGui::GetColorU32(blue),0,2*scale);
+    ImGui::Dummy({w,h});
+    ImGui::TextColored(blue,"10%% input gives %.1f%% of selected strength",base.Apply(.1f,0)*100);
+    muted_wrapped("The graph shows the curve and minimum without effect amplification or activity levels.");
+}
+
 void audio_events(App& app,edtrace::seat::Profile& p,float scale) {
-    muted_wrapped("Drag a tone fully left to follow the base tone. Play uses assigned channels. In game, save the output first.");
-    ImGui::SetNextItemWidth(160*scale);
-    ImGui::SliderInt("Base tone",&p.hz,25,80,"%d Hz",ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::Button("Use base tone for all")) { p.tones={}; p.sweep=0; }
-    ImGui::SameLine();
-    if (ImGui::Button("Flight tones")) flight_tones(p);
+    using namespace edtrace::seat;
+    auto& t=app.tuning;
+    if (!t.motor_mask) return;
+    auto selected=p.Channel(t.motor);
+    const auto edit=[&](auto change) {
+        for (int m=0;m<8;++m) if ((t.motor_mask&(1u<<m)) && (t.all || m==t.motor)) {
+            auto next=p.Channel(m);
+            change(next);
+            if (next==static_cast<const AudioChannel&>(p)) p.channels[m].reset();
+            else p.channels[m]=next;
+        }
+        // Keep uniform tuning on the device, including single-shaker outputs.
+        const auto& common=p.Channel(t.motor);
+        for (int m=0;m<8;++m)
+            if ((t.motor_mask&(1u<<m)) && !(p.Channel(m)==common)) return;
+        static_cast<AudioChannel&>(p)=common;
+        p.channels={};
+    };
+    const bool advanced=t.bank==2;
+    if (advanced) audio_response(selected.response,scale,edit);
+    else {
+        muted_wrapped("Drag a tone fully left to follow the base tone.");
+        ImGui::SetNextItemWidth(160*scale);
+        if (ImGui::SliderInt("Base tone",&selected.hz,25,80,"%d Hz",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+            edit([&](auto& c){ c.hz=selected.hz; });
+        if (ImGui::Button("Use base for every effect")) edit([](auto& c){ c.tones={}; c.sweep=0; });
+        ImGui::SameLine();
+        if (ImGui::Button("Flight tones")) edit(flight_tones);
+        selected=p.Channel(t.motor);
+    }
+    auto& preview=app.tuning.preview;
+    constexpr const char* examples[]{"Full strength","Typical gameplay","Weak signal"};
+    if (begin_combo("Preview input",examples[preview])) {
+        for (int i=0;i<3;++i) if (combo_option(examples[i],preview==i)) preview=i;
+        ImGui::EndCombo();
+    }
+    const bool solo=!t.all && (t.motor_mask & (t.motor_mask-1));
+    muted_wrapped(solo ? "Play previews this effect on the selected channel only." :
+                         "Play previews this effect on all assigned channels that receive it.");
     if (!ImGui::BeginTable("Frequencies",3,ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("Effect",ImGuiTableColumnFlags_WidthStretch,1.2f);
-    ImGui::TableSetupColumn("Tone",ImGuiTableColumnFlags_WidthStretch,1.f);
-    ImGui::TableSetupColumn("Preview",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Preview").x+12*scale);
+    ImGui::TableSetupColumn(advanced ? "Amplification" : "Tone",ImGuiTableColumnFlags_WidthStretch,1.f);
+    ImGui::TableSetupColumn("Preview",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Play 100%").x+2*ImGui::GetStyle().FramePadding.x);
     ImGui::TableHeadersRow();
     for (int i : {0,8,9,1,2,3,10,4,5,6,7}) {
         ImGui::PushID(i);
@@ -2087,21 +2253,28 @@ void audio_events(App& app,edtrace::seat::Profile& p,float scale) {
         ImGui::AlignTextToFramePadding();
         wrapped(voice_names[i]);
         ImGui::TableNextColumn();
-        int tone=p.tones[i] ? p.tones[i] : 24;
+        int tone=selected.tones[i] ? selected.tones[i] : 24;
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::SliderInt("##tone",&tone,24,80,tone==24 ? ("Base "+std::to_string(p.hz)+" Hz").c_str() : "%d Hz",ImGuiSliderFlags_AlwaysClamp))
-            p.tones[i]=tone==24 ? 0 : tone;
-        if (i==9) {
-            int end=p.sweep ? p.sweep : 24;
+        if (advanced) {
+            int& amp=selected.response.amplification[i];
+            if (ImGui::SliderInt("##amp",&amp,100,300,"%d%%",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+                edit([&](auto& c){ c.response.amplification[i]=amp; });
+        } else if (ImGui::SliderInt("##tone",&tone,24,80,tone==24 ? ("Base "+std::to_string(selected.hz)+" Hz").c_str() : "%d Hz",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+            edit([&](auto& c){ c.tones[i]=tone==24 ? 0 : tone; });
+        if (!advanced && i==9) {
+            int end=selected.sweep ? selected.sweep : 24;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::SliderInt("##sweep",&end,24,80,end==24 ? "No sweep" : "To %d Hz",ImGuiSliderFlags_AlwaysClamp))
-                p.sweep=end==24 ? 0 : end;
+            if (ImGui::SliderInt("##sweep",&end,24,80,end==24 ? "No sweep" : "To %d Hz",ImGuiSliderFlags_AlwaysClamp) || ImGui::IsItemClicked())
+                edit([&](auto& c){ c.sweep=end==24 ? 0 : end; });
             ImGui::SetItemTooltip("Sweep to this frequency over two seconds while FSD travel is active.");
         }
         ImGui::TableNextColumn();
-        ImGui::BeginDisabled(app.job.valid() || p.id.empty() || !p.Peak(edtrace::seat::PreviewEffects(i),edtrace::seat::PreviewMode(i)));
-        if (ImGui::Button("Play")) motor_sample(app,{},0,100,p,i);
-        ImGui::SetItemTooltip("Play this effect through assigned channels at the selected strength. Save first while playing Elite.");
+        const int sample=i+preview*voices;
+        const int request=sample+(solo ? preview_count : 0);
+        const auto label="Play "+std::to_string(PreviewPercent(sample))+"%";
+        ImGui::BeginDisabled(app.job.valid() || p.id.empty() || !p.Peak(PreviewRequest(request,t.motor),PreviewMode(request)));
+        if (ImGui::Button(label.c_str())) motor_sample(app,{},t.motor,100,p,request);
+        ImGui::SetItemTooltip("Preview using the current channel settings. Save first while playing Elite.");
         ImGui::EndDisabled();
         ImGui::PopID();
     }
@@ -2113,6 +2286,10 @@ void seat_section(App& app,bool audio_tab) {
     const float s=app.scale;
     const auto visible=[&](int model){ return audio_tab ? IsAudio(model) : model<=UShake6 || model==JetPad; };
     heading(audio_tab ? "Audio shakers" : "Haptic seats");
+    if (audio_tab) {
+        ImGui::SameLine(0,18*s);
+        shaker_guide_link();
+    }
     muted_wrapped(audio_tab ? "Mix game events into selected playback channels. SRS seats share their settings with Haptic seats."
                             : "Choose a seat to preview its motors. SRS seats also appear under Audio shakers.");
     ImGui::BeginDisabled(app.job.valid());
@@ -2142,7 +2319,7 @@ void seat_section(App& app,bool audio_tab) {
     const bool live_target=app.details.live && app.path==utf8(app.target.game);
     const bool writable=live_target && app.details.has_config;
     const std::string encoded_outputs = valid ? EncodeOutputs(app.outputs) : std::string{};
-    const std::string minimum = valid ? seat_minimum_version(encoded_outputs) : std::string{};
+    const std::string minimum = valid ? seat_minimum_version(encoded_outputs,app.details.status.shaker_response) : std::string{};
     const bool needs_upgrade = !minimum.empty() &&
         (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!valid || !live_target);
@@ -2236,7 +2413,7 @@ void seat_section(App& app,bool audio_tab) {
             if (!p.id.empty()) {
                 const auto positions=srs_positions(p,output_layout(app,p));
                 if (!positions.empty()) remap_srs_levels(p,positions,srs_preview(p.model));
-                else { p.motors={}; p.mix={}; p.damage=false; }
+                else { p.motors={}; p.mix={}; p.channels={}; p.damage=false; }
             }
             p.id.clear(); p.zones.clear(); p.layout.clear(); p.locations.clear();
             if (p.shared) p.gain=5;
@@ -2289,7 +2466,7 @@ void seat_section(App& app,bool audio_tab) {
                 const bool reordered=audio && reorder_channels(p,d);
                 if (!reordered) {
                     const bool replacing=!p.id.empty();
-                    if (replacing) { p.motors={}; p.mix={}; p.damage=false; }
+                    if (replacing) { p.motors={}; p.mix={}; p.channels={}; p.damage=false; }
                     else if (p.model==ShakeKit || p.model==UShake6)
                         remap_srs_levels(p,srs_preview(p.model),SrsLocations(p.model,d.layout));
                     p.id=d.id; p.layout=d.layout; p.locations.clear();
@@ -2337,10 +2514,10 @@ void seat_section(App& app,bool audio_tab) {
             muted_wrapped("Check older channel assignments. Apply the matching SRS preset below to restore the recommended layout.");
     }
     ImGui::BeginDisabled(shaker && (p.id.empty() || p.zones.empty()));
-    if (gear("Tune motor levels and effects",shaker ? nullptr : jet ? "Zone tuning" : "Motor tuning"))
+    if (gear("Tune motor levels and effects",shaker ? "Shaker tuning" : jet ? "Zone tuning" : "Motor tuning"))
         open_tuning(app,Tune::Seat,seat_models[p.model]);
     ImGui::EndDisabled();
-    if (ImGui::GetContentRegionAvail().x>520*s || shaker) ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x>520*s) ImGui::SameLine();
     ImGui::SetNextItemWidth(std::min(245*s,ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize("Overall strength").x-12*s));
     ImGui::SliderInt("Overall strength",&p.gain,1,60,"%d%%",ImGuiSliderFlags_AlwaysClamp);
     if (!p.zones.empty()) {
@@ -2423,6 +2600,7 @@ void seat_section(App& app,bool audio_tab) {
                 const auto previous=seat_mask(p);
                 const auto old_zones=p.zones;
                 p.zones[i]="XPBAPPBBPP"[role];
+                if (!role) p.channels[i].reset();
                 update_seat_groups(p,old_zones);
                 if (audio) {
                     if (p.layout.empty() && display_layout.size() == p.zones.size()) p.layout = display_layout;
