@@ -479,7 +479,7 @@ void ParseUtf16LeLines(const char* data, std::size_t length, HapticsConfig& conf
   ParseState state{};
   std::string line_buf;
   try {
-    line_buf.resize(std::min<std::size_t>(length / 2, 16384));
+    line_buf.resize(std::min<std::size_t>(length / 2, 32768));
   } catch (...) {
     FinalizeParse(state, config);
     return;

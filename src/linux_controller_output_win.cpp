@@ -92,7 +92,7 @@ struct LinuxRoute {
   bool running = false;
   ComfortLimiter limiter;
   std::uint64_t last_mix = 0;
-  float grip = 0;
+  HapticFrame levels{};
 };
 LinuxRoute routes[FeedbackRoutes::capacity];
 
@@ -313,23 +313,32 @@ bool PollLinuxRoutes(const std::wstring& directory, bool active, const HapticsCo
     // Poll replies immediately, so stage this tick's mix before answering the companion.
     if (const auto* stick = FlightStickForId(id)) {
       const auto& profile = config.sticks[stick - kFlightStickModels];
+      const auto& base_source=routing::motor_frames[i][0];
+      const auto& grip_source=routing::motor_frames[i][stick->single() ? 0 : 1];
       if (active && route.status.motors && profile.enabled) {
         const auto elapsed = static_cast<float>(now - route.last_mix);
-        const HapticFrame translated{0, TranslateStickMotor(profile.grip, routing::For(id), route.grip, elapsed)};
+        const auto translated = TranslateStickFrame(*stick, profile, base_source, grip_source, route.levels, elapsed);
         route.limiter.SetConfig(config.comfort);
-        route.grip = config.comfort.apply_to_native ? route.limiter.Apply({}, translated, now).high : translated.high;
+        route.levels = config.comfort.apply_to_native ? route.limiter.Apply({}, translated, now) : translated;
         route.last_mix = now;
       } else {
-        route.grip = 0;
+        route.levels = {};
         route.last_mix = 0;
         route.limiter = {};
       }
-      const float output=route.grip * routing::route_levels[i].gain(routing::context, 0);
-      route.output.Publish({output});
-      if (routing::trace.enabled && output>0)
-        routing::trace.sticks[stick-kFlightStickModels]={routing::For(id),0,static_cast<unsigned>(output*255),false};
+      const auto& motors = routing::route_levels[i];
+      const int mode = routing::context;
+      const float base = route.levels.low * motors.gain(mode, 0);
+      float grip = route.levels.high * motors.gain(mode, stick->single() ? 0 : 1);
+      if (stick->dragonRise() && grip > 0 && grip < 16.f/255 && profile.grip.maximum >= 16.f/255 &&
+          (!config.comfort.enabled || config.comfort.peak_ceiling >= 16.f/255)) grip = 16.f/255;
+      route.output.Publish(stick->single() ? HapticFrame{grip} : HapticFrame{base, grip});
+      if (routing::trace.enabled && (base > 0 || grip > 0)) {
+        const auto byte = [](float v) { return static_cast<unsigned>(v > 0 ? std::max(1.f, v*255) : 0); };
+        routing::trace.sticks[stick-kFlightStickModels] = {HapticMaximum(base_source,grip_source),byte(base),byte(grip),false};
+      }
     } else if (route.status.motors)
-      route.output.Publish(routing::PadOutput(routing::For(id),route.status.motors,routing::route_levels[i]));
+      route.output.Publish(routing::RoutePad(i,route.status.motors));
     route.status = route.output.Poll(active);
     if (route.status.timed_out) {
       route.output.Stop();
@@ -355,8 +364,8 @@ void StopLinuxRoutes() noexcept {
 }
 
 bool StartLinuxSeat(unsigned index, const std::wstring& directory, std::string profile) {
-  if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ") != profile.npos) return false;
-  for (auto& c : profile) if (c == ' ') c = ',';
+  if (profile.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-, ") != profile.npos) return false;
+  for (auto& c : profile) if (c == ' ') c = '_';
   if (index>=cushions.size()) cushions.resize(index+1);
   return !cushions[index].Start(directory,profile,true);
 }

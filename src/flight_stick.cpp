@@ -2,6 +2,8 @@
 #include "edtrace/flight_stick.hpp"
 #include "hotas_neo.hpp"
 #include "turtle_beach_report.hpp"
+#include <setupapi.h>
+#include <devguid.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -15,10 +17,6 @@ namespace edtrace {
 namespace {
 constexpr DWORD max_report_size = 1031;
 
-bool MatchesUsage(const FlightStickModel& model, USHORT page, USHORT usage) {
-  return page == 1 && (usage == 4 || (model.pxn() && usage == 5));
-}
-
 using StickHandles = std::array<HANDLE, std::size(kFlightStickModels)>;
 
 struct DeviceStatus {
@@ -31,10 +29,9 @@ std::array<DeviceStatus, std::size(kFlightStickModels)> status{};
 bool WriteReport(HANDLE file, const BYTE* report, DWORD report_size) noexcept;
 
 // WINCTRL REQUEST_DEVICE_HW, addressed to all parts of this base.
-bool QueryThrottle(HANDLE file, const FlightStickModel& model, USHORT input_size,
-                   bool& replied) {
-  const BYTE request[14]{model.report_id, 1, 0, 0, 0, 1, 1};
-  if (!WriteReport(file, request, sizeof(request))) return false;
+USHORT QueryThrottle(HANDLE file, const HIDP_CAPS& caps, OrionGrip& grip) {
+  const BYTE request[64]{2, 1, 0, 0, 0, 1, 1};
+  if (!WriteReport(file, request, caps.OutputReportByteLength)) return 0;
   const auto deadline = GetTickCount64() + 120;
   BYTE report[max_report_size];
   for (unsigned n = 0; n < 256; ++n) {
@@ -42,47 +39,31 @@ bool QueryThrottle(HANDLE file, const FlightStickModel& model, USHORT input_size
     if (now >= deadline) break;
     OVERLAPPED pending{};
     DWORD bytes = 0;
-    if (!ReadFile(file, report, input_size, &bytes, &pending)) {
+    if (!ReadFile(file, report, caps.InputReportByteLength, &bytes, &pending)) {
       if (GetLastError() != ERROR_IO_PENDING) break;
       if (WaitForSingleObject(file, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0)
         CancelIoEx(file, &pending);
       if (!GetOverlappedResult(file, &pending, &bytes, TRUE)) break;
     }
     // Discard other report IDs without decoding any controller inputs.
-    if (bytes < 11 || report[0] != model.report_id || report[5] != 5 || report[6] != 1) continue;
-    DWORD address;
-    std::memcpy(&address, report + 1, sizeof(address));
-    if (address < 0x1000 || address > 0x10fff) continue;
-    replied = true;
-    if (address - 0x1000 == model.part) return true;
+    if (const auto part = grip.receive(report, bytes)) return part;
   }
-  return false;
+  return 0;
 }
 
-bool ViperGrip(HANDLE file) {
-  wchar_t name[128]{};
-  if (!HidD_GetProductString(file, name, sizeof(name) - sizeof(wchar_t))) return false;
-  CharUpperBuffW(name, 127);
-  auto* end = name;
-  for (const auto ch : name) {
-    if (!ch) break;
-    if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) *end++ = ch;
-  }
-  *end = 0;
-  return wcsstr(name, L"VIPERACETHROTTLEGRIPMETAL2") || wcsstr(name, L"VIPERTGMET2") ||
-      wcsstr(name, L"VIPERACETGMET2") || wcsstr(name, L"VIPERTGMETAL2") ||
-      wcsstr(name, L"VIPERACETGMETAL2") || wcsstr(name, L"VIPERACEMETALTHROTTLEGRIP2");
-}
-
-struct ViperMatch {
+struct ThrottleMatch {
   HANDLE raw = nullptr;
   DWORD product = 0;
   const char* source = "";
   ULONGLONG expires = 0;
 };
+using ThrottleMatches = std::array<ThrottleMatch, std::size(kFlightStickModels)>;
 struct StickScan {
   StickHandles devices{};
-  ViperMatch viper;
+  ThrottleMatches throttles{};
+  struct ClosePort { void operator()(HANDLE file) const { CloseHandle(file); } };
+  std::unique_ptr<void, ClosePort> mtp;
+  DeviceStatus mtp_status{};
   std::string inventory;
 };
 StickScan current;
@@ -96,34 +77,49 @@ NTSTATUS ValidateReport(const FlightStickModel& model, HIDP_REPORT_TYPE type,
   char report[max_report_size]{};
   const auto rc = HidP_InitializeReportForID(type, model.report_id, data, report, bytes);
   // Some drivers initialize only the controls ID even when the command array is advertised.
-  if (rc != HIDP_STATUS_REPORT_DOES_NOT_EXIST || (!model.winwing() && !model.pxn())) return rc;
+  const bool check_array = !input && model.navos() && caps.NumberOutputValueCaps && rc == HIDP_STATUS_SUCCESS;
+  if (!check_array && (rc != HIDP_STATUS_REPORT_DOES_NOT_EXIST || (!model.winwing() && !model.pxn()))) return rc;
+  const auto failure = HIDP_STATUS_REPORT_DOES_NOT_EXIST;
   const USHORT expected = input ? caps.NumberInputValueCaps : caps.NumberOutputValueCaps;
-  if (!expected || (!input && (caps.NumberOutputButtonCaps || (model.part != 0xb910 && expected != 1)))) return rc;
+  if (!expected || (!input && (caps.NumberOutputButtonCaps || (!model.throttle() && !model.orionGrip() && !model.navos() && expected != 1)))) return failure;
   std::vector<HIDP_VALUE_CAPS> values(expected);
   USHORT count = expected;
-  if (HidP_GetValueCaps(type, values.data(), &count, data) != HIDP_STATUS_SUCCESS || count != expected) return rc;
+  if (HidP_GetValueCaps(type, values.data(), &count, data) != HIDP_STATUS_SUCCESS || count != expected) return failure;
   bool found = false;
   for (const auto& value : values) {
     if (value.ReportID != model.report_id) continue;
-    if (found || value.BitSize != 8 || value.ReportCount >= bytes) return rc;
+    if (found || value.BitSize != 8 || value.ReportCount >= bytes) return failure;
     // The ViperAce reply shares the input buffer with longer joystick reports.
-    // On the 32 throttle the LCD can set a larger output maximum than the motor array.
+    // Throttle output buffers may include a longer report alongside the motor array.
     if (input ? value.ReportCount < 10 :
-        value.ReportCount + 1 != bytes && !(model.part == 0xb910 && value.ReportCount == 13)) return rc;
+        value.ReportCount + 1 != bytes && !((model.winwing() && (model.throttle() || model.orionGrip()) && value.ReportCount == 13) ||
+            (model.navos() && value.ReportCount == 54))) return failure;
     found = true;
   }
-  return found ? HIDP_STATUS_SUCCESS : rc;
+  return found ? HIDP_STATUS_SUCCESS : failure;
 }
 
-bool ViperDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const char*& detail) {
+// A second joystick collection on the same base can be input-only.
+bool ThrottleInterface(HANDLE raw, const FlightStickModel& model) {
+  UINT size = 0;
+  if (GetRawInputDeviceInfoW(raw, RIDI_PREPARSEDDATA, nullptr, &size) == UINT(-1) || !size) return true;
+  std::vector<BYTE> buffer(size);
+  if (GetRawInputDeviceInfoW(raw, RIDI_PREPARSEDDATA, buffer.data(), &size) == UINT(-1)) return true;
+  auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(buffer.data());
+  HIDP_CAPS caps{};
+  return HidP_GetCaps(data, &caps) != HIDP_STATUS_SUCCESS ||
+      (model.outputSize(caps.OutputReportByteLength) && ValidateReport(model, HidP_Output, caps, data) == HIDP_STATUS_SUCCESS);
+}
+
+USHORT ThrottleDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const char*& detail) {
   wchar_t path[1024]{};
   UINT length = 1024;
-  if (GetRawInputDeviceInfoW(raw, RIDI_DEVICENAME, path, &length) == UINT(-1)) return false;
+  if (GetRawInputDeviceInfoW(raw, RIDI_DEVICENAME, path, &length) == UINT(-1)) return 0;
   const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
   HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, share, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
   const bool can_query = file != INVALID_HANDLE_VALUE;
   if (!can_query) file = CreateFileW(path, 0, share, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (file == INVALID_HANDLE_VALUE) { detail = " probe=open-failed"; return false; }
+  if (file == INVALID_HANDLE_VALUE) { detail = " probe=open-failed"; return 0; }
   HIDD_ATTRIBUTES attr{};
   attr.Size = sizeof(attr);
   PHIDP_PREPARSED_DATA data = nullptr;
@@ -131,18 +127,21 @@ bool ViperDevice(HANDLE raw, DWORD product, const FlightStickModel& model, const
   const bool supported = can_query && HidD_GetAttributes(file, &attr) &&
       attr.VendorID == model.vendor && attr.ProductID == product &&
       HidD_GetPreparsedData(file, &data) && HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS &&
-      MatchesUsage(model, caps.UsagePage, caps.Usage) && caps.OutputReportByteLength == model.report_size &&
+      model.acceptsUsage(caps.UsagePage, caps.Usage) && model.outputSize(caps.OutputReportByteLength) &&
       caps.InputReportByteLength >= 11 && caps.InputReportByteLength <= max_report_size &&
       ValidateReport(model, HidP_Output, caps, data) == HIDP_STATUS_SUCCESS &&
       ValidateReport(model, HidP_Input, caps, data) == HIDP_STATUS_SUCCESS;
   if (data) HidD_FreePreparsedData(data);
-  bool replied = false;
-  const bool detected = supported && QueryThrottle(file, model, caps.InputReportByteLength, replied);
-  const bool named = !detected && !replied && ViperGrip(file);
+  OrionGrip grip;
+  const auto detected = supported ? QueryThrottle(file, caps, grip) : 0;
+  wchar_t name[128]{};
+  const auto named = !grip.replied && HidD_GetProductString(file, name, sizeof(name) - sizeof(wchar_t))
+      ? OrionGripName(name) : 0;
   CloseHandle(file);
-  detail = detected ? " match=component-b965" : replied ? " probe=other-component" : named ? " match=product-name" :
+  detail = detected == 0xbe0f ? " match=component-be0f" : detected == 0xb965 ? " match=component-b965" : detected ? " match=components-b955-b954" :
+           grip.replied ? " probe=other-component" : named ? " match=product-name" :
            !can_query ? " probe=read-write-unavailable" : !supported ? " probe=unsupported-report" : " probe=no-reply";
-  return detected || named;
+  return detected ? detected : named;
 }
 
 std::string ReportDetails(HANDLE raw) {
@@ -194,11 +193,10 @@ std::string ReportDetails(HANDLE raw) {
   return result;
 }
 
-StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detailed = false) {
+StickScan FindSticks(bool probe_throttle, const ThrottleMatches& previous = {}, bool detailed = false) {
   StickScan result;
   auto& inventory = result.inventory;
   auto& found = result.devices;
-  auto& viper = result.viper;
   UINT count = 0;
   if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0) {
     inventory = " scan_error=" + std::to_string(GetLastError());
@@ -222,34 +220,53 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detaile
       collections.emplace_back(devices[i].hDevice, hid);
       continue;
     }
-    if (hid.usUsagePage != 1 || (hid.usUsage != 4 && hid.usUsage != 5)) continue;
-    const char* match = "unmatched";
+    if (hid.dwVendorId != 0x4098 && hid.usUsagePage != 2 &&
+        (hid.usUsagePage != 1 || (hid.usUsage != 4 && hid.usUsage != 5 && hid.usUsage != 8))) continue;
+    const char* match = hid.dwVendorId == 0x10f5 && hid.dwProductId == 0x7085 ? "flightdeck-throttle-detents-only" : "unmatched";
     const char* detail = "";
+    const auto raw = devices[i].hDevice;
+    USHORT part = 0;
+    ThrottleMatch probe;
     for (std::size_t j = 0; j < found.size(); ++j) {
       const auto& model = kFlightStickModels[j];
-      if (!MatchesUsage(model, hid.usUsagePage, hid.usUsage)) continue;
-      if (model.viperThrottle()) {
-        if (!probe_throttle || hid.dwVendorId != model.vendor) continue;
-        const auto raw = devices[i].hDevice;
-        if (raw == previous.raw && hid.dwProductId == previous.product && GetTickCount64() < previous.expires) {
-          viper = previous;
-          detail = previous.source;
-        } else {
-          if (!ViperDevice(raw, hid.dwProductId, model, detail)) continue;
-          viper = {raw, hid.dwProductId, detail, GetTickCount64() + 3000};
+      if (model.linuxDriver() && !model.neo()) continue;
+      if (hid.dwVendorId != model.vendor || !model.acceptsUsage(hid.usUsagePage, hid.usUsage)) continue;
+      if (!model.matches(hid.dwVendorId, hid.dwProductId)) {
+        if (!probe_throttle || !model.modular() || (model.orionGrip() && hid.dwProductId != 0xbea1)) continue;
+        if (!probe.raw) {
+          const auto now = GetTickCount64();
+          const auto cached = std::find_if(previous.begin(), previous.end(), [&](const auto& entry) {
+            return entry.raw == raw && entry.product == hid.dwProductId && now < entry.expires;
+          });
+          if (cached != previous.end()) {
+            probe = *cached;
+            detail = probe.source;
+            part = kFlightStickModels[cached - previous.begin()].part;
+          } else {
+            part = ThrottleDevice(raw, hid.dwProductId, model, detail);
+            probe = {raw, hid.dwProductId, detail, now + 3000};
+          }
         }
-      } else if (!model.matches(hid.dwVendorId, hid.dwProductId)) continue;
-      if (model.pxn()) {
+        if (part != model.part) continue;
+      }
+      if ((model.orionGrip() || model.navos() || (model.winwing() && model.throttle())) && !ThrottleInterface(raw, model)) {
+        match = "non-motor-interface";
+        break;
+      }
+      if (probe.raw) result.throttles[j] = probe;
+      if (model.combatThrottle() || model.pxn()) {
         wchar_t path[1024]{};
         UINT length = 1024;
         if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICENAME, path, &length) != UINT(-1)) {
+          CharUpperBuffW(path, std::size(path) - 1);
+          // SimAppPro treats &ColNN channels as virtual inputs, separate from the physical throttle.
+          if (model.combatThrottle() && wcsstr(path, L"&COL")) { match = "split-input"; break; }
           const auto* mi = wcsstr(path, L"&MI_");
-          if (!mi) mi = wcsstr(path, L"&mi_");
-          if (mi && wcsncmp(mi + 4, L"00", 2) != 0) continue;
+          if (model.pxn() && ((model.navos() && !mi) || (mi && wcsncmp(mi + 4, L"00", 2) != 0))) continue;
         }
       }
       match = model.id;
-      found[j] = found[j] ? INVALID_HANDLE_VALUE : devices[i].hDevice;
+      if (!model.mtp() || !found[j]) found[j] = found[j] ? INVALID_HANDLE_VALUE : raw;
       break;
     }
     if (inventory.size() < 2048) {
@@ -268,7 +285,7 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detaile
     };
     const auto model = std::find_if(std::begin(kFlightStickModels), std::end(kFlightStickModels),
         [&](const auto& m) { return m.matches(hid.dwVendorId, hid.dwProductId); });
-    if (model == std::end(kFlightStickModels) && !std::any_of(collections.begin(), collections.end(), controller)) continue;
+    if (hid.dwVendorId != 0x4098 && model == std::end(kFlightStickModels) && !std::any_of(collections.begin(), collections.end(), controller)) continue;
     if (inventory.size() >= 32768) { inventory += " truncated=1"; break; }
     char item[128];
     std::snprintf(item, sizeof(item), " hid={vid:pid=%04lx:%04lx revision=%lu page=%u usage=%u",
@@ -281,7 +298,9 @@ StickScan FindSticks(bool probe_throttle, ViperMatch previous = {}, bool detaile
       if (auto mi = wcsstr(path, L"&MI_")) inventory += " interface=" + std::to_string(wcstoul(mi + 4, nullptr, 16));
       if (auto col = wcsstr(path, L"&COL")) inventory += " collection=" + std::to_string(wcstoul(col + 4, nullptr, 16));
     }
-    if (model != std::end(kFlightStickModels) && !model->neo())
+    if (model != std::end(kFlightStickModels) && model->mtp()) inventory += " profile=moza-mtp transport=serial";
+    else if (hid.dwVendorId == 0x10f5 && hid.dwProductId == 0x7085) inventory += " profile=flightdeck-throttle-detents-only";
+    else if (model != std::end(kFlightStickModels) && !model->neo())
       inventory += std::string(" profile=") + model->id + " expected_output_bytes=" + std::to_string(model->report_size) +
                    " expected_output_id=" + std::to_string(model->report_id) + (model->originalVelocityOne() ? ",1" : "");
     inventory += ReportDetails(raw) + "}";
@@ -299,7 +318,58 @@ struct Output {
   BYTE report_id = 0;
 };
 
+Output OpenMtp(DeviceStatus& diagnostic) {
+  diagnostic = {"mtp-port-missing"};
+  auto list = SetupDiGetClassDevsW(&GUID_DEVCLASS_PORTS, nullptr, nullptr, DIGCF_PRESENT);
+  if (list == INVALID_HANDLE_VALUE) return {};
+  SP_DEVINFO_DATA info{};
+  info.cbSize = sizeof(info);
+  std::wstring path;
+  for (DWORD i = 0; SetupDiEnumDeviceInfo(list, i, &info); ++i) {
+    wchar_t instance[256]{}, port[32]{};
+    if (!SetupDiGetDeviceInstanceIdW(list, &info, instance, 256, nullptr) ||
+        _wcsnicmp(instance, L"USB\\VID_346E&PID_1100", 21) || (instance[21] != '&' && instance[21] != '\\')) continue;
+    HKEY key = SetupDiOpenDevRegKey(list, &info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE);
+    if (key == INVALID_HANDLE_VALUE) continue;
+    DWORD size = sizeof(port);
+    const auto rc = RegGetValueW(key, nullptr, L"PortName", RRF_RT_REG_SZ, nullptr, port, &size);
+    RegCloseKey(key);
+    if (rc || wcsncmp(port, L"COM", 3) || !port[3] || port[3+wcsspn(port+3,L"0123456789")]) continue;
+    if (!path.empty()) { diagnostic = {"ambiguous"}; path.clear(); break; }
+    path = std::wstring(L"\\\\.\\") + port;
+  }
+  SetupDiDestroyDeviceInfoList(list);
+  if (path.empty()) return {};
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+  if (file == INVALID_HANDLE_VALUE) { diagnostic = {"mtp-port-unavailable", GetLastError()}; return {}; }
+  DCB dcb{};
+  dcb.DCBlength = sizeof(dcb);
+  COMMTIMEOUTS timeout{MAXDWORD, 0, 0, 0, 25};
+  if (BuildCommDCBW(L"baud=115200 parity=N data=8 stop=1", &dcb) && SetCommState(file, &dcb) &&
+      SetCommTimeouts(file, &timeout) && WriteReport(file, kMtpIdentify, sizeof(kMtpIdentify))) {
+    BYTE data[512];
+    DWORD used = 0;
+    const auto deadline = GetTickCount64() + 120;
+    while (used < sizeof(data) && GetTickCount64() < deadline) {
+      OVERLAPPED pending{};
+      DWORD n = 0;
+      if (!ReadFile(file, data+used, sizeof(data)-used, &n, &pending)) {
+        if (GetLastError() != ERROR_IO_PENDING) break;
+        if (WaitForSingleObject(file, 25) != WAIT_OBJECT_0) CancelIoEx(file, &pending);
+        if (!GetOverlappedResult(file, &pending, &n, TRUE)) break;
+      }
+      used += n;
+      if (MtpIdentified(data, used)) { diagnostic = {"ready"}; return {file, 12}; }
+      Sleep(2);
+    }
+  }
+  diagnostic = {"mtp-no-t00-reply"};
+  CloseHandle(file);
+  return {};
+}
+
 Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnostic) {
+  if (model.mtp()) return OpenMtp(diagnostic);
   diagnostic = {"profile-mismatch"};
   wchar_t path[1024]{};
   UINT length = 1024;
@@ -310,7 +380,7 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   if (model.pxn()) {
     const auto* mi = wcsstr(path, L"&MI_");
     if (!mi) mi = wcsstr(path, L"&mi_");
-    if (mi && wcsncmp(mi + 4, L"00", 2) != 0) return {};
+    if ((model.navos() && !mi) || (mi && wcsncmp(mi + 4, L"00", 2) != 0)) return {};
   }
   HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
@@ -335,19 +405,19 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   PHIDP_PREPARSED_DATA data = nullptr;
   HIDP_CAPS caps{};
   Output out;
+  const auto& throttle = current.throttles[&model - kFlightStickModels];
   if (!HidD_GetAttributes(file, &attr))
     diagnostic = {"attributes-failed", GetLastError()};
-  else if (!(model.viperThrottle() ? attr.VendorID == model.vendor && raw == current.viper.raw && attr.ProductID == current.viper.product
+  else if (!(throttle.raw ? attr.VendorID == model.vendor && raw == throttle.raw && attr.ProductID == throttle.product
                                    : model.matches(attr.VendorID, attr.ProductID)))
     diagnostic = {"identity-mismatch"};
   else if (!HidD_GetPreparsedData(file, &data))
     diagnostic = {"preparsed-data-failed", GetLastError()};
   else if (const auto rc = HidP_GetCaps(data, &caps); rc != HIDP_STATUS_SUCCESS)
     diagnostic = {"caps-failed", static_cast<DWORD>(rc)};
-  else if (!MatchesUsage(model, caps.UsagePage, caps.Usage))
+  else if (!model.acceptsUsage(caps.UsagePage, caps.Usage))
     diagnostic = {"usage-mismatch"};
-  else if (caps.OutputReportByteLength != model.report_size &&
-           !(model.part == 0xb910 && caps.OutputReportByteLength == 14))
+  else if (!model.outputSize(caps.OutputReportByteLength))
     diagnostic = {"output-length-mismatch"};
   else if (model.turtleBeach()) {
     HIDP_VALUE_CAPS values[2]{};
@@ -384,39 +454,9 @@ bool WriteReport(HANDLE file, const BYTE* report, DWORD report_size) noexcept {
 }
 
 bool WriteMotors(Output out, const FlightStickModel& model, BYTE base, BYTE grip) noexcept {
-  const auto file = out.file;
-  if (model.winwing()) {
-    auto send = [&](USHORT part, BYTE index, BYTE strength) {
-      BYTE report[64]{model.report_id, LOBYTE(part), HIBYTE(part), 0, 0, 3, 0x49, index, strength};
-      return WriteReport(file, report, out.length);
-    };
-    if (model.single()) return send(model.part, model.motor_index, grip);
-    const bool left = send(model.part, model.part == 0xb910 ? 14 : 0, base);
-    return send(model.right_part, model.right_part == 0xb910 ? 16 : 0, grip) && left;
-  }
-  if (model.vendor == 0x0079) {
-    if (grip < 16) {
-      BYTE stop[8]{0, 0xf3};
-      return WriteReport(file, stop, sizeof(stop));
-    }
-    BYTE levels[8]{0, 0x51, 0, grip, 0, grip};
-    BYTE apply[8]{0, 0xfa, 0xfe};
-    return WriteReport(file, levels, sizeof(levels)) && WriteReport(file, apply, sizeof(apply));
-  }
-  if (model.pxn()) {
-    BYTE report[8]{0, 5, 1, grip, grip};
-    return WriteReport(file, report, sizeof(report));
-  }
-  if (model.single()) {
-    BYTE report[63]{out.report_id, 0xb1, 0x0a, 0, grip};
-    report[5] = grip ? 150 : 0;
-    return WriteReport(file, report, sizeof(report));
-  }
-  BYTE report[max_report_size]{out.report_id, 0x21, 1, base};
-  const bool first = WriteReport(file, report, model.report_size);
-  report[2] = 2;
-  report[3] = grip;
-  return WriteReport(file, report, model.report_size) && first;
+  return WriteStickMotors(model, out.report_id, base, grip, [&](const BYTE* report, BYTE) {
+    return WriteReport(out.file, report, out.length);
+  });
 }
 
 // A two-report HID write may take longer than the entire control tick.
@@ -504,7 +544,7 @@ bool TestDevice(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagnos
   if (out.file == INVALID_HANDLE_VALUE) return false;
   auto pulse = [&](BYTE first, BYTE second) {
     const auto duration = motor >= 0 ? kMotorPulseMs : model.winwing() ? 240u : 250u;
-    const bool refresh = model.winwing() || (motor >= 0 && model.single());
+    const bool refresh = model.winwing() || model.mtp() || (motor >= 0 && model.single());
     const auto end = GetTickCount64() + duration;
     do {
       if (!WriteMotors(out, model, first, second)) return false;
@@ -549,7 +589,7 @@ std::array<bool, std::size(kFlightStickModels)> FlightStickAvailability() {
 
 bool FlightStickTest(const FlightStickModel& selected, int motor, float gain) {
   status = {};
-  current = FindSticks(selected.viperThrottle() || &selected == &kWinwingAll);
+  current = FindSticks(selected.modular() || &selected == &kWinwingAll);
   const auto& devices = current.devices;
   bool any = false;
   for (std::size_t i = 0; i < devices.size(); ++i) {
@@ -633,12 +673,24 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
   }
   if (!pending_scan.valid() && now >= next_scan) {
     next_scan = now + 1000;
-    const auto* throttle = FlightStickForId(kViperThrottleId);
-    const bool probe = config.sticks[throttle - kFlightStickModels].enabled &&
-        (routing::enabled.load() ? routing::plan.Find(throttle->id) >= 0 : Selected(selected, *throttle));
+    const bool probe = std::any_of(std::begin(kFlightStickModels), std::end(kFlightStickModels), [&](const auto& model) {
+      return model.modular() && config.sticks[&model - kFlightStickModels].enabled &&
+          (routing::enabled.load() ? routing::plan.Find(model.id) >= 0 : Selected(selected, model));
+    });
     {
       // Only this task owns the query handles and buffers. Never wait for USB on the control worker.
-      std::packaged_task<StickScan()> task([probe, previous = current.viper] { return FindSticks(probe, previous); });
+      const auto* mtp = FlightStickForId("moza-mtp");
+      const auto slot = mtp - kFlightStickModels;
+      const bool connect_mtp = !sticks[slot].active && config.sticks[slot].enabled &&
+          (routing::enabled.load() ? routing::plan.Find(mtp->id) >= 0 : &selected == mtp);
+      std::packaged_task<StickScan()> task([probe, previous = current.throttles, connect_mtp, slot] {
+        auto scan = FindSticks(probe, previous);
+        if (connect_mtp && scan.devices[slot] && scan.devices[slot] != INVALID_HANDLE_VALUE) {
+          const auto port = OpenMtp(scan.mtp_status);
+          if (port.file != INVALID_HANDLE_VALUE) scan.mtp.reset(port.file);
+        }
+        return scan;
+      });
       pending_scan = task.get_future();
       discard_scan = false;
       try { std::thread(std::move(task)).detach(); }
@@ -660,7 +712,8 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
   for (std::size_t i = 0; i < std::size(sticks); ++i) {
     const auto& model = kFlightStickModels[i];
     const bool multi = routing::enabled.load();
-    if (multi ? routing::plan.Find(model.id) < 0 : !Selected(selected, model)) continue;
+    const int route_index=multi ? routing::plan.Find(model.id) : -1;
+    if (multi ? route_index<0 : !Selected(selected, model)) continue;
     const auto& profile = config.sticks[i];
     auto& state = sticks[i];
     if (!profile.enabled || (!enabled && sample != &model)) {
@@ -668,12 +721,12 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       if (state.raw) state.Stop(model);
       continue;
     }
-    if (model.viperThrottle() && current.viper.raw && (scan || state.active)) {
+    if (const auto& throttle = current.throttles[i]; throttle.raw && (scan || state.active)) {
       const auto same_device = [&](std::string_view id) {
         std::uint16_t vendor{}, product{};
-        return ExtractControllerVidPid(id, vendor, product) && vendor == model.vendor && product == current.viper.product;
+        return ExtractControllerVidPid(id, vendor, product) && vendor == model.vendor && product == throttle.product;
       };
-      bool conflict = LOWORD(di_product) == model.vendor && HIWORD(di_product) == current.viper.product;
+      bool conflict = LOWORD(di_product) == model.vendor && HIWORD(di_product) == throttle.product;
       if (multi && scan) {
         for (unsigned row = 0; row < routing::plan.count; ++row)
           conflict |= same_device(routing::plan.rows[row].id);
@@ -692,7 +745,10 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       state.raw = raw;
       if (raw && !state.active) {
         if (model.neo()) status[i] = {HotasNeoStart() ? "sdk-waiting" : "sdk-unavailable"};
-        else state.out = OpenStick(model, raw, status[i]);
+        else if (model.mtp()) {
+          status[i] = current.mtp_status;
+          if (current.mtp) state.out = {current.mtp.release(), model.report_size};
+        } else state.out = OpenStick(model, raw, status[i]);
       }
     }
     if (model.neo()) {
@@ -722,12 +778,12 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     const bool silence=(muted || routing::paused) && sample!=&model;
     const bool flush=silence && !state.silenced;
     state.silenced=silence;
-    const auto source = silence ? HapticFrame{} : multi ? routing::For(model.id) : frame;
+    const auto base_source=silence ? HapticFrame{} : multi ? routing::motor_frames[route_index][0] : frame;
+    const auto grip_source=multi && !silence && !model.single() ? routing::motor_frames[route_index][1] : base_source;
     auto& levels = state.levels;
     const bool running = HapticNonzero(levels);
     state.limiter.SetConfig(config.comfort);
-    const HapticFrame translated{model.single() ? 0.0f : TranslateStickMotor(profile.base, source, levels.low, elapsed),
-                                 TranslateStickMotor(profile.grip, source, levels.high, elapsed)};
+    const auto translated = TranslateStickFrame(model, profile, base_source, grip_source, levels, elapsed);
     // The mixer already limits added effects separately when native output is exempt.
     levels = config.comfort.apply_to_native ? state.limiter.Apply({}, translated, now) : translated;
     if (flush || running || HapticNonzero(levels) || sample == &model || state.sampling) {
@@ -741,12 +797,12 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
       const auto encode=[scale](float v) { return static_cast<BYTE>(v>0 ? std::max(1.f,v*scale) : 0.f); };
       const BYTE a=encode(base);
       BYTE b=encode(grip);
-      if (model.vendor==0x0079 && b && b<16 && profile.grip.maximum>=16.f/255 &&
+      if (model.dragonRise() && b && b<16 && profile.grip.maximum>=16.f/255 &&
           (!config.comfort.enabled || config.comfort.peak_ceiling>=16.f/255) && !state.sampling) b=16;
       const bool sent=!model.neo() || HotasNeoWrite(grip);
       if (state.writer) state.writer->Send(a,b,muted || routing::paused || state.sampling);
       if (routing::trace.enabled)
-        routing::trace.sticks[i]={source,a,b,sent};
+        routing::trace.sticks[i]={HapticMaximum(base_source,grip_source),a,b,sent};
       if (!sent) {
         status[i] = {"write-failed", model.neo() ? ERROR_WRITE_FAULT : GetLastError()};
         state.Stop(model);
@@ -755,8 +811,8 @@ bool FlightStickPoll(const FlightStickModel& selected, bool enabled, const Hapti
     }
     connected = true;
   }
-  const char* output = routing::enabled.load() ? "multi" : selected.winwing() ? "winwing-hid" : selected.pxn() ? "pxn-hid" :
-                       selected.neo() ? "thrustmaster-sdk" : "velocityone-hid";
+  const char* output = routing::enabled.load() ? "multi" : selected.winwing() ? "winwing-hid" : selected.product == 0x3331 ? "speedlink-hid" : selected.pxn() ? "pxn-hid" :
+                       selected.neo() ? "thrustmaster-sdk" : selected.mtp() ? "moza-serial" : "velocityone-hid";
   if (connected && !FlightStickRoute()) {
     AcquireSRWLockExclusive(&frame_lock);
     published = 0;

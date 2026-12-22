@@ -718,6 +718,9 @@ int main() {
   // --- Incoming Cargo Manifest Scan & Manifest Scan Neutraliser (Law & Disorder 4.5.0.0 / 337337) ---
   {
     OnFootHaptics engine; engine.SetActive(true);
+    OnFootCategoryScales enabled{};
+    enabled.manifest_scanner = 1.0f;
+    engine.SetScales(enabled);
     Registered(engine,710);
     Registered(engine,711); Parameter(engine,711,1497268741,0,100);  // explicitly non-player
     // 1. Start loop + progress scaling via scan_progress (4228846508)
@@ -776,11 +779,9 @@ int main() {
     Frame(engine.Sample(42120),{},"docked-in-ship guard suppresses ManifestScan");
     // 8. Independent [Space] ManifestScanner category scale
     State(engine,odyssey::kStPlayerLocation,odyssey::kStOutsideStation,43000);
-    OnFootCategoryScales muted{};
-    muted.manifest_scanner = 0.0f;
-    engine.SetScales(muted);
+    engine.SetScales({});
     Post(engine,710,odyssey::kEvManifestScanLoop,43100);
-    Frame(engine.Sample(43120),{},"ManifestScanner=0 mutes ManifestScan haptics");
+    Frame(engine.Sample(43120),{},"ManifestScan haptics are muted by default");
   }
 
   // --- SRV Shields (BreakShield_srv native exclusion + Reform/TurnOff) & Limpets + Ship-Size Hull Scaling ---
@@ -1548,6 +1549,9 @@ int main() {
     Frame(reg.Sample(8600), {}, "Rhino Mining Rig spawn settles cleanly");
 
     // 3. ManifestScan: 0.0 scan_progress does NOT renew 30 s watchdog when in-range (not stalled out-of-range)
+    OnFootCategoryScales scan{};
+    scan.manifest_scanner = 1.0f;
+    reg.SetScales(scan);
     Post(reg, srv, odyssey::kEvManifestScanLoop, 10000);
     Parameter(reg, srv, odyssey::kRtpcManifestScanProgress, 0.0f, 25000);
     Parameter(reg, srv, odyssey::kRtpcManifestScanProgress, 0.0f, 39500);

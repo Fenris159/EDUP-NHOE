@@ -85,18 +85,29 @@ ControllerTestResult test_controller(const fs::path&, std::string_view, std::str
     }
     if (edtrace::IsLinuxControllerId(target) && edtrace::FlightStickForId(target)) {
         edtrace::LinuxUrsaOutput stick;
-        if (!stick.Select(target)) throw std::runtime_error("Check the WINWING connection and USB hidraw write access.");
-        if (motor > 0) throw std::runtime_error("This stick has one grip motor.");
+        if (!stick.Select(target)) {
+            const auto& model = *edtrace::FlightStickForId(target);
+            throw std::runtime_error(model.mtp() ? "Check the MTP USB serial port and close any other app using it."
+                : model.linuxDriver() ? "Check USB input permissions and driver rumble support."
+                : "Check the flight control connection and USB hidraw access.");
+        }
+        const auto mask = stick.MotorMask();
+        if (motor >= 0 && (motor > 1 || !(mask & (1u << motor)))) throw std::runtime_error("This motor is unavailable.");
         const auto duration = motor < 0 ? 240u : edtrace::kMotorPulseMs;
-        const auto start = SDL_GetTicks();
-        do {
-            if (!stick.Apply({edtrace::HapticUnit(gain) * (motor < 0 ? 110.f / 255.f : 1.f)}, duration))
-                throw std::runtime_error("The WINWING grip rejected the vibration test.");
-            SDL_Delay(20);
-        } while (SDL_GetTicks()-start < duration);
-        if (!stick.Apply({}, 0)) throw std::runtime_error("Could not stop the WINWING vibration test.");
-        log_devices("test-sent id=" + target + " motor_mask=1", versions);
-        return {std::move(target), 1};
+        const float level = edtrace::HapticUnit(gain) * (motor < 0 ? 110.f / 255.f : 1.f);
+        for (int i = 0; i < 2; ++i) {
+            if (!(mask & (1u << i)) || (motor >= 0 && motor != i)) continue;
+            if (i && motor < 0) SDL_Delay(200);
+            const auto start = SDL_GetTicks();
+            do {
+                if (!stick.Apply({i ? 0.f : level, i ? level : 0.f}, duration))
+                    throw std::runtime_error("The flight control rejected the vibration test.");
+                SDL_Delay(20);
+            } while (SDL_GetTicks()-start < duration);
+            if (!stick.Apply({}, 0)) throw std::runtime_error("Could not stop the flight control vibration test.");
+        }
+        log_devices("test-sent id=" + target + " motor_mask=" + std::to_string(mask), versions);
+        return {std::move(target), mask};
     }
     edtrace::SdlOutput output;
     if (!output.Select(target)) throw std::runtime_error("The selected controller is unavailable. Refresh the list.");

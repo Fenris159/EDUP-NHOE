@@ -471,9 +471,9 @@ void TestShippedTemplateFile(const char* path) {
   Check(data.find("[Proxy]\r\nChainDll=none\r\n") != std::string::npos &&
             std::strcmp(cfg.proxy_chain_dll.data(), "none") == 0,
         "shipped INI sets [Proxy] ChainDll=none with CRLF");
-  Check(data.find("ManifestScanner=100\r\n") != std::string::npos &&
-        Near(cfg.onfoot_scales.manifest_scanner, 1.0f),
-        "shipped INI sets [Space] ManifestScanner=100 with CRLF");
+  Check(data.find("ManifestScanner=0\r\n") != std::string::npos &&
+        Near(cfg.onfoot_scales.manifest_scanner, 0.0f),
+        "shipped INI sets [Space] ManifestScanner=0 with CRLF");
   Check(data.find("FlightDynamics=100\r\n") != std::string::npos &&
         Near(cfg.onfoot_scales.flight_dynamics, 1.0f),
         "shipped INI sets [Space] FlightDynamics=100 with CRLF");

@@ -21,7 +21,7 @@ class ScoHaptics {
   void SetScales(const ScoCategoryScales& scales) noexcept { scales_ = scales; }
   void Accept(const OnFootInput& input, bool permitted = true) noexcept;
   void Reset() noexcept;
-  HapticFrame Sample(std::uint64_t now) noexcept;
+  HapticFrame Sample(std::uint64_t now, HapticFrame* raw_frame = nullptr) noexcept;
 
  private:
   enum class Phase : std::uint8_t { Idle, Active, Disengaging };

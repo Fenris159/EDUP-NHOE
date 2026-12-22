@@ -1050,7 +1050,7 @@ HapticFrame ShipWeaponHaptics::SampleVoice(Actor& actor, std::uint64_t now, floa
                   low_gain, high_gain, trigger_gain);
 }
 
-HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending, SeatEffects* seat) noexcept {
+HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending, SeatEffects* seat, fx::Sources* sources) noexcept {
   if (!active_) return {};
   HapticFrame frame{};
   for (auto& actor : actors_) {
@@ -1065,8 +1065,14 @@ HapticFrame ShipWeaponHaptics::Sample(std::uint64_t now, PendingCall pending, Se
     const auto family = actor.voice.family;
     const auto voice = SampleVoice(actor, now, ship_size_, scales_);
     frame = HapticMaximum(frame, voice);
+    const bool weapon = family < ShipWeaponFamily::MiningLaser || family == ShipWeaponFamily::PointDefence;
+    if (sources) {
+      ShipWeaponCategoryScales raw{};
+      raw.hull_size_scaling=scales_.hull_size_scaling;
+      raw.trigger_strength=scales_.trigger_strength;
+      sources->Add(2,weapon ? fx::Weapons : fx::Equipment,voice,SampleVoice(actor,now,ship_size_,raw));
+    }
     if (seat) {
-      const bool weapon = family < ShipWeaponFamily::MiningLaser || family == ShipWeaponFamily::PointDefence;
       auto& level = weapon ? seat->weapons : seat->equipment;
       level = std::max(level,HapticUnit(std::max(voice.low,voice.high)*1.6f));
     }

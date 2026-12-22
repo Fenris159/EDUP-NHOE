@@ -9,9 +9,32 @@ struct FeedbackRoute {
   char id[kControllerIdCapacity]{};
   // Ship, SRV, foot, native mix, movement, weapons, impacts, other.
   int gain[8]{100,100,100,100,100,100,100,100};
+  fx::Overrides effects{};
+  MotorBanks<4> motors{};
+  int master=100;
+  bool owns_levels=false;
+
+  bool ParseLevels(std::string_view text) {
+    if (text.front()=='v' || text.front()=='t') {
+      owns_levels=text.front()=='t';
+      const auto end=text.find(',');
+      const auto r=std::from_chars(text.data()+1,text.data()+text.size(),master);
+      if (r.ec!=std::errc{} || r.ptr!=text.data()+text.substr(0,end).size() || master<0 || master>100) return false;
+      if (end==text.npos) return true;
+      text.remove_prefix(end+1);
+    }
+    if (text.substr(0,2)=="fx") {
+      const auto split=text.find(",m");
+      if (!effects.Parse(text.substr(0,split))) return false;
+      if (split==text.npos) return true;
+      text.remove_prefix(split+1);
+    }
+    return ParseMix(text,motors);
+  }
 };
 
 struct FeedbackRoutes {
+  constexpr FeedbackRoutes() noexcept {}
   static constexpr unsigned capacity = 16;
   FeedbackRoute rows[capacity]{};
   unsigned count = 0;
@@ -21,6 +44,20 @@ struct FeedbackRoutes {
   }
   bool NeedsNativeHid() const {
     for (unsigned i = 0; i < count; ++i) if (NeedsNativeHid(rows[i].id)) return true;
+    return false;
+  }
+  static bool NeedsExpandedProfiles(std::string_view id) {
+    const auto* model = FlightStickForId(id);
+    if (!model) return false;
+    if (IsLinuxControllerId(id)) return !model->ursaMinorStick();
+    return model->combatThrottle() || model->mtp() || model->navos() || model->product == 0x3331 ||
+           model->product == 0xbeaa || model->part == 0xbe0f || model->part == 0xbf03 || model->part == 0xb955;
+  }
+  bool NeedsExpandedProfiles() const {
+    for (unsigned i = 0; i < count; ++i) {
+      const auto& row = rows[i];
+      if (NeedsExpandedProfiles(row.id) || row.owns_levels || row.master != 100 || row.effects.active() || !EncodeMix(row.motors).empty()) return true;
+    }
     return false;
   }
   int Find(std::string_view id) const {
@@ -77,7 +114,7 @@ struct FeedbackRoutes {
         if (value.ec != std::errc{} || value.ptr != item.data()+stop || v < 0 || v > 100) { count = 0; return false; }
         item.remove_prefix(stop + (stop < item.size()));
       }
-      if (!item.empty()) { count = 0; return false; }
+      if (!item.empty() && !rows[count-1].ParseLevels(item)) { count = 0; return false; }
       if (pos == text.npos) return true;
       text.remove_prefix(pos+1);
     }
@@ -88,6 +125,10 @@ struct FeedbackRoutes {
       text += '|';
       text += rows[i].id;
       for (int v : rows[i].gain) text += ',' + std::to_string(v);
+      if (rows[i].owns_levels || rows[i].master!=100) text+=(rows[i].owns_levels ? ",t" : ",v")+std::to_string(rows[i].master);
+      if (rows[i].effects.active()) text += ',' + rows[i].effects.Encode();
+      const auto mix=EncodeMix(rows[i].motors);
+      if (!mix.empty()) text+=','+mix;
     }
     return text;
   }

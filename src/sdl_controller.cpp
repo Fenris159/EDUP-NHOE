@@ -210,7 +210,8 @@ void Enumerate(std::string_view wanted, Visit visit) {
   for (int i = 0; i < count; ++i) {
     if (!Sdl().Mapped(i)) continue;
     const auto vendor = Sdl().DeviceVendor(i), product = Sdl().DeviceProduct(i);
-    if (vendor == 0x4098 && product >= 0xbc27 && product <= 0xbc2c) continue;
+    if (vendor == 0x4098 && std::any_of(std::begin(kFlightStickModels), std::end(kFlightStickModels),
+        [&](const auto& model) { return model.matches(vendor, product); })) continue;
     const auto kernel = HostIdentity(i);
     auto id = Id(vendor, product, kernel.primary, legacy_address);
     const auto previous = Id(vendor, product, kernel.previous, legacy_address);

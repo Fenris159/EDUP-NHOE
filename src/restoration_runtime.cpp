@@ -923,7 +923,13 @@ DWORD WINAPI Run(void*) noexcept {
       for (unsigned i=0;i<routing::plan.count;++i) {
         auto& row=routing::plan.rows[i];
         const int match=config.routes.Find(row.id);
-        if (match>=0) std::copy_n(config.routes.rows[match].gain,8,row.gain);
+        if (match>=0) {
+          std::copy_n(config.routes.rows[match].gain,8,row.gain);
+          row.effects=config.routes.rows[match].effects;
+          row.motors=config.routes.rows[match].motors;
+          row.master=config.routes.rows[match].master;
+          row.owns_levels=config.routes.rows[match].owns_levels;
+        }
       }
       if (!seats_active) return;
       const auto updated=seat::ParseOutputs(config.seat_profile);
@@ -964,10 +970,19 @@ DWORD WINAPI Run(void*) noexcept {
     const auto reload_motor_tuning = [&]() {
 #ifdef ED_VR_HAPTICS_MIRROR
       routing::vr_enabled = read_ini_percent(L"VR",L"EnableHaptics",1)!=0;
+      wchar_t encoded[512]{};
+      const auto n=GetPrivateProfileStringW(L"VR",L"HandMix",L"",encoded,std::size(encoded),nhoe_config.c_str());
+      MotorBanks<4> hands{};
+      const bool custom=routing::vr_enabled && n && n<std::size(encoded)-1 && ParseMix(std::string(encoded,encoded+n),hands);
+      routing::vr_mix=custom ? hands : MotorBanks<4>{};
+      routing::vr_filtered=false;
+      for (const auto& bank:routing::vr_mix)
+        routing::vr_filtered |= bank[0].filtered() || bank[1].filtered();
+      routing::vr_custom=custom;
       routing::SetVrActivity(read_ini_percent(L"VR",L"Ship",100),read_ini_percent(L"VR",L"Srv",100),
                              read_ini_percent(L"VR",L"OnFoot",100));
 #endif
-      routing::track_motors.store(!routing::VrActivityDefault(), std::memory_order_relaxed);
+      routing::track_motors.store(routing::vr_custom || !routing::VrActivityDefault(), std::memory_order_relaxed);
       if (!multi && (controller_id == "auto" || SteamMotorMask(controller_id) || IsGameInputRumbleId(controller_id) || IsLinuxControllerId(controller_id))) {
         const auto section = L"Gamepad." + std::wstring(controller_id.begin(), controller_id.end());
         MotorLevels levels;
@@ -979,16 +994,22 @@ DWORD WINAPI Run(void*) noexcept {
       if (multi) {
         for (unsigned i = 0; i < routing::plan.count; ++i) {
           const std::string_view id(routing::plan.rows[i].id);
+          if (routing::plan.rows[i].owns_levels) {
+            routing::route_levels[i]={};
+            continue;
+          }
           if (const auto* stick = FlightStickForId(id); stick && IsLinuxControllerId(id)) {
             const std::string_view section(stick->section);
-            load_levels(routing::route_levels[i], std::wstring(section.begin(), section.end()), 1);
+            load_levels(routing::route_levels[i], std::wstring(section.begin(), section.end()), stick->single() ? 1 : 2);
           } else if (SteamMotorMask(id) || IsGameInputRumbleId(id) || IsLinuxControllerId(id))
             load_levels(routing::route_levels[i], L"Gamepad." + std::wstring(id.begin(), id.end()), 4);
         }
       }
       for (unsigned i = 0; i < std::size(kFlightStickModels); ++i) {
         const auto& model = kFlightStickModels[i];
-        if (multi ? routing::plan.Find(model.id) >= 0 :
+        const int route = routing::plan.Find(model.id);
+        if (multi && route>=0 && routing::plan.rows[route].owns_levels) routing::stick_levels[i]={};
+        else if (multi ? route>=0 :
             flight_stick == &model || (flight_stick == &kWinwingAll && model.winwing())) {
           std::string_view section(model.section);
           load_levels(routing::stick_levels[i], std::wstring(section.begin(), section.end()), model.single() ? 1 : 2);
@@ -1094,7 +1115,7 @@ DWORD WINAPI Run(void*) noexcept {
     VrOutputStart(GetPrivateProfileIntW(L"VR",L"Enabled",1,(directory+L"\\ed-vr-haptics.ini").c_str())==1);
     if (VrOutputGetStats().enabled) GameInputOutputSetVrFocusQuery(&VrSessionFocused);
 #endif
-    const bool feedback_requested = config.AnyOnFootEngineEnabled() || routing::seat_enabled;
+    const bool feedback_requested = config.AnyOnFootEngineEnabled() || routing::seat_enabled || routing::HasOverrides();
     const bool ship_requested = config.ship_combat_enabled;
     const bool sco_requested = config.sco_enabled;
     const bool supplemental_requested = config.AnySupplementalEnabled();
@@ -1103,8 +1124,8 @@ DWORD WINAPI Run(void*) noexcept {
     unsigned event_bridge_retry_ticks = 0;
     capture_claim = ClaimCaptureRequest(onfoot_marker.c_str());
     bool feedback_allowed = feedback_requested;
-    bool ship_allowed = ship_requested;
-    bool sco_allowed = sco_requested;
+    bool ship_allowed = ship_requested || routing::HasOverrides();
+    bool sco_allowed = sco_requested || routing::HasOverrides();
     const char* active_sha_cstr = exe_sha256.empty() ? nullptr : exe_sha256.c_str();
     const bool wwise_sources_requested = config_stamp.exists || multi || routing::track_motors.load(std::memory_order_relaxed) || routing::seat_enabled || supplemental_requested || telemetry_requested;
     // Start event sources/recorder BEFORE StartAuthoredTriggerTrace so
@@ -1324,8 +1345,12 @@ DWORD WINAPI Run(void*) noexcept {
         }
       }
       if (!(control_ticks%5)) meter.Publish(config_stamp.tag);
+      if (multi || routing::vr_custom)
+        XInputOutputMixRoutes(route_ready && haptic_focused, multi ? ffb_mirror_id : std::string_view{}, multi_di);
+#ifdef ED_VR_HAPTICS_MIRROR
+      VrOutputUpdateHands();
+#endif
       if (multi) {
-        XInputOutputMixRoutes(route_ready && haptic_focused, ffb_mirror_id, multi_di);
         if (linux_multi) {
           multi_pads = PollLinuxRoutes(directory,seat_focused && !routing::paused,config);
         } else {
@@ -1356,7 +1381,7 @@ DWORD WINAPI Run(void*) noexcept {
             if (!multi) XInputOutputRefreshSteam(nullptr);
             steam[i].Apply(routing::pulse.Pad(mask),100);
           } else if (multi) {
-            if (mask) steam[i].Apply(routing::PadOutput(routing::For(id),mask,routing::route_levels[i]), active ? 100 : 0);
+            if (mask) steam[i].Apply(routing::RoutePad(i,mask), active ? 100 : 0);
           } else {
             XInputOutputRefreshSteam(active ? &steam[i] : nullptr);
             if (mask && !active) steam[i].Apply({},0);
@@ -1376,8 +1401,8 @@ DWORD WINAPI Run(void*) noexcept {
         if (reload_status == ConfigLoadStatus::Loaded || reload_status == ConfigLoadStatus::Missing) {
           ApplyNativeConfig(config);
 #ifndef ED_CROSSOVER_COMPAT
-          reload_motor_tuning();
           reload_outputs(wwise_sources_active);
+          reload_motor_tuning();
 #endif
           sync_trigger_routing(config.trigger_handedness, false);
           if (targets.wwise_events_ready && config.comfort.mute_menu_cameras) {
@@ -1394,9 +1419,9 @@ DWORD WINAPI Run(void*) noexcept {
           } else if (targets.wwise_events_ready) OnFootEventTraceSetCameraMuteEnabled(false);
           if (wwise_sources_active) {
             ApplyHapticsConfig(config);
-            feedback_allowed = config.AnyOnFootEngineEnabled() || routing::seat_enabled;
-            ship_allowed = config.ship_combat_enabled;
-            sco_allowed = config.sco_enabled;
+            feedback_allowed = config.AnyOnFootEngineEnabled() || routing::seat_enabled || routing::HasOverrides();
+            ship_allowed = config.ship_combat_enabled || routing::HasOverrides();
+            sco_allowed = config.sco_enabled || routing::HasOverrides();
           }
           if (config.telemetry_publish_events != telemetry_requested) {
             if (config.telemetry_publish_events) {

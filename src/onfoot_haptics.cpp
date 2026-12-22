@@ -2794,14 +2794,14 @@ void OnFootHaptics::Accept(const OnFootInput& input, bool effects_permitted) noe
   if (Cue(now, group)) { PulseFor(input.object, now, duration, value, attack, plateau, aspect); ++stats_.accepted; }
 }
 
-HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, SeatEffects* seat) noexcept {
+HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, SeatEffects* seat, fx::Sources* sources) noexcept {
   if (!active_) return {};
   // The loop deadline retires the final axis. Only expire individual axes while others are live.
   if (now < ActiveSrvThrustersUntil()) ExpireSrvThrusters(now);
   HapticFrame result{};
-  const auto add = [&](Aspect aspect, HapticFrame frame) {
+  const auto add = [&](Aspect aspect, HapticFrame frame, HapticFrame raw) {
     result = HapticMaximum(result, frame);
-    if (!categories) return;
+    if (!categories && !sources) return;
     unsigned group = 3;
     if ((aspect >= Aspect::Footsteps && aspect <= Aspect::Turbolift) || aspect == Aspect::SrvThrusters ||
         aspect == Aspect::FsdSupercharge) group = 0;
@@ -2809,7 +2809,17 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
         (aspect >= Aspect::ScarabTurret && aspect <= Aspect::ScorpionMissile)) group = 1;
     if ((aspect >= Aspect::NearbyExplosions && aspect <= Aspect::HitConfirmations) ||
         aspect == Aspect::SrvShields || aspect == Aspect::ShipShieldImpacts) group = 2;
-    categories[group] = HapticMaximum(categories[group], frame);
+    if (categories) categories[group] = HapticMaximum(categories[group], frame);
+    if (!sources || (aspect==Aspect::ManifestScanner && scales_.manifest_scanner==0.0f)) return;
+    auto kind = group==0 ? fx::Movement : group==1 ? fx::Weapons : fx::Other;
+    if (aspect==Aspect::Landings || aspect==Aspect::HardLandings) kind=fx::Landing;
+    else if (aspect==Aspect::FsdSupercharge) kind=fx::Travel;
+    else if (aspect==Aspect::ShipShieldImpacts || aspect==Aspect::SrvShields || aspect==Aspect::SuitShields) kind=fx::Shields;
+    else if (aspect==Aspect::IncomingDamage) kind=fx::Damage;
+    else if ((aspect>=Aspect::ArcCutter && aspect<=Aspect::EBreach) ||
+             (aspect>=Aspect::SurfaceScannerDSS && aspect<=Aspect::LimpetContact) ||
+             aspect==Aspect::FuelScooping || aspect==Aspect::SrvCargoScoop || aspect==Aspect::RhinoMiningRig) kind=fx::Equipment;
+    sources->Add(group+1,kind,frame,raw);
   };
   for (auto& pulse : pulses_) {
     if (pulse.end <= now) { pulse = {}; continue; }
@@ -2837,18 +2847,20 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
         if (pulse.aspect == Aspect::ScarabTurret || pulse.aspect == Aspect::ScorpionTurret ||
             pulse.aspect == Aspect::ScorpionMissile)
           seat->turret = std::max(seat->turret, HapticUnit(level * 2.5f));
-        if (pulse.aspect == Aspect::SrvThrusters || pulse.aspect == Aspect::RhinoMiningRig ||
-            pulse.aspect == Aspect::SrvCargoScoop || pulse.aspect == Aspect::SrvShields ||
+        if (pulse.aspect == Aspect::SrvShields) seat->srv_shields=std::max(seat->srv_shields,level);
+        if (pulse.aspect == Aspect::RhinoMiningRig || pulse.aspect == Aspect::SrvCargoScoop)
+          seat->rig=std::max(seat->rig,level);
+        if (pulse.aspect == Aspect::SrvThrusters ||
             pulse.aspect == Aspect::ScorpionBoarding)
           seat->srv = std::max(seat->srv, level);
         if (pulse.aspect == Aspect::LimpetContact || pulse.aspect == Aspect::FuelScooping)
           seat->equipment = std::max(seat->equipment, level);
       }
       const float eff = EffectiveScale(pulse.aspect);
-      if (eff > 0.0f) {
+      if (eff > 0.0f || sources) {
         const auto frame = SwapTriggersIf(ScaleGain(pulse.peak, gain * eff),
                                           trigger_routing_.Swaps(pulse.trigger_slot));
-        add(pulse.aspect, frame);
+        add(pulse.aspect, frame, SwapTriggersIf(ScaleGain(pulse.peak,gain),trigger_routing_.Swaps(pulse.trigger_slot)));
       }
     }
   }
@@ -2856,10 +2868,10 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
     if (hold.object && now >= hold.deadline) { hold = {}; ++stats_.expired_holds; }
     if (hold.object) {
       const float eff = EffectiveScale(hold.aspect);
-      if (eff > 0.0f) {
+      if (eff > 0.0f || sources) {
         const auto frame = SwapTriggersIf(ScaleGain(hold.value, eff),
                                           trigger_routing_.Swaps(hold.trigger_slot));
-        add(hold.aspect, frame);
+        add(hold.aspect, frame, SwapTriggersIf(hold.value,trigger_routing_.Swaps(hold.trigger_slot)));
       }
     }
   }
@@ -2867,7 +2879,10 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
   for (auto& jetpack : jetpacks_) if (jetpack.object) {
     if (jetpack.stopping && now >= jetpack.cutoff && now - jetpack.cutoff >= 100) { jetpack = {}; continue; }
     if (now >= jetpack.deadline) { jetpack = {}; ++stats_.expired_holds; continue; }
-    if (jetpack_eff > 0.0f) add(Aspect::Jetpack, ScaleGain(JetpackValue(jetpack, now), jetpack_eff));
+    if (jetpack_eff > 0.0f || sources) {
+      const auto raw=JetpackValue(jetpack,now);
+      add(Aspect::Jetpack,ScaleGain(raw,jetpack_eff),raw);
+    }
   }
   for (auto& loop : loops_) if (loop.kind != LoopKind::None) {
     const std::uint64_t fade = loop.fade_ms ? loop.fade_ms : LoopFadeMs(loop.kind);
@@ -2883,22 +2898,26 @@ HapticFrame OnFootHaptics::Sample(std::uint64_t now, HapticFrame* categories, Se
     float* destination = nullptr;
     if (seat && loop.start >= seat->since) {
       switch (aspect) {
-        case Aspect::SrvThrusters: case Aspect::RhinoMiningRig:
-        case Aspect::ScorpionBoarding: destination = &seat->srv; break;
+        case Aspect::RhinoMiningRig: destination = &seat->rig; break;
+        case Aspect::SrvThrusters: case Aspect::ScorpionBoarding: destination = &seat->srv; break;
         case Aspect::FuelScooping: destination = &seat->equipment; break;
         case Aspect::FsdSupercharge: destination = &seat->travel; break;
         case Aspect::ShipShieldImpacts: destination = &seat->impacts; break;
         default: break;
       }
     }
-    if (eff > 0.0f || destination) {
+    if (eff > 0.0f || destination || sources) {
       const auto value = LoopValue(loop, now);
       if (destination) *destination = std::max(*destination,HapticUnit(std::max(value.low,value.high)));
-      if (eff <= 0.0f) continue;
+      if (eff <= 0.0f && !sources) continue;
       const auto frame = SwapTriggersIf(ScaleGain(value, eff),
                                         trigger_routing_.Swaps(LoopTriggerSlot(loop.kind)));
-      add(aspect, frame);
+      add(aspect, frame, SwapTriggersIf(value,trigger_routing_.Swaps(LoopTriggerSlot(loop.kind))));
     }
+  }
+  if (seat) {
+    seat->srv_motion=seat->srv;
+    seat->srv=std::max({seat->srv,seat->rig,seat->srv_shields});
   }
   return result;
 }

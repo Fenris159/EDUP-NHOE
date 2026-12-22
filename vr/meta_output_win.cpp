@@ -256,7 +256,7 @@ void MetaOutputPoll() noexcept {
   const bool selected=VrOutputReadFrame(static_cast<DWORD>(VrBackend::Meta),ready?TRUE:FALSE,&frame)!=FALSE;
   if(selected&&ready&&session) {
     contention_misses=0;
-    const auto hands=vrbridge::MapHands(frame.frame,.6f);
+    const auto hands=vrbridge::MapHands(frame.frame,.6f,frame.hand_flags);
     const bool zero=hands.left.amplitude==0&&hands.right.amplitude==0;
     if(zero&&!emitting) {
       was_owned=true; owned.store(true,std::memory_order_release);

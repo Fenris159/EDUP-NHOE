@@ -13,6 +13,7 @@ namespace edtrace {
 struct ControllerChoice {
   std::string id, name;
   unsigned motors;
+  std::uint16_t vendor = 0, product = 0;
 };
 
 inline constexpr std::size_t kControllerIdCapacity = 1024;
@@ -41,7 +42,7 @@ inline const FlightStickModel* FlightStickForId(std::string_view id) noexcept {
   const bool native_linux = ControllerHasPrefix(id, kLinuxControllerPrefix);
   if (native_linux) id.remove_prefix(kLinuxControllerPrefix.size());
   for (const auto& model : kFlightStickModels)
-    if ((!native_linux || model.ursaMinorStick()) && ControllerEqualsIgnoreCase(id, model.id)) return &model;
+    if ((native_linux ? model.linuxOutput() : (!model.linuxDriver() || model.neo())) && ControllerEqualsIgnoreCase(id, model.id)) return &model;
   return nullptr;
 }
 

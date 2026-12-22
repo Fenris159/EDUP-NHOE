@@ -13,6 +13,16 @@ inline float TranslateStickMotor(const MotorProfile& motor, HapticFrame frame, f
   return std::min(motor.maximum, std::max(motor.minimum, previous + alpha * (target - previous)));
 }
 
+inline HapticFrame TranslateStickFrame(const FlightStickModel& model, const FlightStickConfig& profile,
+                                       HapticFrame base, HapticFrame grip, HapticFrame previous, float elapsed) noexcept {
+  return {model.single() ? 0.f : TranslateStickMotor(profile.base, base, previous.low, elapsed),
+          TranslateStickMotor(profile.grip, grip, previous.high, elapsed)};
+}
+inline HapticFrame TranslateStickFrame(const FlightStickModel& model, const FlightStickConfig& profile,
+                                       HapticFrame source, HapticFrame previous, float elapsed) noexcept {
+  return TranslateStickFrame(model,profile,source,source,previous,elapsed);
+}
+
 std::array<bool, std::size(kFlightStickModels)> FlightStickAvailability();
 bool FlightStickTest(const FlightStickModel& model, int motor = -1, float gain = 1);
 void FlightStickPublish(HapticFrame frame) noexcept;

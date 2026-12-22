@@ -4,7 +4,9 @@
 
 **[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
-**New in [0.20.0](RELEASE.md)** — Short bursts of gunfire and impacts carry through more consistently across simultaneous devices. Feel the FSD charge and count down, [preview individual shaker effects](#tune-and-preview-shaker-effects) and [mute VR controllers](#fly-with-a-stick-and-walk-with-a-gamepad) without changing your other outputs.
+**New in [0.21.0](RELEASE.md)** — [Tune each motor by activity and effect](#fly-with-a-stick-and-walk-with-a-gamepad). Put engine rumble in your throttle, recoil in your stick and impacts in your seat. New flight profiles cover more Windows and Linux devices. VR users can tune each hand separately.
+
+**Upgrading from an installer older than 0.19.6?** [Download the new installer](https://github.com/Fenris159/EDUP-NHOE/releases/latest) manually once, then use **Installation → Update mod**. Older clients can leave the installer itself behind.
 
 ## Supported devices
 
@@ -27,19 +29,21 @@ On **Windows and Linux/Proton**, combine gamepads, flight controls, VR controlle
 
 ### Flight controls
 
-Windows supports the profiles below. Linux/Proton also supports the left and right **URSA MINOR 32, Fighter and Space** sticks.
+Select your model under **Controller**. **Automatic** selects a gamepad. Test each device separately before combining them. These profiles are experimental and we welcome [feedback on motor strength and timing](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose).
 
-Choose your model’s experimental profile under **Controller**. **Automatic** selects a gamepad. Feedback on motor balance and timing helps us fine-tune these profiles.
-
-| Hardware | Models with profiles | Before testing |
+| Hardware | Windows and Linux/Proton profiles | Before testing |
 | --- | --- | --- |
-| **Turtle Beach** | VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck Stick | Follow the [PC mode and Flight Hangar guide](docs/TURTLE-BEACH.md). The original stick and Flightdeck Stick have separate base and grip levels. |
-| **Thrustmaster** | T.Flight HOTAS NEO and NEO X | [Install the TFHT driver and select PC mode](docs/THRUSTMASTER.md), then test grip vibration in the control panel. |
-| **WINWING / WINCTRL** | URSA MINOR 32, Fighter and Space grips, 32 metal throttles, Orion2 ViperAce EX stick (F-16 with Shaker Kit), ViperAce Throttle Grip Metal 2.0 and F-15EX throttle | Disable SimAppPro vibration. Test each device separately before combining them. |
-| **PXN** | 2113, 2113 Pro, 2119 Pro and F16 | Turn on the physical vibration switch if fitted. |
-| **MOZA and VPforce** | MOZA AB6, MOZA AB9 and VPforce Rhino force feedback bases | Secure the base and allow room for movement. These profiles default to a 10% combined strength limit. |
+| **WINCTRL / WINWING URSA MINOR** | 32, Fighter and Space sticks, 32 Throttle Metal L/R, Combat Throttle Metal and Metal.EX | Disable SimAppPro vibration. Test the stick and throttle separately. |
+| **WINCTRL / WINWING Orion2** | ViperAce EX with Shaker Kit, including MFSSB, CarrierAce R.Metal 2.0 joystick grip, CarrierAce and ViperAce 2.0 throttle grips, F-15EX and StrikeAce E (F-15E right throttle) | Modular grips require a recognizable grip identity. Disable SimAppPro vibration. |
+| **Turtle Beach** | VelocityOne Flightstick, Flightstick II, Flightstick II Xbox and Flightdeck **Stick** | [PC mode and Flight Hangar guide](docs/TURTLE-BEACH.md). The original Flightstick and Flightdeck Stick have separate base and grip levels. |
+| **MOZA** | MTP throttle | Close software holding the throttle's USB serial port. NHOE checks the device reply before enabling output. |
+| **PXN** | NAVOS FX20 S stick and FX20 T throttle, 2113, 2113 Pro, 2119 Pro and F16 | Turn on the physical vibration switch if fitted. |
+| **Speedlink** | Phantom Hawk | Connect by USB and test the motor. |
+| **Thrustmaster** | T.Flight HOTAS NEO and NEO X | On Windows, [install the TFHT driver and select PC mode](docs/THRUSTMASTER.md). On Linux the driver must expose rumble. |
 
-[Share feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) to help fine-tune motor strength, timing and switching. Tell us which device you used, what you were doing in Elite and what felt too strong, too faint or out of sync.
+**Linux/Proton** needs access to the relevant USB HID, serial or input device. Speedlink Black Widow and Dark Tornado, HORI Ace Combat 7 (PS4) and the VelocityOne Flightdeck **Throttle** can use Linux driver rumble only if the device exposes `FF_RUMBLE`. The throttle's programmable detents do not provide independent motor control here.
+
+**Windows force feedback** has profiles for MOZA AB6 and AB9, VPforce Rhino, WINCTRL Cyber Taurus, Brunner and FFBeast Joystick. Secure the base and leave room for movement. These profiles start at a 10% combined strength limit.
 
 Other sticks and wheels can use force feedback if their Windows driver exposes compatible GameInput or [DirectInput effects](docs/THRUSTMASTER.md#directinput-sticks). DirectInput requires Elite's desktop window to have focus. If identical sticks are missing, connect one at a time and click **Refresh**. NHOE skips devices it cannot distinguish.
 
@@ -96,7 +100,7 @@ Each release also provides manual ZIP archives with a platform-specific `INSTALL
 
 ## Fly with a stick and walk with a gamepad
 
-On Windows and Linux/Proton, open **Controller → Multiple devices (experimental)**. Select your outputs (on Windows, flight controls and GameInput gamepads; on Linux, multiple supported controllers). Click **Test** on each row to confirm which device responds, or click the gear icon beside a device to adjust per-motor strengths and hardware profiles. Under **By activity**, choose a preset or adjust each level yourself.
+On Windows and Linux/Proton, open **Controller → Multiple devices (experimental)**. Select each output, click **Test** to confirm which device responds and choose a starting preset. Use **Overall strength** to adjust one device across activities.
 
 | Preset | In the ship, including after landing | In an SRV | On foot |
 | --- | --- | --- | --- |
@@ -105,18 +109,20 @@ On Windows and Linux/Proton, open **Controller → Multiple devices (experimenta
 
 Click **Save selection** and complete any pending install or update. NHOE uses Elite's Wwise events to infer your activity. Landing keeps feedback on the flight controls until you disembark or enter an SRV. Switching never reads buttons, axes or the Journal.
 
-**Quiet at startup?** Until Elite reports your activity, each device uses its lowest activity level. That means silence with **Flight / walking**. Try **All activities** to check output.
+**Quiet at startup?** Until Elite reports your activity, NHOE uses the lowest activity levels. Motors with activity-specific effect filters wait for a known activity. **Flight / walking** also waits. To test with **All activities**, remember that both presets reset individual motor activity strengths. They keep your effect overrides.
 
-To soften movement on the stick without reducing weapon recoil, open **By effect** and lower **Movement** on the stick’s row. **Native** controls Frontier's combined vibration. **Movement**, **Weapons**, **Impacts** and **Other** control added effects. Set a level to 0% to mute it.
+**Tune one motor or the whole device.** Open the gear beside a selected device. Pick a motor in the diagram and expand **Ship**, **SRV** or **On foot**. Set **Activity strength**, then adjust a group or expand it for individual effects. **ALL** applies edits to every available motor in that activity. Each other activity keeps its own values.
 
-You can save up to 16 controller outputs, including one GameInput and one DirectInput force feedback device. The installer remembers offline devices. In this mode, select force feedback devices directly in the list. The separate mirror setting is ignored.
+For example, to keep recoil out of a throttle, choose **ALL motors → Ship** and set **Weapons** to 0%. Leave **Propulsion** at 100%. The stick keeps its own recoil. For finer control, use **+** to override an inherited effect or **x** to return to the shared level. If you used the older **By effect** sliders, the mixer offers **Reset legacy effect levels to 100%** to remove those limits. **Game effects** sets shared levels. **Hardware profiles** adjusts the model's motor mapping and limits.
 
-**VR controllers** have their own **Controller → VR levels** window. Set Ship, SRV and On foot levels for the active SteamVR, Meta or OpenXR runtime. The lowest level applies while Elite’s activity is unknown. To keep your stick, gamepad and seat active while silencing VR controllers, clear **Enable VR controller haptics** and save. Re-enabling it restores your activity levels.
+You can save up to 16 controller outputs. The installer remembers names for saved devices while disconnected. On Windows, select up to one GameInput and one DirectInput force feedback device directly in the list. This replaces the separate force feedback mirror.
+
+**VR controllers** — Open **Controller** and use the gear beside **Enable VR haptics** to adjust the left hand, right hand or both. Each activity has a trigger level. SteamVR and Meta blend trigger cues into hand vibration. OpenXR can send separate triggers when supported. Clear **Enable VR haptics** to mute both hands immediately while keeping other outputs and saved levels.
 
 ## Set up seats and bass shakers
 
 1. Choose **Haptic seats → + Add output** for a seat or **Audio shakers → + Add output** for a shaker amplifier. Add an SRS seat once. Both tabs show the same output and share its settings.
-2. Open **Motor tuning** or **Zone tuning** to preview the seat before connecting it. Choose **Ship**, **SRV** or **On foot**, then click a numbered circle to change its strength. Amber marks the seat pan and cyan marks the back. Check **ALL** to copy the selected level to every activity. Click **Apply**.
+2. Open **Motor tuning**, **Zone tuning** or the shaker gear. Pick a numbered motor or channel and expand an activity. Amber marks the seat pan and cyan marks the back. **ALL** applies edits across the selected activity. For multi-zone layouts, **Seat defaults** puts more movement in the pan and more recoil in the backrest while preserving individual effect overrides.
 3. Select the connected device. Start with the hardware dial or amplifier low. Use **Test** for one output channel or **Test pulse** inside the diagram. On audio outputs, **Identify channels** skips muted channels and caps the test at 5%. Click **Stop** to end it.
 4. Adjust **Overall strength** and the activity sliders. Choose **Save outputs** to save both tabs together. Complete any pending mod update and restart Elite.
 
@@ -138,8 +144,8 @@ Windows uses WASAPI shared mode with float or 16-, 24- or 32-bit integer PCM. Li
 
 ### Tune and preview shaker effects
 
-1. Select your output in **Audio shakers** and open **Frequencies** in its tuning window. You can also expand **Effect strengths and frequencies** on the main tab.
-2. Choose a strength and a tone from **25–80 Hz** for each effect. Drag the tone fully left to follow the base tone. Try **Flight tones** for a two-second FSD sweep.
+1. Select your output in **Audio shakers** and open the tuning gear. Choose **Hardware settings: frequencies**. New outputs start with **Flight tones**.
+2. Set strength under the activity, then choose a tone from **25–80 Hz** for each effect. Drag the tone fully left to follow the base tone. Try **Flight tones** for a two-second FSD sweep.
 3. Click **Play** beside an effect to preview it through its assigned channels. While Elite is running, save the output first. If **Play** is unavailable, check the output, activity levels, channel assignments and mute settings.
 
 Tune engines, boost, FSD travel, weapons, mining and equipment, hull collisions, shield hits, SRV motion, turret recoil, foot landings and incoming hits separately. For example, send engines and boost to a seat pan shaker and impacts to a backrest shaker.
@@ -168,7 +174,8 @@ Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game e
 
 - **Overall levels** — Adjust `[Native]` for Frontier's vibration and the gameplay sections for added effects.
 - **Flight controls** — Use your model's section to adjust individual motor gains, channel weights, limits and smoothing where available. If short pulses are too faint, raise **Minimum** gradually for the affected motor. A zero signal still stops the motor.
-- **Force feedback** — Use `[ForceFeedback]` for overall strength and frequencies. The MOZA and VPforce sections add model-specific limits and frequency overrides.
+- **Force feedback** — Use `[ForceFeedback]` for overall strength and frequencies. Model sections add limits and frequency overrides.
+- **Incoming cargo scans** — `[Space]` defaults to `ManifestScanner=0`. Set this to a positive percentage to feel incoming scans and related alerts. Upgrades retain an existing value. Your own exploration scanners remain separate.
 
 <details>
 <summary>Gameplay settings and how to isolate native vibration</summary>
@@ -262,7 +269,7 @@ Native restoration and added effects have separate origins. Turning off added ef
 | Route | Implemented | Next milestone |
 | --- | --- | --- |
 | Windows and Proton gamepads | GameInput drives each exposed trigger independently, falling back to the idle grip when unavailable. Proton supports verified xpadneo Bluetooth profiles for Xbox Series X\|S, Elite Series 2, and One S. [GameInput](src/gameinput_output.cpp) · [Bluetooth HID](src/gameinput_compat_hid.cpp) | Refine Bluetooth profiles and multi-controller routing. |
-| Windows flight controls | Model-specific vibration, force feedback and per-device activity and effect levels. [Setup](#flight-controls) | Fine-tune motor balance and the timing of activity changes using player feedback. |
+| Windows and Linux/Proton flight controls | Model-specific vibration and per-motor tuning, plus force feedback on Windows. [Setup](#flight-controls) | Fine-tune motor balance and the timing of activity changes using player feedback. |
 | CrossOver gamepads | Gamepad-only build with a native macOS Core Haptics companion and GameInput/XInput fallback. A tester felt XInput rumble in an Intel bottle; ARM64EC/FEX remains experimental. [Mac guide](docs/INSTALL-MAC.txt) | Compare motor balance on Intel and Apple silicon across output modes. |
 | SteamVR and legacy Meta | Auto-detected adapters that blend trigger cues into each hand. [Windows guide](docs/INSTALL-WINDOWS.txt) | Tune per-hand balance and handoff when focus changes. |
 | OpenXR | Uses the game's negotiated Touch Pro profile and bound triggers when exposed; other profiles use per-hand output. [OpenXR setup](docs/OPENXR.txt) | Tune trigger separation on Touch Pro and per-hand fallback elsewhere. |

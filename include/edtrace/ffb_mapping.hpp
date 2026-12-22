@@ -11,6 +11,10 @@ struct FlightBaseProfile {
   const char* section;
   std::uint16_t vendor, product;
   float limit = 0.10f, low_hz = 0, high_hz = 0;
+  constexpr bool matches(unsigned vid, unsigned pid) const {
+    return vid == vendor && pid && (!product || product == pid ||
+        (vendor == 0x4098 && (pid == 0xb003 || pid == 0xb005)));
+  }
 };
 
 struct ForceFeedbackConfig {
@@ -20,8 +24,9 @@ struct ForceFeedbackConfig {
   float low_hz = 20.0f;
   // High-frequency detail sine wave frequency in Hz [25..100].
   float high_hz = 52.0f;
-  FlightBaseProfile bases[3]{{"MozaAB6", 0x346e, 0x1002}, {"MozaAB9", 0x346e, 0x1000},
-                             {"VPforceRhino", 0xffff, 0x2055}};
+  FlightBaseProfile bases[6]{{"MozaAB6", 0x346e, 0x1002}, {"MozaAB9", 0x346e, 0x1000},
+                             {"VPforceRhino", 0xffff, 0x2055}, {"WinCtrlCyberTaurus", 0x4098, 0xb001},
+                             {"BrunnerFFB", 0x25bb, 0}, {"FFBeastJoystick", 0x045b, 0x58f9}};
   bool limit_mix = false;
 
   void SelectBase(std::uint16_t vendor, std::uint16_t product) noexcept {
@@ -31,7 +36,7 @@ struct ForceFeedbackConfig {
       return;
     }
     for (const auto& base : bases) {
-      if (base.vendor != vendor || base.product != product) continue;
+      if (!base.matches(vendor, product)) continue;
       strength = std::min(strength, base.limit);
       if (base.low_hz > 0) low_hz = base.low_hz;
       if (base.high_hz > 0) high_hz = base.high_hz;

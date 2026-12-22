@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.21.0
+
+- Keep short weapon and impact cues during sustained native vibration. Apply the lowest unfiltered motor level until Elite reports an activity.
+- Carry older motor levels into the device mixer without applying them twice. Keep Linux seat overrides intact when launching the companion.
+- Filter Windows throttle interfaces, identify modular WINCTRL grips on Linux and check the required mod version before saving new profiles.
+- Tune each motor, VR hand, seat zone or shaker channel by activity, group and individual effect. Apply edits across the current activity with ALL. Remember saved device names when offline.
+- Add per-hand VR levels, trigger trims and effect overrides for SteamVR, OpenXR and Meta. Move the VR master switch to the Controller tab.
+- Add URSA MINOR Combat Metal and Metal.EX throttles, more Orion2 grips and throttles, MOZA MTP, PXN NAVOS FX20 S/T and Speedlink Phantom Hawk profiles.
+- Expand Linux flight output through USB HID, MOZA serial identification and driver-provided rumble. Add Windows force feedback profiles for WINCTRL Cyber Taurus, Brunner and FFBeast.
+- Adjust grip, base and throttle mixes. Start new multi-zone seats with separate pan and backrest levels and new shaker outputs with Flight tones.
+- Default incoming manifest scan feedback to off. Preserve explicit scanner settings and other scanner effects.
+
 ## 0.20.0
 
 - Preserve short recoil and impact pulses between polls, keep overlapping effects distinct and synchronize stop decisions across simultaneous outputs. Move Windows flight-stick HID writes off the control thread.

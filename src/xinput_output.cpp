@@ -385,7 +385,7 @@ DWORD WINAPI Output(DWORD index, XINPUT_VIBRATION* vibration) noexcept {
     authored_left = mixed.left; authored_right = mixed.right;
     mixed = Mix(ComfortNowMs(), menu_muted);
     if (menu_muted) native_pulses={};
-    else if (routing::enabled.load(std::memory_order_relaxed)) {
+    else if (routing::enabled.load(std::memory_order_relaxed) || routing::vr_custom.load(std::memory_order_relaxed)) {
       const auto main=native_main_scale.load();
       const auto trigger=native_trigger_scale.load();
       native_pulses.Record({std::min(ScaleWord(snapshot.wLeftMotorSpeed,main),mixed.main.wLeftMotorSpeed)/65535.f,
@@ -573,13 +573,15 @@ void XInputOutputMixRoutes(bool active, std::string_view gi_id, std::string_view
                             last_dispatched_left,last_dispatched_right};
   const bool fresh = (comfort_clock.load(std::memory_order_acquire) && !authored_clock.load(std::memory_order_acquire)) ||
                      FfbSourceFresh(true, AuthoredNowMs(), authored_ms);
-  const bool valid = active && last_dispatched_valid && !EffectiveMenuMuted();
+  const bool valid = active && (last_dispatched_valid || (ready.load() && routing::HasOverrides())) && !EffectiveMenuMuted();
   if (!valid || routing::paused || !fresh) native_pulses={};
   const auto current=fresh ? native : HapticFrame{};
   const auto captured=native_pulses.Take(current,GetTickCount64());
   const HapticFrame missed{captured.low>current.low ? captured.low : 0, captured.high>current.high ? captured.high : 0,
                            captured.left>current.left ? captured.left : 0, captured.right>current.right ? captured.right : 0};
-  routing::Mix(captured,HapticMaximum(ceiling,missed),valid);
+  const auto raw=fresh ? HapticMaximum({authored_request.wLeftMotorSpeed/65535.f,authored_request.wRightMotorSpeed/65535.f,
+                                        authored_left,authored_right},missed) : HapticFrame{};
+  routing::Mix(captured,HapticMaximum(ceiling,missed),valid,&comfort_limiter.Config(),ComfortNowMs(),&raw,scale);
 #ifndef ED_CROSSOVER_COMPAT
   if (!gi_id.empty()) GameInputOutputPublishFfb(routing::For(gi_id));
   if (!di_id.empty()) DInputFfbPublish(routing::For(di_id));

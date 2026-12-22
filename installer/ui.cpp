@@ -46,6 +46,7 @@ struct GameDetails {
     std::vector<SteamAccount> accounts;
     std::string steam_error;
     bool openxr = false;
+    bool vr_haptics = true;
     std::optional<std::string> controller;
     std::vector<edtrace::seat::Profile> outputs;
 };
@@ -112,6 +113,11 @@ GameDetails game_details(const Candidate& candidate) {
     std::error_code ec;
     const auto config_status = fs::symlink_status(candidate.game / "nhoe.ini", ec);
     details.has_config = !ec && fs::is_regular_file(config_status);
+    if (details.has_config) {
+        std::vector<TuningSetting> vr{{"VR","EnableHaptics",{}}};
+        read_tuning(candidate.game,vr);
+        details.vr_haptics = vr.front().value != "0";
+    }
     details.diagnostics = find_diagnostics(candidate);
     details.openxr = openxr_registered(candidate.game);
     details.controller = saved_controller(candidate.game);
@@ -135,8 +141,11 @@ struct MotorEdit {
 };
 
 struct Tuning {
-    std::array<int,edtrace::seat::voices> tones{};
-    int sweep=0;
+    edtrace::MotorMixes motor_mix{}, saved_mix{};
+    unsigned motor_mask=1;
+    bool expanded=true, reset_trims=false;
+    edtrace::seat::Profile profile;
+    bool online=false;
     std::map<std::string, MotorEdit> motors;
     std::string id;
     int activity = 0, motor = 0, highlight = 0;
@@ -189,6 +198,7 @@ struct App {
 #endif
     std::optional<std::string> hid;
     std::vector<edtrace::ControllerChoice> controllers;
+    std::map<std::string,std::string> controller_names;
     std::optional<std::string> pending_controller;
     std::optional<std::string> pending_seat;
     bool pending_viper_group = false;
@@ -197,7 +207,7 @@ struct App {
     std::string steam_slots;
     std::vector<edtrace::seat::Profile> outputs;
     size_t output=0;
-    int mix_activity=0;
+
     std::map<std::string,std::string> output_names;
     edtrace::seat::Profile empty_output;
     edtrace::seat::Profile& current_output() { return output<outputs.size() ? outputs[output] : empty_output; }
@@ -206,7 +216,6 @@ struct App {
     bool detailed_logging = detailed_device_logging();
     edtrace::FeedbackRoutes routes{};
     bool multi = false;
-    bool effects = false;
 
     std::string device_versions() const {
         return nhoe::device_versions(details.status, !target.game.empty(), package_version);
@@ -550,6 +559,8 @@ std::string readable(const std::string& key) {
         {"Strength", "Overall strength"}, {"LowFrequencyHz", "Low frequency"}, {"HighFrequencyHz", "High frequency"},
         {"ForceFeedback", "Force feedback · All bases"}, {"MozaAB6", "MOZA AB6"},
         {"MozaAB9", "MOZA AB9"}, {"VPforceRhino", "VPforce Rhino"}, {"Srv", "SRV"},
+        {"WinCtrlCyberTaurus", "WINCTRL Cyber Taurus"}, {"BrunnerFFB", "BRUNNER FFB"},
+        {"FFBeastJoystick", "FFBeast Joystick"},
         {"EcmAndNeutraliser", "ECM and neutraliser"}, {"EBreach", "E-Breach"}};
     for (const auto& model : edtrace::kFlightStickModels)
         if (key == model.section) return model.name;
@@ -628,13 +639,16 @@ std::string srs_positions(const edtrace::seat::Profile& p, std::string_view layo
     return positions;
 }
 
-void remap_srs_levels(edtrace::MotorLevels& motors, const std::string& from, const std::string& to) {
-    for (auto& levels : motors.activity) {
+void remap_srs_levels(edtrace::seat::Profile& p, const std::string& from, const std::string& to) {
+    const auto mixes=p.mix;
+    p.mix={};
+    for (int a=0;a<3;++a) {
+        auto& levels=p.motors.activity[a];
         const auto saved=levels;
         levels=edtrace::MotorLevels::full;
         for (size_t i=0;i<to.size();++i) {
             const auto index=from.find(to[i]);
-            if (to[i]!='0' && index!=from.npos) levels[i]=saved[index];
+            if (to[i]!='0' && index!=from.npos) { levels[i]=saved[index]; p.mix[a][i]=mixes[a][index]; }
         }
     }
 }
@@ -652,7 +666,10 @@ bool reorder_channels(edtrace::seat::Profile& p, const edtrace::seat::Device& d)
         p.zones[i]=saved.zones[src];
         if (!p.locations.empty()) p.locations[i]=saved.locations[src];
         p.events[i]=saved.events[src];
-        for (int a=0;a<3;++a) p.motors.activity[a][i]=saved.motors.activity[a][src];
+        for (int a=0;a<3;++a) {
+            p.motors.activity[a][i]=saved.motors.activity[a][src];
+            p.mix[a][i]=saved.mix[a][src];
+        }
     }
     p.layout=d.layout;
     return true;
@@ -681,6 +698,27 @@ int seat_mask(const edtrace::seat::Profile& p) {
     return mask;
 }
 
+auto seat_groups(std::string_view zones, int activity, size_t motor) {
+    using namespace edtrace;
+    auto groups=MotorMix{}.groups;
+    if (activity==2 || motor>=zones.size() || zones.find('P')==zones.npos || zones.find('B')==zones.npos)
+        return groups;
+    if (zones[motor]=='P') groups[EffectGroup(fx::Weapons)]=65;
+    if (zones[motor]=='B') {
+        groups[EffectGroup(fx::Engines)]=activity==0 ? 75 : 60;
+        groups[EffectGroup(fx::Equipment)]=65;
+    }
+    return groups;
+}
+
+void update_seat_groups(edtrace::seat::Profile& p, std::string_view previous={}) {
+    const auto zones=seat_zones(p);
+    for (int a=0;a<2;++a) for (size_t m=0;m<zones.size();++m) {
+        auto& groups=p.mix[a][m].groups;
+        if (groups==seat_groups(previous,a,m)) groups=seat_groups(zones,a,m);
+    }
+}
+
 void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, int route = -1) {
     auto& t = app.tuning;
     t = {};
@@ -691,43 +729,46 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
     auto& fields = t.fields;
     if (mode == Tune::Seat) {
         const auto& p = app.current_output();
-        const bool pan_only = seat_mask(p) == 1;
-        t.tones=p.tones;
-        t.sweep=p.sweep;
-        t.motors["Seat"] = {p.motors,p.motors,static_cast<int>(seat_zones(p).size())};
-        fields.push_back({"Seat","Profile","Overall strength",edtrace::seat::IsAudio(p.model) ? 5 : 15,1,60,p.gain});
-        if (edtrace::seat::IsAudio(p.model)) fields.push_back({"Seat","Profile","Tone",40,25,80,p.hz});
-        constexpr const char* names[]{"Engines, boost and FSD travel","Ship weapons","Mining and equipment","Hull and shields",
-            "Suspension, thrusters and mining rig","Turret and missiles","Landings on the seat pan","Incoming hits on the back"};
-        for (int i=0; i<8; ++i) {
-            if (i == 7 && pan_only) {
-                fields.push_back({"Seat","Profile","Incoming hits on the seat pan",0,0,100,p.damage ? p.strength[i] : 0,0,"On foot",1});
-                continue;
-            }
-            fields.push_back({"Seat","Profile",!edtrace::seat::IsAudio(p.model) ? names[i] : i==0 ? "Engines" : i==3 ? "Hull & collisions" : names[i],edtrace::seat::Profile{}.strength[i],0,100,p.strength[i],
-                              0,i<4 ? "Ship" : i<6 ? "SRV" : "On foot",i<6 ? 3 : i==6 ? 1 : 2});
+        t.profile=p;
+        t.motor_mix=t.saved_mix=p.mix;
+        auto& edit=t.motors["Seat"];
+        edit.count=static_cast<int>(seat_zones(p).size());
+        for (int a=0;a<3;++a) for (int m=0;m<8;++m) {
+            const int gain=(!a && !p.ship) || (a==1 && !p.srv) ? 0 : p.activity[a];
+            edit.saved.activity[a][m]=(p.motors.activity[a][m]*gain+50)/100;
         }
-        if (edtrace::seat::IsAudio(p.model)) {
-            fields.push_back({"Seat","Profile","Boost",100,0,100,p.boost_gain,0,"Ship",3});
-            fields.push_back({"Seat","Profile","FSD travel",100,0,100,p.travel_gain,0,"Ship",3});
-            fields.push_back({"Seat","Profile","Shield hits",100,0,100,p.shield_gain,0,"Ship",3});
-        }
-        fields.push_back({"Seat","Profile","Enable landings",0,0,1,p.landing,0,"On foot",1});
-        if (!pan_only) fields.push_back({"Seat","Profile","Enable incoming hits",0,0,1,p.damage,0,"On foot",2});
-        t.group = "Ship";
+        edit.values=edit.saved;
     } else if (mode == Tune::VR) {
-        fields.push_back({"VR","EnableHaptics","Enable VR controller haptics",1,0,1,0,0,"",3,1});
-        for (const char* key : {"Ship","Srv","OnFoot"}) {
-            Dial f{"VR",key,readable(key),100};
-            f.missing_default=100;
-            fields.push_back(std::move(f));
+        std::vector<TuningSetting> vr{{"VR","Ship",{}},{"VR","Srv",{}},{"VR","OnFoot",{}},{"VR","HandMix",{}}};
+        if (app.details.has_config) {
+            try { read_tuning(app.target.game,vr); }
+            catch (const std::exception& e) { app.warning=true; app.status_line=e.what(); return; }
         }
+        edtrace::MotorBanks<4> mix{};
+        if (!edtrace::ParseMix(vr[3].value,mix)) mix={};
+        auto& edit=t.motors["VR"];
+        edit.count=2;
+        for (int a=0;a<3;++a) {
+            const int gain=std::clamp(dial_value(vr[a].value,100),0,100);
+            std::copy_n(mix[a].begin(),4,t.motor_mix[a].begin());
+            for (int m=0;m<2;++m) edit.saved.activity[a][m]=(gain*mix[a][m].level+50)/100;
+        }
+        edit.values=edit.saved;
+        t.saved_mix=t.motor_mix;
+        t.id="vr";
+        t.open=true;
+        return;
     } else if (mode == Tune::Route) {
-        constexpr const char* names[]{"Ship","SRV","On foot","Native vibration","Movement","Weapons","Impacts","Other"};
-        for (int i=0; i<8; ++i)
-            fields.push_back({"Controller","DeviceId",names[i],100,0,100,app.routes.rows[route].gain[i],
-                              0,i<3 ? "By activity" : "By effect"});
-        t.group = "By activity";
+        const edtrace::FeedbackRoute empty{};
+        const auto& row=route<0 ? empty : app.routes.rows[route];
+        for (int a=0;a<3;++a) for (int m=0;m<4;++m) {
+            auto& motor=t.motor_mix[a][m];
+            motor=row.motors[a][m];
+            motor.level=(motor.level*row.gain[a]+50)/100;
+            for (int i=0;i<edtrace::fx::Count;++i)
+                if (motor.effects.level[i]<0) motor.effects.level[i]=row.effects.level[i];
+        }
+        t.saved_mix=t.motor_mix;
     } else {
         if (mode == Tune::Pad) {
             for (const char* key : {"Strength","MainMotors","TriggerMotors"}) {
@@ -765,9 +806,11 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
                 t.group = "ForceFeedback";
                 std::uint16_t vid{}, pid{};
                 const edtrace::ForceFeedbackConfig ffb{};
-                if (edtrace::ExtractControllerVidPid(id,vid,pid))
-                    for (const auto& base : ffb.bases)
-                        if (base.vendor == vid && base.product == pid) t.group = base.section;
+                edtrace::ExtractControllerVidPid(id,vid,pid);
+                for (const auto& c : app.controllers)
+                    if (c.id == id && c.vendor) { vid = c.vendor; pid = c.product; break; }
+                for (const auto& base : ffb.bases)
+                    if (base.matches(vid,pid)) t.group = base.section;
             }
             std::istringstream in(tuning_defaults);
             std::string line, section;
@@ -783,7 +826,10 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
                 if (section == "Controller" || hardware != (mode == Tune::Hardware)) continue;
 #ifndef _WIN32
                 if (hardware && std::none_of(std::begin(edtrace::kFlightStickModels), std::end(edtrace::kFlightStickModels),
-                        [&](const auto& model) { return model.ursaMinorStick() && section == model.section; })) continue;
+                        [&](const auto& model) { return model.linuxOutput() && section == model.section; })) continue;
+#else
+                if (hardware && std::any_of(std::begin(edtrace::kFlightStickModels), std::end(edtrace::kFlightStickModels),
+                        [&](const auto& model) { return model.linuxDriver() && !model.neo() && section == model.section; })) continue;
 #endif
                 const auto split = line.find('=');
                 const auto key = line.substr(0,split);
@@ -817,9 +863,26 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
                 t.motors[model.section].count = model.single() ? 1 : 2;
         if (mode == Tune::Pad || (mode == Tune::Route && !route_stick && (edtrace::SteamMotorMask(id) || edtrace::IsGameInputRumbleId(id) || edtrace::IsLinuxControllerId(id))))
             t.motors["Gamepad."+id].count = 4;
+        if (mode==Tune::Route) {
+            for (auto& [section,edit]:t.motors) {
+                std::vector<TuningSetting> previous;
+                if (app.details.has_config && (route<0 || !app.routes.rows[route].owns_levels)) {
+                    for (int a=0;a<3;++a) for (int m=0;m<edit.count;++m)
+                        previous.push_back({section,motor_key(a,m),{}});
+                    try { read_tuning(app.target.game,previous); }
+                    catch (const std::exception& e) { app.warning=true; app.status_line=e.what(); return; }
+                }
+                for (int a=0;a<3;++a) for (int m=0;m<edit.count;++m) {
+                    const int old=previous.empty() ? 100 : std::clamp(dial_value(previous[a*edit.count+m].value,100,100),0,100);
+                    edit.saved.activity[a][m]=(t.motor_mix[a][m].level*old+50)/100;
+                }
+                edit.values=edit.saved;
+            }
+            t.open=true;
+            return;
+        }
         std::vector<TuningSetting> settings;
-        if (mode != Tune::Route)
-            for (const auto& f : fields) settings.push_back({f.section,f.key,{}});
+        for (const auto& f : fields) settings.push_back({f.section,f.key,{}});
         for (const auto& [section,edit] : t.motors)
             for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
                 settings.push_back({section,motor_key(a,m),{}});
@@ -828,12 +891,11 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
             catch (const std::exception& e) { app.warning = true; app.status_line = e.what(); return; }
         }
         size_t i = 0;
-        if (mode != Tune::Route)
-            for (auto& f : fields) {
-                const auto& raw = settings[i++].value;
-                const int fallback = app.details.has_config ? f.missing_default : f.factory;
-                f.saved = std::clamp(raw.empty() ? fallback : dial_value(raw, fallback, f.high), f.low, f.high);
-            }
+        for (auto& f : fields) {
+            const auto& raw = settings[i++].value;
+            const int fallback = app.details.has_config ? f.missing_default : f.factory;
+            f.saved = std::clamp(raw.empty() ? fallback : dial_value(raw, fallback, f.high), f.low, f.high);
+        }
         for (auto& [section,edit] : t.motors) {
             for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
                 edit.saved.activity[a][m] = std::clamp(dial_value(settings[i++].value,100,100),0,100);
@@ -945,6 +1007,8 @@ void motor_sample(App& app, std::string id, int motor, int level, edtrace::seat:
             }
             return [](App& a) { a.status_line="Sample requested. Only active outputs can respond while Elite is running."; };
         }
+        if (id=="vr" || id=="vr-both")
+            return [](App& a) { a.status_line="Start Elite in VR to preview hand vibration."; };
         if (level && seat.model) {
             if (!edtrace::seat::Output{}.Test(seat,motor,seat_digest,level,voice))
                 throw std::runtime_error("Output unavailable. Check the connection and refresh.");
@@ -963,17 +1027,19 @@ void motor_sample(App& app, std::string id, int motor, int level, edtrace::seat:
 unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel* stick) {
     auto& t = app.tuning;
     const bool seat = t.mode == Tune::Seat;
-    const bool throttle = stick && stick->winwing() && (!stick->single() || stick->viperThrottle());
+    const bool vr=t.mode==Tune::VR;
+    const bool mixing=seat || vr || t.mode==Tune::Route;
+    const bool throttle = stick && stick->throttle();
     auto id = stick ? std::string(stick->id) : t.id;
 #ifndef _WIN32
-    if (stick && stick->ursaMinorStick()) id.insert(0, edtrace::kLinuxControllerPrefix);
+    if (stick && stick->linuxOutput()) id.insert(0, edtrace::kLinuxControllerPrefix);
 #endif
     const auto& p = app.current_output();
     const auto zones = seat_zones(p);
     const float s = app.scale;
     const float width = 212*s;
     ImGui::BeginGroup();
-    if (!seat) {
+    if (!mixing) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("Motors");
         ImGui::SameLine();
@@ -990,6 +1056,21 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     }
     const unsigned steam = edtrace::SteamMotorMask(id);
     if (matches != 1 || !mask) mask = steam ? steam : 15;
+    if (mixing) {
+        t.online=seat ? !p.id.empty() && !p.muted : matches==1;
+        t.motor_mask=stick ? (1u<<edit.count)-1 : mask&15u;
+        if (vr) {
+            t.motor_mask=3;
+            t.online=app.details.vr_haptics && app.levels.serial;
+            if (t.all) id="vr-both";
+        }
+        if (seat) {
+            t.motor_mask=0;
+            for (int i=0;i<edit.count;++i) if (zones[i]!='X') t.motor_mask|=1u<<i;
+        }
+        if (!(t.motor_mask & (1u<<t.motor)))
+            for (int i=0;i<edit.count;++i) if (t.motor_mask & (1u<<i)) { t.motor=i; break; }
+    }
     const auto pos = ImGui::GetCursorScreenPos();
     auto* draw = ImGui::GetWindowDrawList();
     const auto at = [&](float x,float y) { return ImVec2{pos.x+x*s,pos.y+y*s}; };
@@ -1006,7 +1087,17 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     const auto number = [&](int i) { return srs ? static_cast<int>(order.find(positions[i]))+1 : i+1; };
     const float height = seat ? 210 : 164;
     draw->AddRectFilled(pos,at(212,height),ImGui::GetColorU32(background),8*s);
-    if (audio) {
+    if (vr) {
+        for (int i=0;i<2;++i) {
+            const float x=i ? 158 : 54, side=i ? -1 : 1;
+            box(x-22,60,44,94,21);
+            draw->AddCircleFilled(at(x,48),37*s,ImGui::GetColorU32(background));
+            draw->AddCircle(at(x,48),37*s,edge,40,2*s);
+            draw->AddCircle(at(x-10*side,43),12*s,edge,24,2*s);
+            for (float y:{37.f,54.f}) draw->AddCircleFilled(at(x+16*side,y),4*s,edge);
+            draw->AddLine(at(x+22*side,76),at(x+22*side,91),ImGui::GetColorU32(blue),4*s);
+        }
+    } else if (audio) {
         draw->AddText(at(17,18),ImGui::GetColorU32(blue),"Playback channels");
         box(8,49,196,136,12);
     } else if (seat) {
@@ -1077,7 +1168,11 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     for (int i=0; i<edit.count; ++i) {
         float x, y;
         int zone;
-        if (seat) {
+        if (vr) {
+            x=i ? 158 : 54;
+            y=118;
+            zone=1;
+        } else if (seat) {
             const bool right_first = p.model == edtrace::seat::HF8 || p.model == edtrace::seat::Freyja;
             const int row = i/2;
             x = (i%2 == (right_first ? 0 : 1)) ? 132 : 80;
@@ -1119,19 +1214,21 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
         const bool clicked = ImGui::InvisibleButton("##motor",{34*s,(pair ? 78 : 34)*s},ImGuiButtonFlags_EnableNav);
         ImGui::EndDisabled();
         ImGui::PopID();
-        if (clicked) {
+        if (clicked && mixing) { t.motor=i; t.all=false; }
+        else if (clicked) {
             t.motor = i;
             t.all = false;
             ImGui::OpenPopup("Motor level");
         }
         const bool hover = ImGui::IsItemHovered() || ImGui::IsItemFocused();
         const auto color = ImGui::GetColorU32(!zone ? line : zone == 1 ? amber : blue);
-        const auto label = std::to_string(number(i));
+        const auto label = vr ? std::string(i ? "R" : "L") : std::to_string(number(i));
         if (pair) draw->AddLine(at(x,y-29),at(x,y-15),color,2*s);
         for (int motor=0; motor<(pair ? 2 : 1); ++motor) {
             const float cy=y-44*motor;
             const auto center=at(x,cy);
-            if (hover || (zone & t.highlight) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
+            if (mixing && zone && (i==t.motor || t.all || (seat && t.group=="Frequencies"))) draw->AddCircle(center,20*s,color,32,2*s);
+            if (hover || (!mixing && (zone & t.highlight)) || (i == t.motor && ImGui::IsPopupOpen("Motor level")))
                 draw->AddCircleFilled(center,19*s,edge);
             draw->AddCircle(center,15*s,color,32,2*s);
             if (zone == 3) {
@@ -1139,29 +1236,54 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
                 draw->PathStroke(ImGui::GetColorU32(amber),0,2*s);
             }
             draw->AddText(at(x-5,cy-9),color,label.c_str());
-            if (zone && levels[i]!=100)
+            const bool custom=levels[i]!=100 || (mixing && (vr ? t.motor_mix[t.activity][i].filtered() : t.motor_mix[t.activity][i].active())) ||
+                (vr && t.motor_mix[t.activity][i+2].level!=100);
+            if (zone && custom)
                 draw->AddCircleFilled(at(x+11,cy-11),4*s,ImGui::GetColorU32(amber));
         }
-        if (hover) ImGui::SetTooltip("%s  ·  %s  ·  %d%%",motor_name(i).c_str(),activities[t.activity],levels[i]);
+        if (hover && vr) ImGui::SetItemTooltip("Edit %s hand",i ? "right" : "left");
+        else if (hover && mixing) ImGui::SetTooltip("Edit %s",motor_name(i).c_str());
+        else if (hover) ImGui::SetTooltip("%s  ·  %s  ·  %d%%",motor_name(i).c_str(),activities[t.activity],levels[i]);
     }
     ImGui::SetCursorScreenPos(pos);
     ImGui::Dummy({width,height*s});
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
-    if (jet) ImGui::TextWrapped("Linked motors share a zone. Select either one to tune both.");
-    else if (seat && !audio) ImGui::TextUnformatted("Select a motor to tune it.");
-    ImGui::TextDisabled("%s",audio ? "Check ALL to apply channel changes to every category." :
-                                   jet ? "Check ALL to apply zone changes to every category." : "Check ALL to apply motor changes to every category.");
+    if (mixing) {
+        if (!t.motor_mask) muted_wrapped("Assign a channel to tune this output.");
+        else {
+            if (vr) ImGui::TextColored(blue,"%s",t.all ? "Both hands" : t.motor ? "Right hand" : "Left hand");
+            else {
+                ImGui::TextColored(blue,"%s %d",audio ? "Channel" : jet ? "Zone" : "Motor",number(t.motor));
+                wrapped(motor_name(t.motor));
+            }
+            if (jet && t.motor<2) muted_wrapped("Both motors share this zone.");
+            if (seat && t.group=="Frequencies")
+                ImGui::TextWrapped("Frequencies apply to all assigned channels on this device.");
+            else if (t.motor_mask & (t.motor_mask-1)) {
+                ImGui::Checkbox(vr ? "ALL hands" : audio ? "ALL channels" : jet ? "ALL zones" : "ALL motors",&t.all);
+                ImGui::TextWrapped("Check ALL to edit this activity across %s.",vr ? "both hands" : audio ? "assigned channels" : jet ? "all zones" : "all motors");
+            }
+            ImGui::BeginDisabled(!t.online || app.job.valid() || !levels[t.motor]);
+            if (ImGui::Button("Test pulse")) motor_sample(app,id,t.motor,levels[t.motor],t.profile);
+            ImGui::EndDisabled();
+            if (vr) {
+                ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("Preview in an active VR session. If a trigger has no motor, its pulse goes to the same grip.");
+                ImGui::PopStyleColor();
+            }
+        }
+    } else ImGui::TextDisabled("Select a motor to tune it.");
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     t.highlight = 0;
-    if (ImGui::BeginPopup("Motor level")) {
+    if (!mixing && ImGui::BeginPopup("Motor level")) {
         const int m = t.motor;
         int& level = levels[m];
         ImGui::Text("%s %d  ·  %s",audio ? "Channel" : jet ? "Zone" : "Motor",number(m),motor_name(m).c_str());
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(blue,"%s",activities[t.activity]);
         ImGui::SameLine(156*s);
-        bool change = ImGui::Checkbox("ALL",&t.all);
+        bool change = ImGui::Checkbox("All activities",&t.all);
         ImGui::SetNextItemWidth(154*s);
         change |= ImGui::SliderInt("##strength",&level,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp|ImGuiSliderFlags_NoInput);
         const bool released = released_slider();
@@ -1179,16 +1301,9 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
 #ifdef _WIN32
         if (id=="auto" && matches>0) online=true;
 #endif
-        if (seat) online=!p.muted && std::any_of(app.seats.begin(),app.seats.end(),
-            [&](const auto& d){return p.Matches(d);});
         ImGui::BeginDisabled(!online || !level || app.job.valid());
         if (ImGui::Button("Test pulse") || (released && online && !app.job.valid())) {
-            if (seat) {
-                auto test = p;
-                test.gain = t.fields[0].value;
-                if (edtrace::seat::IsAudio(test.model)) test.hz = t.fields[1].value;
-                motor_sample(app,id,m,level,test);
-            } else motor_sample(app,id,m,level);
+            motor_sample(app,id,m,level);
         }
         ImGui::EndDisabled();
         if (!online) ImGui::TextDisabled("Connect an output to test.");
@@ -1202,11 +1317,201 @@ unsigned motor_layout(App& app, MotorEdit& edit, const edtrace::FlightStickModel
     return (mask & 3 ? 1u : 0u) | (mask & 12 ? 2u : 0u);
 }
 
-void audio_events(App&,edtrace::seat::Profile&,float,bool);
+void audio_events(App&,edtrace::seat::Profile&,float);
+void activity_mix(App& app, MotorEdit* edit) {
+    using namespace edtrace;
+    using namespace edtrace::fx;
+    auto& t=app.tuning;
+    const bool seat=t.mode==Tune::Seat, vr=t.mode==Tune::VR;
+    const auto& p=t.profile;
+    const float h=ImGui::GetFrameHeightWithSpacing();
+    const float height=std::max(h*2,ImGui::GetContentRegionAvail().y-3*h);
+    constexpr const char* names[3][Count]{
+        {"Engines","Acceleration","Boost","FSD and supercruise","Weapon recoil","Mining and equipment",
+         "Hull and collisions","Shield impacts","Touchdown",nullptr,nullptr,"Environment","Other native vibration"},
+        {nullptr,nullptr,nullptr,nullptr,"Turret and missiles","Mining rig and tools","Collisions","Shield impacts",
+         "Touchdown","Suspension and thrusters",nullptr,"Other effects","Other native vibration"},
+        {nullptr,nullptr,nullptr,nullptr,"Weapon recoil","Tools and equipment",nullptr,"Shield impacts",
+         "Jump landing","Footsteps and jetpack","Incoming damage","Other effects","Other native vibration"}};
+    constexpr const char* groups[]{"Other vibration","Propulsion","Weapons","Impacts and landing","Equipment"};
+    const auto selected=[&](int m) {
+        return (t.motor_mask&(1u<<m)) && (t.all || t.motor==m);
+    };
+    const int current=t.expanded ? t.activity : -1;
+    for (int a=0;a<3;++a) {
+        ImGui::PushID(a);
+        ImGui::SetNextItemOpen(current==a,ImGuiCond_Always);
+        if (ImGui::CollapsingHeader(activities[a])!=(current==a)) {
+            t.activity=a;
+            t.expanded=current!=a;
+        }
+        if (a!=current) { ImGui::PopID(); continue; }
+        if (ImGui::BeginChild("Activity",{0,height})) {
+            ImGui::BeginDisabled(!t.motor_mask);
+            if (seat && edtrace::seat::IsAudio(p.model) && p.events[t.motor]!=edtrace::seat::all_events)
+                muted_wrapped("Channel routing filters some effects on this output.");
+            auto& bank=t.motor_mix[a];
+            const auto zones=seat ? seat_zones(p) : std::string{};
+            const auto supports=[&](int m,int k) {
+                if (k<0 || !seat) return true;
+                if (k==Native || (a==1 && k==Other)) return false;
+                if (a!=2) return true;
+                return k==Landing ? zones[m]!='B' : k==Damage && (zones[m]!='P' || seat_mask(p)==1);
+            };
+            const auto value=[&](int m,int g,int k) -> int& {
+                if (g==-2) return bank[m+2].level;
+                if (g<0) return edit ? edit->values.activity[a][m] : bank[m].level;
+                return k<0 ? bank[m].groups[g] : bank[m].effects.level[k];
+            };
+            const auto slider=[&](int g,int k) {
+                int first=-1;
+                bool mixed=false;
+                for (int m=0;m<8;++m) if (selected(m) && supports(m,k)) {
+                    if (first<0) first=m;
+                    else mixed |= value(m,g,k)!=value(first,g,k);
+                }
+                if (first<0) { ImGui::TextDisabled("Unavailable"); return; }
+                const int before=value(first,g,k);
+                const auto set=[&](int level) {
+                    for (int m=0;m<8;++m) if (selected(m) && supports(m,k)) value(m,g,k)=level;
+                };
+                const bool off=seat && a==2 && ((k==Landing && !p.landing) || (k==Damage && !p.damage));
+                int level=before<0 ? (off ? 0 : 100) : before;
+                ImGui::SetNextItemWidth(std::max(45.f,ImGui::GetContentRegionAvail().x-(g<0 ? 0.f : h+6*app.scale)));
+                if (ImGui::SliderInt("##level",&level,0,100,mixed ? "Mixed" : before<0 && k>=0 ? (off ? "Off" : "Inherited") : "%d%%",ImGuiSliderFlags_AlwaysClamp))
+                    set(level);
+                if (released_slider() && (level || vr) && t.online && !app.job.valid())
+                    motor_sample(app,vr && t.all ? "vr-both" : t.id,first+(g==-2 ? 2 : 0),level,p);
+                if (g>=0) {
+                    ImGui::SameLine();
+                    const bool inherited=before<0 && !mixed;
+                    ImGui::BeginDisabled(inherited && k<0);
+                    if (ImGui::Button(inherited && k>=0 ? "+" : "x",{ImGui::GetFrameHeight(),0})) set(inherited ? 100 : -1);
+                    ImGui::SetItemTooltip("%s",k<0 ? "Reset group to 100%" : inherited ? "Override at 100%" : "Use the inherited setting");
+                    ImGui::EndDisabled();
+                }
+            };
+            if (ImGui::BeginTable("Mix",2,ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg)) {
+                ImGui::TableSetupColumn("Effect",ImGuiTableColumnFlags_WidthStretch,1.1f);
+                ImGui::TableSetupColumn("Level",ImGuiTableColumnFlags_WidthStretch,1.f);
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(blue,"Activity strength");
+                ImGui::TableNextColumn();
+                slider(-1,-1);
+                if (vr) {
+                    ImGui::PushID("Trigger");
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(blue,"Trigger strength");
+                    ImGui::SetItemTooltip("Scales trigger cues after hand and effect levels.");
+                    ImGui::TableNextColumn();
+                    slider(-2,-1);
+                    ImGui::PopID();
+                }
+                for (int g:{1,2,3,4,0}) {
+                    const auto visible=[&](int k) {
+                        if (!names[a][k] || EffectGroup(k)!=static_cast<unsigned>(g)) return false;
+                        for (int m=0;m<8;++m) if (selected(m) && supports(m,k)) return true;
+                        return false;
+                    };
+                    int n=0;
+                    for (int k=0;k<Count;++k) n+=visible(k);
+                    if (!n) continue;
+                    ImGui::PushID(g);
+                    ImGui::TableNextColumn();
+                    const char* name=g==1 && a ? "Movement" : groups[g];
+                    const bool open=ImGui::TreeNodeEx(name,ImGuiTreeNodeFlags_NoTreePushOnOpen|ImGuiTreeNodeFlags_SpanAvailWidth|
+                        ImGuiTreeNodeFlags_FramePadding|(g==1 || a==2 ? ImGuiTreeNodeFlags_DefaultOpen : 0));
+                    ImGui::TableNextColumn();
+                    slider(g,-1);
+                    if (open) for (int k=0;k<Count;++k) if (visible(k)) {
+                        ImGui::PushID(k);
+                        ImGui::TableNextColumn();
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::Indent(18*app.scale);
+                        wrapped(names[a][k]);
+                        ImGui::Unindent(18*app.scale);
+                        ImGui::TableNextColumn();
+                        slider(g,k);
+                        ImGui::PopID();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            if (ImGui::Button("Reset activity")) for (int m=0;m<8;++m) if (selected(m)) {
+                bank[m]={};
+                value(m,-1,-1)=100;
+                if (vr) bank[m+2]={};
+            }
+            ImGui::SetItemTooltip("Restore inherited effects and full activity and group levels for this selection.");
+            if (seat && a!=2 && zones.find('P')!=zones.npos && zones.find('B')!=zones.npos) {
+                ImGui::SameLine();
+                if (ImGui::Button("Seat defaults"))
+                    for (int m=0;m<8;++m) if (selected(m)) bank[m].groups=seat_groups(zones,a,m);
+                ImGui::SetItemTooltip("Restore group levels for the selected motors. Favor movement in the seat pan and recoil in the backrest. Keep individual effect settings.");
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndChild();
+        ImGui::PopID();
+    }
+}
+
+void store_outputs(App& app) {
+    using namespace edtrace::seat;
+    const auto encoded_outputs=EncodeOutputs(app.outputs);
+    const auto minimum=seat_minimum_version(encoded_outputs);
+    const bool writable=app.details.has_config;
+    const bool needs_upgrade=!minimum.empty() &&
+        (!app.details.status.receipt || parse_version(app.details.status.version)<parse_version(minimum));
+    if (!writable || needs_upgrade) {
+        app.pending_seat = encoded_outputs;
+        app.warning = false;
+        app.status_line = needs_upgrade
+            ? "Outputs queued. Install version " + minimum + " or newer to apply them."
+            : "Outputs will be written to nhoe.ini when you install.";
+    } else {
+        app.run("Saving outputs…",[game=app.target.game,outputs=app.outputs,encoded=encoded_outputs]() -> Finish {
+            save_seat(game,encoded);
+            const auto tag=LiveLevels::Tag(read(game/"nhoe.ini",1024*1024));
+            return [outputs,tag](App& a) {
+                a.details.outputs=outputs;
+                a.pending_seat.reset();
+                a.status_line="Output tuning saved.";
+                a.saved(tag);
+            };
+        });
+    }
+}
+
+void store_controller(App& app,bool needs_upgrade,const std::string& minimum,bool viper) {
+    const auto selection = app.multi ? app.routes.Encode() : app.controller_id;
+    if (!app.details.controller || needs_upgrade) {
+        app.pending_controller = selection;
+        app.pending_viper_group = viper && selection == edtrace::kWinwingAll.id;
+        app.warning = false;
+        app.status_line = needs_upgrade ? "Selection queued. Install version " + minimum + " or newer to apply it."
+                                        : "Selection will be written to nhoe.ini when you install.";
+    } else {
+        app.run("Saving controller selection…", [target = app.target, id = selection]() -> Finish {
+            save_controller(target.game, id);
+            const auto tag=edtrace::seat::LiveLevels::Tag(read(target.game/"nhoe.ini",1024*1024));
+            return [id,tag](App& a) {
+                a.details.controller = id;
+                a.pending_controller.reset();
+                a.status_line = "Selection saved. Restart Elite for device changes.";
+                a.saved(tag);
+            };
+        });
+    }
+}
+
 void tuning_dialog(App& app) {
     auto& t = app.tuning;
     const bool game = t.mode == Tune::Game, hardware = t.mode == Tune::Hardware;
-    const bool seat = t.mode == Tune::Seat, route = t.mode == Tune::Route;
+    const bool seat = t.mode == Tune::Seat, route = t.mode == Tune::Route, vr=t.mode==Tune::VR;
     const bool audio = seat && (app.current_output().model == edtrace::seat::ButtKicker || app.current_output().model == edtrace::seat::Custom);
     const char* name = game ? "Game effects" : audio ? "Audio shaker tuning" : seat ? "Seat tuning" : hardware ? "Hardware profiles" :
                        route ? "Device mix" : t.mode == Tune::VR ? "VR controller levels" : "Gamepad tuning";
@@ -1215,7 +1520,7 @@ void tuning_dialog(App& app) {
     const auto* screen = ImGui::GetMainViewport();
     const float s = app.scale;
     const float h = ImGui::GetFrameHeightWithSpacing();
-    ImGui::SetNextWindowSize({std::min((game ? 790 : 906)*s,screen->WorkSize.x-20),std::min((game||hardware ? 610 : seat || route ? 580 : 504)*s,screen->WorkSize.y-20)});
+    ImGui::SetNextWindowSize({std::min((game ? 790 : 906)*s,screen->WorkSize.x-20),std::min((game||hardware ? 610 : seat || route || vr ? 644 : 504)*s,screen->WorkSize.y-20)});
     ImGui::SetNextWindowPos(screen->GetWorkCenter(),ImGuiCond_Always,{.5f,.5f});
     bool open = true;
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive,background);
@@ -1225,24 +1530,26 @@ void tuning_dialog(App& app) {
     if (!visible_dialog) return;
     const auto top = ImGui::GetWindowPos();
     ImGui::GetWindowDrawList()->AddLine(top,{top.x+ImGui::GetWindowWidth(),top.y},ImGui::GetColorU32(amber),4*s);
-    const bool writable = app.details.live && app.details.has_config && app.path == utf8(app.target.game);
-    const bool staged = route || seat;
+    const bool vr_old = vr && app.details.status.receipt && parse_version(app.details.status.version)<parse_version("0.21.0");
+    const bool writable = !vr_old && app.details.live && app.details.has_config && app.path == utf8(app.target.game);
+    const bool staged = route || seat || vr;
     ImGui::PushStyleColor(ImGuiCol_Text,amber);
     wrapped(t.title);
     ImGui::PopStyleColor();
-    if (!writable && !staged) muted_wrapped("Preview only. Choose a game folder and install the mod to save.");
-    else if (staged) muted_wrapped(route ? "Apply saves motor levels. Use Save selection for your device mix." :
-                                          "Apply here, then choose Save outputs. Test pulses use the overall strength.");
-    else if (t.mode==Tune::VR) {
-        muted_wrapped("The master switch mutes NHOE on all VR runtimes and keeps your levels. Requires mod 0.20.0 or newer.");
-        const bool vr_upgrade = !app.details.status.receipt || parse_version(app.details.status.version) < parse_version("0.19.3");
-        muted_wrapped(vr_upgrade
-            ? "These levels apply to the active VR runtime (requires mod version 0.19.3 or newer). Until Elite reports your activity, the lowest level is used."
-            : "These levels apply to the active VR runtime. Until Elite reports your activity, the lowest level is used.");
-    }
+    if (vr_old) muted_wrapped("Update the mod to 0.21.0 or newer to save per-hand tuning.");
+    else if (!writable && (!staged || vr)) muted_wrapped("Preview only. Choose a game folder and install the mod to save.");
+    else if (vr) muted_wrapped(app.details.vr_haptics ?
+        "Select L or R. Activity and group levels scale each effect. Save keeps both hands and all activities." :
+        "VR haptics are off. Your levels will apply when you turn them back on.");
+    else if (staged) muted_wrapped("Choose a motor or channel. Activity and group levels scale its effects. Save keeps all activities.");
     else if (game) muted_wrapped("Shared across outputs that support each effect. Search all groups by event or INI key.");
     else if (hardware) muted_wrapped("Each model shares one profile. Use the lowest comfortable force feedback limit.");
     else muted_wrapped("Trigger strength affects supported motors and fallback rumble.");
+    if (route && t.route>=0) {
+        const auto* gains=app.routes.rows[t.route].gain;
+        if (std::any_of(gains+3,gains+8,[](int v){return v!=100;}))
+            ImGui::Checkbox("Reset legacy effect levels to 100%",&t.reset_trims);
+    }
     const bool compact = ImGui::GetContentRegionAvail().x < 560*s;
     bool reset_scroll = ImGui::IsWindowAppearing();
     if (game || hardware) {
@@ -1272,32 +1579,22 @@ void tuning_dialog(App& app) {
     const bool stick = hardware && std::any_of(std::begin(edtrace::kFlightStickModels),
         std::end(edtrace::kFlightStickModels),[&](const auto& model) { return t.group == model.section; });
     if (stick && t.bank==2) muted_wrapped("Raise Minimum gradually if short pulses are hard to feel. Silent motors stay off.");
-    if (seat || route || stick) {
-        constexpr const char* pages[][3]{{"Ship","SRV","On foot"},{"By activity","By effect",nullptr},
-                                          {"Gain","Mapping","Limits and smoothing"}};
-        const auto& tabs = pages[seat ? 0 : route ? 1 : 2];
-        for (int i=0; i<3 && tabs[i]; ++i) {
+    if (stick) {
+        constexpr const char* tabs[]{"Gain","Mapping","Limits and smoothing"};
+        for (int i=0;i<3;++i) {
             if (i) ImGui::SameLine();
-            const bool active = stick ? t.bank == i : t.group == tabs[i];
-            if (active) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (ImGui::Button(tabs[i])) {
-                if (stick) t.bank = i; else t.group = tabs[i];
-                if (seat) t.activity = i;
-                reset_scroll = true;
-            }
-            if (active) ImGui::PopStyleColor();
+            if (t.bank==i) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            const bool selected=ImGui::Button(tabs[i]);
+            if (t.bank==i) ImGui::PopStyleColor();
+            if (selected) { t.bank=i; reset_scroll=true; }
         }
     }
-    const bool audio_profile=seat && edtrace::seat::IsAudio(app.current_output().model);
-    if (audio_profile) {
-        ImGui::SameLine();
-        const bool active=t.group=="Frequencies";
-        if (active) ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button("Frequencies")) { t.group="Frequencies"; reset_scroll=true; }
-        if (active) ImGui::PopStyleColor();
-    }
+    const bool audio_profile=seat && edtrace::seat::IsAudio(t.profile.model);
     const bool frequencies=audio_profile && t.group=="Frequencies";
-    if (frequencies && app.warning) wrapped(app.status_line);
+    if (audio_profile && ImGui::Button(frequencies ? "Back to activities" : "Hardware settings: frequencies")) {
+        t.group=frequencies ? "" : "Frequencies";
+        reset_scroll=true;
+    }
     const auto query = lower(t.search);
     const auto visible = [&](const Dial& f) {
         if (stick) {
@@ -1308,60 +1605,40 @@ void tuning_dialog(App& app) {
         return query.empty() ? f.group.empty() || f.group == t.group :
             lower(f.label+" "+f.key+" "+f.section+" "+readable(f.section)).find(query) != std::string::npos;
     };
-    const int active_zones = seat ? seat_mask(app.current_output()) : 0;
     const auto staged_output = [&] {
-        auto next = app.current_output();
-        size_t i = 0;
-        next.motors = t.motors.at("Seat").values;
-        next.gain = t.fields[i++].value;
-        if (edtrace::seat::IsAudio(next.model)) next.hz = t.fields[i++].value;
-        for (size_t s_idx = 0; s_idx < next.strength.size(); ++s_idx) {
-            const auto& f = t.fields[i++];
-            if (s_idx == 7 && active_zones == 1) {
-                next.damage = f.value > 0;
-                if (f.value > 0 || f.value != f.saved) next.strength[s_idx] = f.value;
-            } else {
-                next.strength[s_idx] = f.value;
-            }
+        auto next=t.profile;
+        const auto& edit=t.motors.at("Seat");
+        for (int a=0;a<3;++a) if (edit.saved.activity[a]!=edit.values.activity[a]) {
+            next.motors.activity[a]=edit.values.activity[a];
+            next.activity[a]=100;
+            if (!a) next.ship=true;
+            if (a==1) next.srv=true;
         }
-        if (edtrace::seat::IsAudio(next.model)) {
-            next.boost_gain = t.fields[i++].value;
-            next.travel_gain = t.fields[i++].value;
-            next.shield_gain = t.fields[i++].value;
-        }
-        next.landing = t.fields[i++].value;
-        if (active_zones != 1) next.damage = t.fields[i].value != 0;
-        next.tones=t.tones;
-        next.sweep=t.sweep;
+        next.mix=t.motor_mix;
         return next;
     };
-    const float rows_height = std::max(2*h,ImGui::GetContentRegionAvail().y - h - 6*s);
     const auto motor_entry = hardware ? t.motors.find(t.group) : t.motors.begin();
     const auto* model = hardware ? nullptr : edtrace::FlightStickForId(t.id);
     if (stick) for (const auto& candidate : edtrace::kFlightStickModels)
         if (t.group == candidate.section) model = &candidate;
-    const bool has_map = !frequencies && motor_entry != t.motors.end();
+    const bool has_map = motor_entry != t.motors.end();
     unsigned pad_zones = 0;
     if (has_map) {
         pad_zones = motor_layout(app,motor_entry->second,model);
-        if (!compact) ImGui::SameLine(0,18*s);
+        if (staged || !compact) ImGui::SameLine(0,18*s);
     }
+    const float rows_height = std::max(2*h,ImGui::GetContentRegionAvail().y - h - 6*s);
     if (ImGui::BeginChild("Levels",{0,rows_height})) {
         if (reset_scroll) ImGui::SetScrollY(0);
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(7*s,6*s));
         if (frequencies) {
             auto p=staged_output();
-            audio_events(app,p,s,true);
-            t.tones=p.tones;
-            t.sweep=p.sweep;
-            t.fields[1].value=p.hz;
-            for (int i=0;i<8;++i) t.fields[2+i].value=p.strength[i];
-            t.fields[10].value=p.boost_gain;
-            t.fields[11].value=p.travel_gain;
-            t.fields[12].value=p.shield_gain;
-            t.fields[13].value=p.landing;
-            if (active_zones!=1) t.fields[14].value=p.damage;
-            else if (!p.damage) t.fields[9].value=0;
+            audio_events(app,p,s);
+            t.profile.hz=p.hz;
+            t.profile.tones=p.tones;
+            t.profile.sweep=p.sweep;
+        } else if (staged) {
+            activity_mix(app,has_map ? &motor_entry->second : nullptr);
         } else if (ImGui::BeginTable("Levels",2,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH)) {
             ImGui::TableSetupColumn("Effect",ImGuiTableColumnFlags_WidthStretch,compact ? 1.1f : .88f);
             ImGui::TableSetupColumn("Level",ImGuiTableColumnFlags_WidthStretch,1);
@@ -1370,18 +1647,8 @@ void tuning_dialog(App& app) {
                 if (!visible(f)) continue;
                 found = true;
                 int zones = has_map ? 3 : 0;
-                if (seat) {
-                    zones = f.seat_zones & active_zones;
-                    if (!zones && f.group == "On foot") {
-                        ImGui::TableNextColumn();
-                        muted_wrapped(f.label);
-                        ImGui::TableNextColumn();
-                        ImGui::TextDisabled("%s  ·  %s", f.high == 1 ? "Off" : "0%",
-                                            f.seat_zones == 1 ? "No seat pan assigned" : "No back assigned");
-                        continue;
-                    }
-                } else if (model) {
-                    if (model->single()) zones = model->viperThrottle() ? 1 : 2;
+                if (model) {
+                    if (model->single()) zones = model->throttle() ? 1 : 2;
                     else if (hardware && f.key != "Enabled") {
                         const auto dest = f.key.find("To");
                         const auto motor = dest == f.key.npos ? f.key : f.key.substr(dest+2);
@@ -1400,28 +1667,28 @@ void tuning_dialog(App& app) {
         ImGui::PopStyleVar();
     }
     ImGui::EndChild();
-    ImGui::Checkbox("INI keys",&t.keys);
-    ImGui::SameLine();
-    if (ImGui::Button("Defaults")) {
-        for (auto& f : t.fields) if (visible(f) && (!seat || f.group != "On foot" || (f.seat_zones & active_zones))) f.value = f.factory;
-        if (frequencies) {
-            t.tones={};
-            t.sweep=0;
-            for (size_t i=1;i<t.fields.size();++i) t.fields[i].value=t.fields[i].factory;
+    if (!staged) {
+        ImGui::Checkbox("INI keys",&t.keys);
+        ImGui::SameLine();
+        if (ImGui::Button("Defaults")) {
+            for (auto& f : t.fields) if (visible(f)) f.value = f.factory;
+            if (has_map && (!stick || t.bank==0)) motor_entry->second.values.activity[t.activity] = edtrace::MotorLevels::full;
         }
-        if (has_map) motor_entry->second.values.activity[t.activity] = edtrace::MotorLevels::full;
+        ImGui::SetItemTooltip("Reset the visible settings to their defaults");
+        ImGui::SameLine();
     }
-    ImGui::SetItemTooltip("Reset the visible settings to their defaults");
-    ImGui::SameLine();
     std::vector<TuningSetting> edits;
     for (const auto& [section,edit] : t.motors)
         for (int a=0; a<3; ++a) for (int m=0; m<edit.count; ++m)
             if (edit.saved.activity[a][m] != edit.values.activity[a][m])
                 edits.push_back({section,motor_key(a,m),std::to_string(edit.values.activity[a][m])});
-    const auto changed = edits.size() + (audio_profile && (t.tones!=app.current_output().tones || t.sweep!=app.current_output().sweep)) + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
+    const bool mix_changed=t.reset_trims || (staged && t.motor_mix!=t.saved_mix);
+    const auto changed = edits.size() + mix_changed + (audio_profile && (t.profile.hz!=app.current_output().hz || t.profile.tones!=app.current_output().tones || t.profile.sweep!=app.current_output().sweep)) + std::count_if(t.fields.begin(),t.fields.end(),[](const Dial& f){return f.saved != f.value;});
     ImGui::BeginDisabled(!changed);
     if (ImGui::Button("Revert changes")) {
-        if (audio_profile) { t.tones=app.current_output().tones; t.sweep=app.current_output().sweep; }
+        t.reset_trims=false;
+        if (staged) t.motor_mix=t.saved_mix;
+        if (seat) t.profile=app.current_output();
         for (auto& f : t.fields) f.value = f.saved;
         for (auto& [section,edit] : t.motors) edit.values = edit.saved;
     }
@@ -1429,31 +1696,68 @@ void tuning_dialog(App& app) {
     ImGui::SameLine();
     if (!compact) {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%d changed",static_cast<int>(changed));
+        if (staged) ImGui::TextDisabled("%s",changed ? "Unsaved changes" : "No changes");
+        else ImGui::TextDisabled("%d changed",static_cast<int>(changed));
         ImGui::SameLine();
     }
-    const float apply = ImGui::CalcTextSize("Apply").x+2*ImGui::GetStyle().FramePadding.x;
+    const bool ready=staged && writable && (seat ? std::all_of(app.outputs.begin(),app.outputs.end(),
+        [](const auto& out){return !out.id.empty() && !out.zones.empty();}) : vr || app.details.controller.has_value());
+    const char* action=ready ? "Save" : "Apply";
+    const float apply = ImGui::CalcTextSize(action).x+2*ImGui::GetStyle().FramePadding.x;
     if (ImGui::GetContentRegionAvail().x > apply) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x-apply);
-    ImGui::BeginDisabled(!changed || ((!staged || (route && !edits.empty())) && !writable) || app.job.valid());
-    if (primary("Apply")) {
-        if (seat) {
+    ImGui::BeginDisabled(!changed || ((!staged || vr) && !writable) || app.job.valid());
+    if (primary(action)) {
+        if (vr) {
+            edits.clear();
+            edtrace::MotorBanks<4> mix{};
+            const char* keys[]{"Ship","Srv","OnFoot"};
+            for (int a=0;a<3;++a) {
+                const auto& levels=motor_entry->second.values.activity[a];
+                const bool shared=levels[0]==levels[1];
+                edits.push_back({"VR",keys[a],std::to_string(shared ? levels[0] : 100)});
+                std::copy_n(t.motor_mix[a].begin(),4,mix[a].begin());
+                for (int m=0;m<2;++m) mix[a][m].level=shared ? 100 : levels[m];
+            }
+            edits.push_back({"VR","HandMix",edtrace::EncodeMix(mix)});
+        } else if (seat) {
             app.current_output() = staged_output();
-            app.status_line="Choose Save outputs to apply these levels in game.";
+            if (ready) store_outputs(app);
+            else app.status_line="Choose Save outputs to apply these levels in game.";
         } else if (route) {
-            for (size_t i=0; i<t.fields.size(); ++i) app.routes.rows[t.route].gain[i] = t.fields[i].value;
-            app.status_line = "Device mix updated. Save selection to write your routes.";
+            if (t.route<0 && app.routes.Add(t.id)) t.route=app.routes.Find(t.id);
+            if (t.route<0) {
+                app.warning=true;
+                app.status_line="This device cannot be added to the current mix.";
+            } else {
+                auto& row=app.routes.rows[t.route];
+                row.effects={};
+                row.owns_levels=true;
+                row.motors={};
+                if (t.reset_trims) std::fill_n(row.gain+3,5,100);
+                for (int a=0;a<3;++a) {
+                    row.gain[a]=100;
+                    for (int m=0;m<(has_map ? motor_entry->second.count : 1);++m) {
+                        row.motors[a][m]=t.motor_mix[a][m];
+                        if (has_map) row.motors[a][m].level=motor_entry->second.values.activity[a][m];
+                    }
+                }
+                app.multi=true;
+                if (ready) store_controller(app,!app.details.status.receipt ||
+                    parse_version(app.details.status.version)<parse_version(NHOE_INSTALLER_VERSION),NHOE_INSTALLER_VERSION,false);
+                else app.status_line = "Device mix updated. Save selection to write your routes.";
+            }
         } else {
             for (const auto& f : t.fields)
                 if (f.value != f.saved)
                     edits.push_back({f.section,f.key,f.high == 2 ? hands[f.value] : std::to_string(f.value)});
         }
-        if (!seat && !edits.empty()) {
-            app.run("Saving tuning…",[game=app.target.game,edits=std::move(edits),route]() -> Finish {
+        if ((!staged || vr) && !edits.empty()) {
+            app.run("Saving tuning…",[game=app.target.game,edits=std::move(edits)]() -> Finish {
                 save_tuning(game,edits);
                 const auto tag=edtrace::seat::LiveLevels::Tag(read(game/"nhoe.ini",1024*1024));
-                return [route,tag](App& a) {
-                    a.status_line=route ? "Motor levels saved. Use Save selection for your device mix." : "Tuning saved.";
-                    if (!route) a.saved(tag);
+                return [tag](App& a) {
+                    a.status_line="Tuning saved.";
+                    a.saved(tag);
                 };
             });
         }
@@ -1713,9 +2017,11 @@ int audio_model(const edtrace::seat::Device& device) {
 }
 
 void set_locations(edtrace::seat::Profile& p, std::string locations) {
+    const auto previous=p.zones;
     locations.resize(p.zones.size(),'0');
     p.locations=std::move(locations);
     for (size_t i=0;i<p.zones.size();++i) p.zones[i]="XPBAPPBBPP"[p.locations[i]-'0'];
+    update_seat_groups(p,previous);
 }
 
 void audio_presets(edtrace::seat::Profile& p, const std::string& display_layout) {
@@ -1758,36 +2064,28 @@ void audio_presets(edtrace::seat::Profile& p, const std::string& display_layout)
     ImGui::EndCombo();
 }
 
-void audio_events(App& app,edtrace::seat::Profile& p,float scale,bool tuning) {
-    if (!tuning && !ImGui::CollapsingHeader("Effect strengths and frequencies",ImGuiTreeNodeFlags_DefaultOpen)) return;
+void flight_tones(edtrace::seat::Profile& p) {
+    p.tones={30,55,46,35,38,56,28,65,40,25,65};
+    p.sweep=55;
+}
+
+void audio_events(App& app,edtrace::seat::Profile& p,float scale) {
     muted_wrapped("Drag a tone fully left to follow the base tone. Play uses assigned channels. In game, save the output first.");
     ImGui::SetNextItemWidth(160*scale);
     ImGui::SliderInt("Base tone",&p.hz,25,80,"%d Hz",ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::Button("Use base tone for all")) { p.tones={}; p.sweep=0; }
     ImGui::SameLine();
-    if (ImGui::Button("Flight tones")) {
-        p.tones={30,55,46,35,38,56,28,65,40,25,65};
-        p.sweep=55;
-    }
-    if (!ImGui::BeginTable("Frequencies",4,ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) return;
+    if (ImGui::Button("Flight tones")) flight_tones(p);
+    if (!ImGui::BeginTable("Frequencies",3,ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("Effect",ImGuiTableColumnFlags_WidthStretch,1.2f);
-    ImGui::TableSetupColumn("Level",ImGuiTableColumnFlags_WidthStretch,1.f);
     ImGui::TableSetupColumn("Tone",ImGuiTableColumnFlags_WidthStretch,1.f);
     ImGui::TableSetupColumn("Preview",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Preview").x+12*scale);
     ImGui::TableHeadersRow();
     for (int i : {0,8,9,1,2,3,10,4,5,6,7}) {
         ImGui::PushID(i);
         ImGui::TableNextColumn();
-        if (i==6 || i==7) {
-            if (ImGui::Checkbox(voice_names[i],i==6 ? &p.landing : &p.damage) && i==7 && p.damage && !p.strength[7])
-                p.strength[7]=100;
-        }
-        else { ImGui::AlignTextToFramePadding(); wrapped(voice_names[i]); }
-        const bool cue_off = (i==6 && !p.landing) || (i==7 && !p.damage);
-        ImGui::BeginDisabled(cue_off);
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::SliderInt("##gain",i==10 ? &p.shield_gain : i==9 ? &p.travel_gain : i==8 ? &p.boost_gain : &p.strength[i],0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+        ImGui::AlignTextToFramePadding();
+        wrapped(voice_names[i]);
         ImGui::TableNextColumn();
         int tone=p.tones[i] ? p.tones[i] : 24;
         ImGui::SetNextItemWidth(-1);
@@ -1804,7 +2102,6 @@ void audio_events(App& app,edtrace::seat::Profile& p,float scale,bool tuning) {
         ImGui::BeginDisabled(app.job.valid() || p.id.empty() || !p.Peak(edtrace::seat::PreviewEffects(i),edtrace::seat::PreviewMode(i)));
         if (ImGui::Button("Play")) motor_sample(app,{},0,100,p,i);
         ImGui::SetItemTooltip("Play this effect through assigned channels at the selected strength. Save first while playing Elite.");
-        ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::PopID();
     }
@@ -1833,7 +2130,8 @@ void seat_section(App& app,bool audio_tab) {
                 app.output=app.outputs.size();
                 auto& p=app.outputs.emplace_back();
                 p.model=i;
-                if (IsAudio(i)) p.gain=5;
+                if (IsAudio(i)) { p.gain=5; flight_tones(p); }
+                update_seat_groups(p);
                 app.seats_scanned=false;
             }
         }
@@ -1849,24 +2147,7 @@ void seat_section(App& app,bool audio_tab) {
         (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!valid || !live_target);
     if (primary("Save outputs")) {
-        if (!writable || needs_upgrade) {
-            app.pending_seat = encoded_outputs;
-            app.warning = false;
-            app.status_line = needs_upgrade
-                ? "Outputs queued. Install version " + minimum + " or newer to apply them."
-                : "Outputs will be written to nhoe.ini when you install.";
-        } else {
-            app.run("Saving outputs…",[game=app.target.game,outputs=app.outputs,encoded=encoded_outputs]() -> Finish {
-                save_seat(game,encoded);
-                const auto tag=LiveLevels::Tag(read(game/"nhoe.ini",1024*1024));
-                return [outputs,tag](App& a) {
-                    a.details.outputs=outputs;
-                    a.pending_seat.reset();
-                    a.status_line="Output tuning saved.";
-                    a.saved(tag);
-                };
-            });
-        }
+        store_outputs(app);
     }
     ImGui::EndDisabled();
 
@@ -1954,8 +2235,8 @@ void seat_section(App& app,bool audio_tab) {
         if (ImGui::Checkbox("Allow shared playback, including the default device",&p.shared)) {
             if (!p.id.empty()) {
                 const auto positions=srs_positions(p,output_layout(app,p));
-                if (!positions.empty()) remap_srs_levels(p.motors,positions,srs_preview(p.model));
-                else { p.motors={}; p.damage=false; }
+                if (!positions.empty()) remap_srs_levels(p,positions,srs_preview(p.model));
+                else { p.motors={}; p.mix={}; p.damage=false; }
             }
             p.id.clear(); p.zones.clear(); p.layout.clear(); p.locations.clear();
             if (p.shared) p.gain=5;
@@ -2007,9 +2288,10 @@ void seat_section(App& app,bool audio_tab) {
             if (combo_option(label,p.Matches(d)) && !p.Matches(d)) {
                 const bool reordered=audio && reorder_channels(p,d);
                 if (!reordered) {
-                    if (!p.id.empty()) { p.motors={}; p.damage=false; }
+                    const bool replacing=!p.id.empty();
+                    if (replacing) { p.motors={}; p.mix={}; p.damage=false; }
                     else if (p.model==ShakeKit || p.model==UShake6)
-                        remap_srs_levels(p.motors,srs_preview(p.model),SrsLocations(p.model,d.layout));
+                        remap_srs_levels(p,srs_preview(p.model),SrsLocations(p.model,d.layout));
                     p.id=d.id; p.layout=d.layout; p.locations.clear();
                     p.events=Profile{}.events;
                     p.zones=p.model==HF8 ? "PPPPBBBB" : (p.model==Freyja || jet) ? "PPBBBB" :
@@ -2017,6 +2299,7 @@ void seat_section(App& app,bool audio_tab) {
                     p.zones.resize(d.channels);
                     if (!p.shared && (p.model==ShakeKit || p.model==UShake6))
                         set_locations(p,SrsLocations(p.model,p.layout));
+                    else if (replacing) update_seat_groups(p);
                     if (seat_mask(p)!=3) p.damage=false;
                 }
                 display_layout=p.layout;
@@ -2060,47 +2343,26 @@ void seat_section(App& app,bool audio_tab) {
     if (ImGui::GetContentRegionAvail().x>520*s || shaker) ImGui::SameLine();
     ImGui::SetNextItemWidth(std::min(245*s,ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize("Overall strength").x-12*s));
     ImGui::SliderInt("Overall strength",&p.gain,1,60,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-    const char* activities[]{"Ship","SRV","On foot"};
-    if (ImGui::BeginTable("Activity",3,ImGuiTableFlags_SizingStretchSame)) {
-        for (const auto* name:activities) { ImGui::TableNextColumn(); ImGui::TextUnformatted(name); }
-        for (int i=0;i<3;++i) {
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::SliderInt(i==0 ? "##ship" : i==1 ? "##srv" : "##foot",&p.activity[i],0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
-                if (i==0) p.ship=true;
-                if (i==1) p.srv=true;
-            }
-        }
-        ImGui::EndTable();
-    }
-    muted_wrapped("On foot uses only enabled landings and incoming hits. Set it to 0% for controller-only feedback.");
-    if (audio) audio_events(app,p,s,false);
     if (!p.zones.empty()) {
         ImGui::SeparatorText(audio ? "Channel routing" : jet ? "Zone assignment" : "Motor assignment");
         if (audio) {
             audio_presets(p, display_layout);
-            if (ImGui::GetContentRegionAvail().x>570*s) ImGui::SameLine();
-            for (int mode=0;mode<3;++mode) {
-                if (mode) ImGui::SameLine();
-                ImGui::RadioButton(activities[mode],&app.mix_activity,mode);
-            }
             bool enabled=false;
             for (size_t i=0;i<p.zones.size();++i)
-                enabled |= p.zones[i]!='X' && p.motors.activity[app.mix_activity][i]>0;
+                enabled |= p.zones[i]!='X';
             if (ImGui::GetContentRegionAvail().x>620*s) ImGui::SameLine();
             ImGui::BeginDisabled(!enabled || !selected || p.muted || app.job.valid());
             if (ImGui::Button("Identify channels")) {
-                app.run("Starting channel check…",[p,mode=app.mix_activity,versions=app.device_versions(),&current=app.identifying]() -> Finish {
+                app.run("Starting channel check…",[p,versions=app.device_versions(),&current=app.identifying]() -> Finish {
                     int previous=0;
                     for (size_t i=0;i<p.zones.size();++i) {
-                        const int level=p.motors.activity[mode][i];
-                        if (p.zones[i]=='X' || !level) continue;
+                        if (p.zones[i]=='X') continue;
                         require_game_stopped(GameCheck::TestPulse);
                         const int channel=static_cast<int>(i)+1;
                         if (!current.compare_exchange_strong(previous,channel)) break;
                         previous=channel;
                         auto test=p;
-                        test.gain=std::clamp((p.gain*level+50)/100,1,5);
+                        test.gain=std::min(p.gain,5);
                         const bool ok=Output{}.Test(test,static_cast<int>(i),seat_digest);
                         log_audio(std::string(ok ? "audio-test-sent" : "audio-test-failed")+" channel="+std::to_string(channel),versions);
                         if (!ok) throw std::runtime_error("Channel "+std::to_string(channel)+" unavailable. Refresh outputs and check the layout.");
@@ -2111,7 +2373,7 @@ void seat_section(App& app,bool audio_tab) {
                 });
             }
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Pulse assigned channels in order at up to 5%% strength. Skips zero channel levels for this activity.");
+            ImGui::SetItemTooltip("Pulse assigned channels in order at up to 5%% strength. Disabled channels stay silent.");
             if (p.zones.find_first_not_of('X')==p.zones.npos)
                 muted_wrapped("All channels are off. Assign a location to enable a channel.");
             else muted_wrapped("Amber follows the seat pan. Blue follows the back. Both zones receive vehicle effects.");
@@ -2120,13 +2382,12 @@ void seat_section(App& app,bool audio_tab) {
         constexpr const char* hf[]{"Right thigh","Left thigh","Right seat","Left seat","Right back","Left back","Right shoulder","Left shoulder"};
         constexpr const char* rz[]{"Right leg","Left leg","Right waist","Left waist","Right shoulder","Left shoulder"};
         const bool wide=ImGui::GetContentRegionAvail().x>650*s;
-        const bool table=wide && ImGui::BeginTable("Output map",audio ? 5 : 3,ImGuiTableFlags_RowBg);
+        const bool table=wide && ImGui::BeginTable("Output map",audio ? 4 : 3,ImGuiTableFlags_RowBg);
         const float pad_x = 2 * ImGui::GetStyle().FramePadding.x;
         if (table) {
             ImGui::TableSetupColumn(audio ? "Playback channel" : jet ? "Zone" : "Motor",ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Location",ImGuiTableColumnFlags_WidthFixed,combo_width(audio ? "Right footwell" : "Seat pan")+6*s);
             if (audio) {
-                ImGui::TableSetupColumn(activities[app.mix_activity],ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("Effects",ImGuiTableColumnFlags_WidthFixed,std::max(110*s,ImGui::CalcTextSize("All effects").x+pad_x+8*s));
             }
             ImGui::TableSetupColumn("Pulse",ImGuiTableColumnFlags_WidthFixed,std::max(78*s,ImGui::CalcTextSize("Test").x+pad_x+8*s));
@@ -2160,7 +2421,9 @@ void seat_section(App& app,bool audio_tab) {
             ImGui::SetNextItemWidth(combo_width(audio ? "Right footwell" : "Seat pan"));
             if (ImGui::Combo("##location",&role,roles,audio ? 10 : 4)) {
                 const auto previous=seat_mask(p);
+                const auto old_zones=p.zones;
                 p.zones[i]="XPBAPPBBPP"[role];
+                update_seat_groups(p,old_zones);
                 if (audio) {
                     if (p.layout.empty() && display_layout.size() == p.zones.size()) p.layout = display_layout;
                     if (p.locations.size() != p.zones.size()) {
@@ -2176,14 +2439,6 @@ void seat_section(App& app,bool audio_tab) {
             }
             if (audio) {
                 if (table) ImGui::TableNextColumn(); else ImGui::SameLine();
-                ImGui::BeginDisabled(p.zones[i]=='X');
-                ImGui::SetNextItemWidth(table ? -1 : 110*s);
-                ImGui::SliderInt("##channel",&p.motors.activity[app.mix_activity][i],0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-                if (released_slider() && selected && !p.muted && p.zones[i]!='X' && !app.job.valid())
-                    motor_sample(app,{},i,p.motors.activity[app.mix_activity][i],p);
-                ImGui::SetItemTooltip("Release to feel this channel for 1.5 seconds.");
-                ImGui::EndDisabled();
-                if (table) ImGui::TableNextColumn();
                 if (ImGui::Button(p.events[i]==all_events ? "All effects" : p.events[i] ? "Filtered" : "None"))
                     ImGui::OpenPopup("Effects");
                 if (ImGui::BeginPopup("Effects")) {
@@ -2199,11 +2454,10 @@ void seat_section(App& app,bool audio_tab) {
                 }
             }
             if (table) ImGui::TableNextColumn(); else ImGui::SameLine();
-            const int level=audio ? p.motors.activity[app.mix_activity][i] : 100;
-            ImGui::BeginDisabled(!selected || !level || p.muted || p.zones[i]=='X');
+            ImGui::BeginDisabled(!selected || p.muted || p.zones[i]=='X');
             if (ImGui::Button("Test")) {
                 auto test=p;
-                test.gain=std::max(1,(p.gain*level+50)/100);
+                if (audio) test.gain=std::min(p.gain,5);
                 app.run("Sending a short pulse…",[profile=test,i]() -> Finish {
                     require_game_stopped(GameCheck::TestPulse);
                     if (!Output{}.Test(profile,i,seat_digest))
@@ -2220,12 +2474,31 @@ void seat_section(App& app,bool audio_tab) {
     ImGui::EndDisabled();
 }
 
+std::map<std::string,std::string> remember_controllers(const std::vector<edtrace::ControllerChoice>& found) {
+    std::map<std::string,std::string> names;
+    try {
+        const auto file=config_directory()/"controller-names.json";
+        const auto saved=Json::parse(read_if_exists(file,1024*1024).value_or("{}"),nullptr,false);
+        if (saved.is_object()) for (const auto& [id,name]:saved.items())
+            if (name.is_string() && !name.get_ref<const std::string&>().empty()) names[id]=name.get<std::string>();
+        bool changed=false;
+        for (const auto& c:found) {
+            if (c.name.empty() || edtrace::FlightStickForId(c.id)) continue;
+            auto& name=names[lower(c.id)];
+            if (name!=c.name) { name=c.name; changed=true; }
+        }
+        if (changed) {
+            fs::create_directories(file.parent_path());
+            atomic_write(file,Json(names).dump(),false,true,true);
+        }
+    } catch (const std::exception&) {
+        // An unavailable name cache must not prevent device discovery.
+    }
+    return names;
+}
+
 void controller_section(App& app) {
     heading("Controller output");
-    if (ImGui::GetContentRegionAvail().x>390*app.scale) ImGui::SameLine();
-    ImGui::BeginDisabled(app.job.valid());
-    if (ImGui::Button("VR levels")) open_tuning(app,Tune::VR,"VR controllers by activity");
-    ImGui::EndDisabled();
     const auto* profile = &app.controller_id;
 #ifndef _WIN32
     if (!edtrace::IsLinuxControllerId(*profile) || !edtrace::FlightStickForId(*profile)) {
@@ -2241,6 +2514,30 @@ void controller_section(App& app) {
             open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",*profile);
         ImGui::EndDisabled();
     }
+    ImGui::PushID("VR");
+    ImGui::BeginDisabled(app.job.valid());
+    const bool writable=app.details.live && app.details.has_config && app.path==utf8(app.target.game);
+    const bool vr_upgrade=!app.details.status.receipt || parse_version(app.details.status.version)<parse_version("0.20.0");
+    ImGui::BeginDisabled(!writable || vr_upgrade);
+    bool enabled=app.details.vr_haptics;
+    if (ImGui::Checkbox("Enable VR haptics",&enabled)) {
+        app.run("Saving VR haptics…",[game=app.target.game,enabled]() -> Finish {
+            save_tuning(game,{{"VR","EnableHaptics",enabled ? "1" : "0"}});
+            const auto tag=edtrace::seat::LiveLevels::Tag(read(game/"nhoe.ini",1024*1024));
+            return [enabled,tag](App& a) {
+                a.details.vr_haptics=enabled;
+                a.status_line=enabled ? "VR haptics enabled." : "VR haptics muted.";
+                a.saved(tag);
+            };
+        });
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (gear("Tune VR hands, triggers and effects")) open_tuning(app,Tune::VR,"VR controllers  ·  Hands and triggers");
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    muted_wrapped(!writable || vr_upgrade ? "Select a game folder with NHOE 0.20.0 or newer to control VR haptics." :
+        "Saves immediately for both hands in OpenXR, SteamVR and Meta. Other outputs stay unchanged.");
     auto refresh = [&] {
         app.controllers_scanned = true;
         app.detailed_logging = detailed_device_logging();
@@ -2251,9 +2548,11 @@ void controller_section(App& app) {
             std::string scan_error;
             try { found = controllers(file, hash, versions); }
             catch (const std::exception& e) { scan_error = e.what(); }
-            return [found = std::move(found), notice = hid_notice(), slots = std::move(slots), scan_error](App& a) mutable {
+            auto names=remember_controllers(found);
+            return [found = std::move(found), names = std::move(names), notice = hid_notice(), slots = std::move(slots), scan_error](App& a) mutable {
                 a.hid = notice;
                 a.controllers = std::move(found);
+                a.controller_names = std::move(names);
                 a.steam_slots = std::move(slots);
                 if (!scan_error.empty()) {
                     a.warning = true;
@@ -2302,9 +2601,15 @@ void controller_section(App& app) {
         });
     };
     const auto selected = find_choice();
+    const auto offline_label = [&](const std::string& id) -> std::string {
+        if (const auto* model=edtrace::FlightStickForId(id)) return "Offline - " + std::string(model->name);
+        const auto saved=app.controller_names.find(lower(id));
+        if (saved!=app.controller_names.end()) return "Offline - " + saved->second;
+        return id.size()>14 ? "Offline - " + id.substr(0,8) + "..." + id.substr(id.size()-6) : "Saved controller (unavailable)";
+    };
     constexpr char automatic[] = "Automatic (primary gamepad)";
     const auto current = app.controller_id == "auto" ? automatic :
-        (selected != app.controllers.end() ? label(*selected) : "Saved controller (unavailable)");
+        (selected != app.controllers.end() ? label(*selected) : offline_label(app.controller_id));
 
     const auto test = [&](const std::string& id) {
         app.run("Sending a short vibration pulse…",
@@ -2424,19 +2729,12 @@ void controller_section(App& app) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Clear")) routes = {};
-        if (ImGui::GetContentRegionAvail().x >= 550 * app.scale) ImGui::SameLine(right - 245 * app.scale);
-        if (ImGui::RadioButton("By activity", !app.effects)) app.effects = false;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("By effect", app.effects)) app.effects = true;
-        const char* labels[] = {"Ship", "SRV", "On foot", "Native", "Movement", "Weapons", "Impacts", "Other"};
-        const int first = app.effects ? 3 : 0;
-        const int end = app.effects ? 8 : 3;
-        const bool wide = ImGui::GetContentRegionAvail().x >= (app.effects ? 875 : 690) * app.scale;
+        const bool wide=ImGui::GetContentRegionAvail().x>=550*app.scale;
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8 * app.scale, 5 * app.scale));
-        const bool table = wide && ImGui::BeginTable("Device mix", end - first + 2, ImGuiTableFlags_RowBg);
+        const bool table = wide && ImGui::BeginTable("Device mix", 3, ImGuiTableFlags_RowBg);
         if (table) {
             ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 3.2f);
-            for (int k = first; k < end; ++k) ImGui::TableSetupColumn(labels[k], ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("Overall strength",ImGuiTableColumnFlags_WidthStretch,1.5f);
             ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthFixed, 103 * app.scale);
             ImGui::TableHeadersRow();
         }
@@ -2460,18 +2758,15 @@ void controller_section(App& app) {
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
             wrapped(name);
+            if (!online) ImGui::SetItemTooltip("%s",id.c_str());
             if (const auto* model = edtrace::FlightStickForId(id); model && online) {
                 if (model->winwing()) muted_wrapped("Disable SimAppPro vibration before use.");
                 if (model->pxn()) muted_wrapped("Turn on the vibration switch if fitted.");
             }
-            for (int k = first; k < end; ++k) {
-                if (table) ImGui::TableNextColumn();
-                if (index < 0) continue;
-                ImGui::PushID(k);
-                ImGui::SetNextItemWidth(table ? -1 : ImGui::GetContentRegionAvail().x * 0.58f);
-                ImGui::SliderInt(table ? "##level" : labels[k], &routes.rows[index].gain[k], 0, 100,
-                                 "%d%%", ImGuiSliderFlags_AlwaysClamp);
-                ImGui::PopID();
+            if (table) ImGui::TableNextColumn();
+            if (index>=0) {
+                ImGui::SetNextItemWidth(table ? -1 : ImGui::GetContentRegionAvail().x*.5f);
+                ImGui::SliderInt(table ? "##level" : "Overall strength",&routes.rows[index].master,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
             }
             if (table) ImGui::TableNextColumn();
             if (index >= 0 && gear("Tune this device mix"))
@@ -2486,8 +2781,7 @@ void controller_section(App& app) {
         for (unsigned i = 0; i < routes.count;) {
             const std::string id(routes.rows[i].id);
             if (std::none_of(app.controllers.begin(), app.controllers.end(), [&](const auto& c) { return c.id == id; })) {
-                const auto* model = edtrace::FlightStickForId(id);
-                device(id, "Offline - " + (model ? std::string(model->name) : id.substr(0, 8) + "..." + id.substr(id.size()-6)), false);
+                device(id, offline_label(id), false);
                 if (routes.Find(id) < 0) continue;
             }
             ++i;
@@ -2495,31 +2789,37 @@ void controller_section(App& app) {
         if (table) ImGui::EndTable();
         ImGui::PopStyleVar();
         if (!routes.count) muted_wrapped("Select devices to set their vibration levels.");
-        if (!app.effects) {
+        {
             ImGui::BeginDisabled(!routes.count);
             const bool linux_pads_only = routes.count && edtrace::IsLinuxControllerId(routes.rows[0].id) &&
                 std::none_of(routes.rows, routes.rows + routes.count, [](const auto& row) { return edtrace::FlightStickForId(row.id); });
+            const auto reset_levels=[](edtrace::FeedbackRoute& row) {
+                row.owns_levels=true;
+                for (auto& bank:row.motors) for (auto& motor:bank) motor.level=100;
+            };
             if (ImGui::Button("Flight / walking")) {
                 for (unsigned i = 0; i < routes.count; ++i) {
                     auto& row = routes.rows[i];
                     const bool pad = linux_pads_only ? i != 0 : !edtrace::FlightStickForId(row.id) &&
                         (edtrace::SteamMotorMask(row.id) || edtrace::IsLinuxControllerId(row.id) || edtrace::IsGameInputRumbleId(row.id));
+                    reset_levels(row);
                     row.gain[0] = pad ? 0 : 100;
                     row.gain[1] = row.gain[2] = pad ? 100 : 0;
                 }
             }
             ImGui::SameLine();
             if (ImGui::Button("All activities"))
-                for (unsigned i = 0; i < routes.count; ++i) std::fill_n(routes.rows[i].gain, 3, 100);
+                for (unsigned i = 0; i < routes.count; ++i) {
+                    reset_levels(routes.rows[i]);
+                    std::fill_n(routes.rows[i].gain, 3, 100);
+                }
             ImGui::EndDisabled();
             if (linux_pads_only ||
                 (!routes.count && !app.controllers.empty() && edtrace::IsLinuxControllerId(app.controllers.front().id)))
                 muted_wrapped("Flight / walking assigns the first selected device to flight and the others to SRV and on-foot play.");
             else muted_wrapped("Flight / walking waits for Elite to report your activity. Pads handle SRV and on-foot play.");
-        } else {
-            muted_wrapped("Native adjusts Elite’s combined vibration. The other levels adjust effects added by the mod.");
         }
-        muted_wrapped("Selected devices play together. Set a level to 0% to mute it.");
+        muted_wrapped("Use the gear to tune each motor by activity and effect.");
         ImGui::Separator();
     }
     if (!app.multi) {
@@ -2540,13 +2840,20 @@ void controller_section(App& app) {
         invalid_id |= app.controller_id != "auto" && !edtrace::IsLinuxControllerId(app.controller_id);
 #endif
         ImGui::BeginDisabled(invalid_id);
-        if (gear("Tune selected output")) {
+        if (gear("Hardware settings")) {
             const auto& id = app.controller_id;
             if (edtrace::FlightStickForId(id) || edtrace::IsFfbControllerId(id))
                 open_tuning(app,Tune::Hardware,"Shared by model  ·  Flight controls and force feedback",id);
             else open_tuning(app,Tune::Pad,current,id);
         }
         ImGui::EndDisabled();
+        if (!invalid_id && app.controller_id!="auto" && app.controller_id!=edtrace::kWinwingAll.id &&
+            (!app.routes.count || (app.routes.count==1 && app.routes.Find(app.controller_id)>=0))) {
+            if (ImGui::Button("Tune by activity")) {
+                open_tuning(app,Tune::Route,current,app.controller_id,app.routes.Find(app.controller_id));
+            }
+            ImGui::SetItemTooltip("Open the device mixer. One selected device can use the same motor profiles as multiple devices.");
+        }
         available = find_choice() != app.controllers.end();
 #ifdef _WIN32
         const bool has_rumble = std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
@@ -2578,31 +2885,18 @@ void controller_section(App& app) {
     const bool linux_routes = app.multi ? app.routes.count && edtrace::IsLinuxControllerId(app.routes.rows[0].id)
                                         : edtrace::IsLinuxControllerId(app.controller_id);
     const bool native_hid = app.multi ? app.routes.NeedsNativeHid() : edtrace::FeedbackRoutes::NeedsNativeHid(app.controller_id);
-    const std::string minimum = native_hid ? "0.19.2" : linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
+    const bool expanded = app.multi ? app.routes.NeedsExpandedProfiles() : edtrace::FeedbackRoutes::NeedsExpandedProfiles(app.controller_id) ||
+        (app.controller_id==edtrace::kWinwingAll.id && std::any_of(app.controllers.begin(),app.controllers.end(),[](const auto& c) {
+            const auto* model=edtrace::FlightStickForId(c.id);
+            return model && model->winwing() && edtrace::FeedbackRoutes::NeedsExpandedProfiles(c.id);
+        }));
+    const std::string minimum = expanded ? "0.21.0" : native_hid ? "0.19.2" : linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
     const bool needs_upgrade = (native_hid || app.multi || edtrace::FlightStickForId(app.controller_id)) &&
         (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
     ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
                          (app.multi ? !app.routes.count : app.controller_id != "auto" && !available));
     if (primary("Save selection")) {
-        const auto selection = app.multi ? app.routes.Encode() : app.controller_id;
-        if (!app.details.controller || needs_upgrade) {
-            app.pending_controller = selection;
-            app.pending_viper_group = viper && selection == edtrace::kWinwingAll.id;
-            app.warning = false;
-            app.status_line = needs_upgrade ? "Selection queued. Install version " + minimum + " or newer to apply it."
-                                            : "Selection will be written to nhoe.ini when you install.";
-        } else {
-            app.run("Saving controller selection…", [target = app.target, id = selection]() -> Finish {
-                save_controller(target.game, id);
-                const auto tag=edtrace::seat::LiveLevels::Tag(read(target.game/"nhoe.ini",1024*1024));
-                return [id,tag](App& a) {
-                    a.details.controller = id;
-                    a.pending_controller.reset();
-                    a.status_line = "Selection saved. Restart Elite for device changes.";
-                    a.saved(tag);
-                };
-            });
-        }
+        store_controller(app,needs_upgrade,minimum,viper);
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();

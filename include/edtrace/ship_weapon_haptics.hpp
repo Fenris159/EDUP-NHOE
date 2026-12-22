@@ -70,7 +70,7 @@ class ShipWeaponHaptics {
   void Accept(const OnFootInput& input, bool permitted, bool overlapping) noexcept;
   using PendingCall = bool (*)(std::uint64_t object) noexcept;
   ShipMotionDispatch DispatchMotion(std::uint64_t now, ShipMotionPost post, PendingCall pending) noexcept;
-  HapticFrame Sample(std::uint64_t now, PendingCall pending = nullptr, SeatEffects* seat = nullptr) noexcept;
+  HapticFrame Sample(std::uint64_t now, PendingCall pending = nullptr, SeatEffects* seat = nullptr, fx::Sources* sources = nullptr) noexcept;
   bool Overflowed() const noexcept { return overflowed_; }
 
  private:

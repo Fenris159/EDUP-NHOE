@@ -717,6 +717,8 @@ std::string saved_seat(const fs::path& game) {
 std::string seat_minimum_version(std::string_view profile) {
     const auto outputs = edtrace::seat::ParseOutputs(std::string(profile));
     if (outputs.empty()) return {};
+    if (std::any_of(outputs.begin(),outputs.end(),[](const auto& p) { return p.detailed() || p.effects.active(); }))
+        return "0.21.0";
     if (std::any_of(outputs.begin(), outputs.end(),
             [](const auto& p) { return p.model == edtrace::seat::JetPad; })) return "0.19.5";
     if (outputs.size() > 1 || std::any_of(outputs.begin(), outputs.end(),
@@ -799,7 +801,8 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             const bool viper = options.viper_group || edtrace::ControllerEqualsIgnoreCase(id, edtrace::kViperThrottleId) ||
                                routes.Find(edtrace::kViperThrottleId) >= 0;
             const bool native_hid = routes.count ? routes.NeedsNativeHid() : edtrace::FeedbackRoutes::NeedsNativeHid(id);
-            const std::string minimum = native_hid ? "0.19.2" : edtrace::IsLinuxControllerId(routes.count ? routes.rows[0].id : id)
+            const bool expanded = routes.count ? routes.NeedsExpandedProfiles() : edtrace::FeedbackRoutes::NeedsExpandedProfiles(id);
+            const std::string minimum = expanded ? "0.21.0" : native_hid ? "0.19.2" : edtrace::IsLinuxControllerId(routes.count ? routes.rows[0].id : id)
                 ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
             if (parse_version(payload.version) < parse_version(minimum))
                 throw std::runtime_error("Select version " + minimum + " or newer to install this controller configuration.");

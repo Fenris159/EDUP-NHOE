@@ -177,7 +177,8 @@ BOOL CALLBACK enum_dinput_ffb_cb(LPCDIDEVICEINSTANCEW inst, LPVOID context) {
     if (name.empty()) name = wide_to_utf8(inst->tszInstanceName);
     if (name.empty()) name = "Force Feedback controller";
     try {
-        list->push_back({std::move(id), std::move(name), edtrace::kControllerMotorFfb});
+        const auto usb = edtrace::DirectInputUsbProduct(inst->guidProduct);
+        list->push_back({std::move(id), std::move(name), edtrace::kControllerMotorFfb, LOWORD(usb), HIWORD(usb)});
     } catch (...) {
         return DIENUM_STOP;
     }
@@ -459,7 +460,7 @@ void with_controllers(const fs::path& package, std::string_view checksum, Visit 
         if (ffb.supported) {
             const auto ffb_id = edtrace::GameInputFfbControllerId(*device);
             if (!ffb_id.empty()) {
-                rows.push_back({device.get(), {ffb_id, display, edtrace::kControllerMotorFfb}, ffb});
+                rows.push_back({device.get(), {ffb_id, display, edtrace::kControllerMotorFfb, device->GetVendorId(), device->GetProductId()}, ffb});
             }
         }
     }
@@ -525,6 +526,8 @@ static ControllerTestResult send_test(const fs::path& package, std::string_view 
         if (!edtrace::FlightStickTest(*model,motor,gain))
             throw std::runtime_error(model->neo() ? "NEO test failed. Check the TFHT driver and green PC mode LED, then close the Thrustmaster control panel and refresh."
                 : model->winwing() ? "WINWING test failed. Disable SimAppPro vibration, check the USB connection and refresh."
+                : model->mtp() ? "MTP test failed. Close MOZA Cockpit and check the throttle USB serial port, then refresh."
+                : model->product == 0x3331 ? "Phantom Hawk test failed. Check the USB connection and refresh."
                 : model->pxn() ? "PXN test failed. Check the vibration switch and USB connection, then refresh."
                 : "VelocityOne test failed. Connect one matching stick in PC mode and refresh.");
         return {std::string(id), model == &edtrace::kWinwingAll ? 0u : model->motors()};

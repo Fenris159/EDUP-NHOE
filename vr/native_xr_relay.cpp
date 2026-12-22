@@ -68,7 +68,7 @@ struct Relay {
           {
             std::lock_guard<std::mutex> lock(cache_mutex);
             if(valid&&armed&&still_ready&&epoch.load(std::memory_order_acquire)==sent_epoch)
-              cache={message.frame,now,sent_epoch,true,message.active};
+              cache={message.frame,now,sent_epoch,true,message.active,message.hand_flags};
             else cache={};
           }
 #ifdef ED_NATIVE_XR_RELAY_FIXTURE

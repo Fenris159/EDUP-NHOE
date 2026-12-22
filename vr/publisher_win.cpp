@@ -12,6 +12,9 @@ bool winsock=false;
 SRWLOCK lock=SRWLOCK_INIT;
 HapticFrame latest{};
 routing::PulseWindow peaks;
+unsigned char hand_flags=0;
+int hand_mode=-1;
+bool preview=false;
 std::atomic<bool> pending_stop{false};
 std::uint64_t latest_written=0;
 bool latest_known=false;
@@ -55,21 +58,52 @@ DWORD VrOutputStart(bool requested) noexcept {
   error.store(failure); return failure;
 }
 void VrOutputPublish(HapticFrame frame) noexcept {
-  if(!enabled.load(std::memory_order_acquire)||!accepting.load(std::memory_order_acquire)) return;
+  if(!enabled.load(std::memory_order_acquire)||!accepting.load(std::memory_order_acquire)||routing::vr_custom) return;
   if(!TryAcquireSRWLockExclusive(&lock)) {
     if(!HapticNonzero(frame)) pending_stop.store(true);
     return;
   }
-  if(!accepting.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&lock); return; }
+  if(!accepting.load(std::memory_order_acquire)||routing::vr_custom||preview) { ReleaseSRWLockExclusive(&lock); return; }
+  if(hand_flags) { hand_flags=0; peaks={}; }
   if(pending_stop.exchange(false)) peaks={};
   latest=HapticScale(frame,1); latest_written=GetTickCount64(); latest_known=true;
   peaks.Record(latest,latest_written);
   ReleaseSRWLockExclusive(&lock); frames.fetch_add(1,std::memory_order_relaxed);
 }
+void VrOutputUpdateHands() noexcept {
+  if (!enabled.load(std::memory_order_acquire)) return;
+  const bool sample=routing::Pulsing("vr") || routing::Pulsing("vr-both");
+  AcquireSRWLockExclusive(&lock);
+  const int mode=routing::context.load();
+  const bool custom=routing::vr_custom.load();
+  if (preview!=sample || (hand_flags!=0)!=(sample||custom) || (custom && mode!=hand_mode)) {
+    latest_known=false;
+    peaks={};
+  }
+  hand_mode=mode;
+  preview=sample;
+  hand_flags=sample ? 1 : custom ? routing::vr_flags : 0;
+  if (hand_flags && accepting && !routing::Muted()) {
+    if (sample) {
+      latest=routing::pulse.Pad(15);
+      if (routing::Pulsing("vr-both")) {
+        if (routing::pulse.motor<2) latest.low=latest.high=routing::pulse.level*.01f;
+        else latest.left=latest.right=routing::pulse.level*.01f;
+      }
+      peaks={};
+    } else latest=routing::vr_frame;
+    latest_written=GetTickCount64();
+    latest_known=true;
+    peaks.Record(latest,latest_written);
+    frames.fetch_add(1,std::memory_order_relaxed);
+  }
+  ReleaseSRWLockExclusive(&lock);
+}
 BOOL WINAPI VrOutputReadFrame(DWORD route,BOOL session_ready,VrBridgeFrame* output) noexcept {
   const DWORD incoming=GetLastError();
   if(!output) { SetLastError(incoming); return FALSE; }
   const bool valid=output->size==sizeof(VrBridgeFrame)&&output->version==1&&route>=1&&route<=4;
+  const bool legacy_xr=valid && route==static_cast<DWORD>(VrBackend::OpenXR) && output->generation!=kRequestHandFlags;
   *output={};
   if(!valid||!enabled.load(std::memory_order_acquire)||!TryAcquireSRWLockExclusive(&lock)) { SetLastError(incoming); return FALSE; }
   const auto now=GetTickCount64();
@@ -80,7 +114,12 @@ BOOL WINAPI VrOutputReadFrame(DWORD route,BOOL session_ready,VrBridgeFrame* outp
     if(pending_stop.exchange(false) || routing::Muted()) { peaks={}; latest_known=false; }
     output->frame=peaks.Take(vrbridge::FreshFrame(latest,true,now,latest_written,latest_known),now);
     const auto mode=routing::context.load(std::memory_order_relaxed);
-    const int gain=routing::VrActivityGain(mode);
+    if (legacy_xr && hand_flags) {
+      // Old readers mirror the stronger grip to both hands. Preserve hand mutes.
+      output->frame.low=output->frame.high=std::min(output->frame.low,output->frame.high);
+    } else output->hand_flags=hand_flags;
+    const int gain=preview && routing::vr_enabled ? 100 : routing::VrActivityGain(mode);
+    if (hand_flags && !preview && mode!=hand_mode) output->frame={};
     output->frame=HapticScale(output->frame,gain*.01f);
     if(HapticNonzero(output->frame)) policy.NoteNonzero(route);
   }
@@ -121,7 +160,7 @@ bool VrOutputPoll(bool gain_enabled,bool desktop_focused) noexcept {
     VrBridgeFrame sample{};
     const DWORD route=poll.kind==vrbridge::Kind::NativeOpenXRPoll?4:static_cast<DWORD>(VrBackend::SteamVR);
     const bool owns=VrOutputReadFrame(route,poll.active,&sample)!=FALSE;
-    const auto reply=vrbridge::Encode({vrbridge::Kind::Frame,owns,poll.nonce,poll.sequence,sample.frame});
+    const auto reply=vrbridge::Encode({vrbridge::Kind::Frame,owns,poll.nonce,poll.sequence,sample.frame,static_cast<unsigned char>(sample.hand_flags)});
     if(sendto(socket_handle,reinterpret_cast<const char*>(reply.data()),reply.size(),0,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer))==static_cast<int>(reply.size()))
       replies.fetch_add(1,std::memory_order_relaxed);
   }
@@ -138,7 +177,7 @@ void VrOutputStop() noexcept {
   accepting.store(false,std::memory_order_release); gain_ready.store(false,std::memory_order_release);
   if(socket_handle!=INVALID_SOCKET) { closesocket(socket_handle); socket_handle=INVALID_SOCKET; }
   if(winsock) { WSACleanup(); winsock=false; }
-  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; peaks={}; udp_peers[0]={}; udp_peers[1]={}; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
+  AcquireSRWLockExclusive(&lock); latest={}; latest_known=false; peaks={}; preview=false; hand_flags=0; udp_peers[0]={}; udp_peers[1]={}; policy.Clear(GetTickCount64()); PublishSelection(); ReleaseSRWLockExclusive(&lock);
 }
 VrOutputStats VrOutputGetStats() noexcept {
   return {error.load(),listening.load(),polls.load(),replies.load(),frames.load(),enabled.load(),focused.load(),backend.load(),generation.load()};

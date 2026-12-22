@@ -70,8 +70,11 @@ struct EffectWindow {
       for (auto field : {&SeatEffects::engine,&SeatEffects::engine_only,&SeatEffects::boost,
                          &SeatEffects::travel,&SeatEffects::weapons,&SeatEffects::equipment,
                          &SeatEffects::impacts,&SeatEffects::shields,&SeatEffects::srv,
+                         &SeatEffects::propulsion,&SeatEffects::srv_motion,&SeatEffects::sco,&SeatEffects::acceleration,&SeatEffects::environment,&SeatEffects::touchdown,
+                         &SeatEffects::srv_collision,&SeatEffects::srv_shields,&SeatEffects::rig,
                          &SeatEffects::turret,&SeatEffects::landing})
         e.*field=std::max(e.*field,peak.*field);
+      for (unsigned k=0;k<fx::Count;++k) e.raw[k]=std::max(e.raw[k],peak.raw[k]);
       if (!e.hit || e.hit_start==peak.hit_start) {
         e.hit=std::max(peak.hit,e.hit);
         e.hit_start=peak.hit_start;
@@ -92,6 +95,12 @@ struct Profile {
   std::array<int,voices> tones{};
   std::array<int,8> events{all_events,all_events,all_events,all_events,all_events,all_events,all_events,all_events};
   int boost_gain = 100, travel_gain = 100, shield_gain = 100, sweep = 0;
+  fx::Overrides effects;
+  MotorMixes mix{};
+  bool detailed() const {
+    for (const auto& bank:mix) for (const auto& m:bank) if (m.active()) return true;
+    return false;
+  }
   bool NeedsV2() const;
   bool Matches(const Device& d) const;
   bool SameRouting(const Profile& p) const {

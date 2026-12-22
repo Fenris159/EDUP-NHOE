@@ -356,6 +356,7 @@ void Submit(Session& s) noexcept {
   const auto reader=Reader();
   if(!reader) { UpdateStatus(s); return; }
   edtrace::VrBridgeFrame frame{};
+  frame.generation=edtrace::kRequestHandFlags;
   const bool owns=reader(static_cast<VrDword>(kBackend),ready?1:0,&frame)!=0;
   s.claimed=owns; s.reported=ready;
   if(!ready||!owns) {
@@ -376,7 +377,7 @@ void Submit(Session& s) noexcept {
   constexpr unsigned order[]{2,3,0,1};
   for(const auto output:order) {
     if(!available[output]) { StopOutput(s,output); continue; }
-    const auto amplitudes=edtrace::OpenXRMotorAmplitudes(frame.frame,available,.6f);
+    const auto amplitudes=edtrace::OpenXRMotorAmplitudes(frame.frame,available,.6f,frame.hand_flags!=0);
     XrHapticActionInfo info{}; info.type=XR_TYPE_HAPTIC_ACTION_INFO;
     info.action=instance.actions[output]; info.subactionPath=instance.hands[output%2];
     if(amplitudes[output]==0) { StopOutput(s,output); continue; }

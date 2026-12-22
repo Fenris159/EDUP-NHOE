@@ -293,10 +293,11 @@ void SetOnFootTriggerRouting(const TriggerRouting& routing) noexcept {
 }
 void ApplyHapticsConfig(const HapticsConfig& config) noexcept {
   use_config_masters = true;
-  onfoot_configured.store(config.AnyOnFootEngineEnabled() || routing::seat_enabled,std::memory_order_relaxed);
-  sco_configured.store(config.sco_enabled,std::memory_order_relaxed);
-  if (ship_configured.exchange(config.ship_combat_enabled,std::memory_order_relaxed)!=config.ship_combat_enabled)
-    ship_engine.SetNativeMotionScaling(config.ship_combat_enabled);
+  onfoot_configured.store(config.AnyOnFootEngineEnabled() || routing::seat_enabled || routing::HasOverrides(),std::memory_order_relaxed);
+  const bool overrides = routing::HasOverrides();
+  sco_configured.store(config.sco_enabled || overrides,std::memory_order_relaxed);
+  ship_configured.store(config.ship_combat_enabled || overrides,std::memory_order_relaxed);
+  ship_engine.SetNativeMotionScaling(config.ship_combat_enabled);
   space_controller_enabled = config.space_enabled && config.space_strength > 0.0f;
   flight_dynamics_scale = config.onfoot_scales.flight_dynamics;
   dynamics_gain = config.EffectiveOnFootScales().space_group_scale * flight_dynamics_scale;
@@ -343,6 +344,8 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   const bool track_seat = routing::seat_enabled.load();
   bool seat = track_seat && seat_ready && input_ready && !routing::paused;
   routing::seat_effects = {};
+  routing::sources={};
+  auto* sources=routing::HasOverrides() ? &routing::sources : nullptr;
   routing::supplemental = {};
   auto& trace = routing::trace;
   trace.travel = trace.dynamics = 0;
@@ -365,9 +368,11 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   const bool track_telemetry = sink != nullptr;
   const bool track_sco = sco_configured.load(std::memory_order_relaxed);
   const bool track_ship = ship_configured.load(std::memory_order_relaxed);
+  const bool ship_levels=ship_strength>0 || sources;
+  const bool sco_levels=sco_strength>0 || sources;
   ready = ready && available && track_onfoot && !routing::paused;
-  ship_ready = ship_ready && available && track_ship && ship_strength > 0 && !routing::paused;
-  sco_ready = sco_ready && available && track_sco && sco_strength > 0 && !routing::paused;
+  ship_ready = ship_ready && available && track_ship && ship_levels && !routing::paused;
+  sco_ready = sco_ready && available && track_sco && sco_levels && !routing::paused;
   auto current_activity = SetActivity(activity,ready);
   auto current_ship_activity = SetActivity(ship_activity,ship_ready);
   auto current_sco_activity = SetActivity(sco_activity,sco_ready);
@@ -390,8 +395,8 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
       motion.since = input.milliseconds;
       if (was_paused != routing::paused) {
         ready = input_ready && available && track_onfoot && !routing::paused;
-        ship_ready = input_ship_ready && available && track_ship && ship_strength > 0 && !routing::paused;
-        sco_ready = input_sco_ready && available && track_sco && sco_strength > 0 && !routing::paused;
+        ship_ready = input_ship_ready && available && track_ship && ship_levels && !routing::paused;
+        sco_ready = input_sco_ready && available && track_sco && sco_levels && !routing::paused;
         current_activity = SetActivity(activity, ready);
         current_ship_activity = SetActivity(ship_activity, ship_ready);
         current_sco_activity = SetActivity(sco_activity, sco_ready);
@@ -630,13 +635,14 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
   routing::seat_effects.since = motion.since;
   const auto onfoot_frame = use_config_masters ?
       engine.Sample(now, routing::enabled.load() ? routing::categories : nullptr,
-                    seat || trace.enabled ? &routing::seat_effects : nullptr) : HapticScale(engine.Sample(now),strength);
+                    seat || trace.enabled ? &routing::seat_effects : nullptr,sources) : HapticScale(engine.Sample(now,nullptr,nullptr,sources),strength);
   const auto ship_frame = ship_ready ?
-      (use_config_masters ? ship_engine.Sample(now,&ShipCallPending)
-                          : HapticScale(ship_engine.Sample(now,&ShipCallPending),ship_strength)) : HapticFrame{};
+      (use_config_masters ? ship_engine.Sample(now,&ShipCallPending,nullptr,sources)
+                          : HapticScale(ship_engine.Sample(now,&ShipCallPending,nullptr,sources),ship_strength)) : HapticFrame{};
+  HapticFrame raw_sco{};
   const auto sco_frame = sco_ready ?
-      (use_config_masters ? sco_engine.Sample(now)
-                          : HapticScale(sco_engine.Sample(now),sco_strength)) : HapticFrame{};
+      (use_config_masters ? sco_engine.Sample(now,&raw_sco)
+                          : HapticScale(sco_engine.Sample(now,&raw_sco),sco_strength)) : HapticFrame{};
   HapticFrame movement{}, impact{};
   if (ready && !routing::paused) {
     auto& effects = routing::seat_effects;
@@ -648,7 +654,6 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
           ? 1.0f - (now - start - grace) / static_cast<float>(active_ms) : 0.0f;
     };
     auto grip = routing::seat_grip.Read(now,motion.since);
-    const auto onset_time = routing::seat_onset.Time();
     const auto onset = routing::seat_onset.Take(now,motion.since);
     const float current_grip=grip;
     const bool retrigger=onset>0 && onset<=motion.previous_grip;
@@ -658,17 +663,38 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
     const auto grip_time = routing::seat_grip.Time();
     if (!grip && motion.had_grip)
       motion.last_stop = (grip_time >= motion.since && grip_time <= now) ? grip_time + 1 : now;
-    const auto since = std::max(motion.last_stop,motion.since);
+    // Keep voices from the same Wwise buffer together, but retire earlier
+    // tags when a different voice takes over without an intervening stop.
+    const auto latest=std::max({routing::seat_engine.Time(),routing::seat_weapon.Time(),routing::seat_impact.Time(),
+        routing::seat_travel.Time(),routing::seat_environment.Time(),routing::docking.Time(),routing::touchdown.Time(),
+        routing::seat_srv.Time(),routing::seat_jets.Time(),routing::srv_shield.Time(),routing::srv_equipment.Time()});
+    const auto pulse_since = std::max(motion.last_stop,motion.since);
+    const auto since = latest>25 && latest<=now+20 ? std::max(pulse_since,latest-25) : pulse_since;
+    effects.separated=true;
+    const auto tag=[&](fx::Kind kind,const routing::NativePeak& peak,float level) {
+      if (!sources && !seat) return;
+      const auto cutoff = kind==fx::Weapons || kind==fx::Hull ? pulse_since : since;
+      HapticFrame raw{peak.low.Read(now,cutoff),peak.high.Read(now,cutoff)};
+      HapticFrame normal{};
+      if (level) {
+        if (!HapticNonzero(raw)) normal=raw={level,level};
+        else normal={peak.scaled_low.Read(now,cutoff),peak.scaled_high.Read(now,cutoff)};
+      } else {
+        raw={peak.muted_low.Read(now,motion.since,35),peak.muted_high.Read(now,motion.since,35)};
+      }
+      effects.raw[kind]=std::max({effects.raw[kind],raw.low,raw.high});
+      if (sources) sources->Add(0,kind,normal,raw);
+    };
     if (routing::context == 0) {
       if (seat && !seat_weapons.Overflowed()) seat_weapons.Sample(now,&ShipCallPending,&effects);
-      // Allow the voice to precede its grip by one Wwise buffer across a poll boundary.
-      const auto edge=onset ? onset_time : grip_time;
-      const auto weapon_since=rising && edge>12 ? std::max(since,edge-12) : since;
-      const float attack = grip ? routing::seat_weapon.Take(now,weapon_since) : 0.f;
+      const float attack = grip ? routing::seat_weapon.Take(now,pulse_since) : 0.f;
       auto engines = std::min(grip,routing::seat_engine.Read(now,since));
       auto travel_level = std::min(grip,routing::seat_travel.Read(now,since));
-      auto collision = std::min(grip,routing::seat_impact.Read(now,since,60));
-      const auto environment = std::min(grip,routing::seat_environment.Read(now,since));
+      auto collision = std::min(grip,routing::seat_impact.Read(now,pulse_since,60));
+      const auto dock=std::min(grip,routing::docking.Read(now,since));
+      const auto ambient=std::min(grip,routing::seat_environment.Read(now,since));
+      effects.touchdown=std::min(grip,routing::touchdown.Read(now,since));
+      const auto environment=std::max({dock,ambient,effects.touchdown});
       if (!grip || engines || travel_level || collision || environment || grip>current_grip || retrigger)
         motion.weapon_until = 0;
       if (attack && !engines && !travel_level && !collision && !environment && grip==current_grip && rising) {
@@ -730,6 +756,23 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
         movement = {force,force*.45f};
         impact = {HapticUnit(hit*impact_gain),HapticUnit(hit*impact_gain*.8f)};
       }
+      if (sources) {
+        const auto move=[&](fx::Kind kind,float raw,float gain) {
+          const auto f=HapticUnit(raw*gain);
+          sources->Add(1,kind,{f,f*.45f},{raw,raw*.45f});
+        };
+        move(fx::Boost,boost,boost_gain);
+        move(fx::Travel,transition,travel_gain);
+        move(fx::Acceleration,dynamics_raw,space_controller_enabled ? dynamics_gain : 0.f);
+        sources->Add(3,fx::Hull,impact,{hit,hit*.8f});
+      }
+      tag(now<motion.boost_window_until ? fx::Boost : fx::Engines,routing::seat_engine,engines);
+      tag(fx::Travel,routing::seat_travel,travel_level);
+      tag(fx::Hull,routing::seat_impact,collision);
+      tag(fx::Weapons,routing::seat_weapon,weapon);
+      tag(fx::Other,routing::seat_environment,ambient);
+      tag(fx::Other,routing::docking,dock);
+      tag(fx::Landing,routing::touchdown,effects.touchdown);
       if (travel_level) trace.phase="travel";
       else if (charging) trace.phase=now<motion.spool.Countdown() ? "countdown" : "charge";
       else if (motion.jump && now<motion.jump+1040) trace.phase="departure";
@@ -744,8 +787,12 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
       }
       effects.boost = native_boost ? engines : boost;
       effects.travel = std::max({effects.travel,travel_level,transition});
-      effects.engine_only = std::max({effects.engine, seat ? HapticUnit(seat_sco.Sample(now).low) : 0.f,
-                                      native_boost ? 0.f : engines, dynamics_seat, environment});
+      effects.sco=seat ? HapticUnit(seat_sco.Sample(now).low) : 0.f;
+      effects.propulsion=std::max(effects.engine,native_boost ? 0.f : engines);
+      effects.acceleration=dynamics_seat;
+      effects.raw[fx::Acceleration]=dynamics_raw;
+      effects.environment=std::max(dock,ambient);
+      effects.engine_only=std::max({effects.propulsion,effects.sco,dynamics_seat,environment});
       effects.engine = std::max(effects.engine_only,effects.travel);
       effects.shields = HapticUnit(1.6f*effects.impacts);
       effects.impacts = std::max(collision,hit);
@@ -754,27 +801,59 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
       trace.expires = engine.ActiveSrvThrustersUntil();
       const auto jets = std::min(grip,routing::seat_jets.Read(now,since));
       const auto srv = std::min(grip,routing::seat_srv.Read(now,since));
-      const auto collision = std::min(grip,routing::seat_impact.Read(now,since,60));
+      const auto collision = std::min(grip,routing::seat_impact.Read(now,pulse_since,60));
+      const auto shield=std::min(grip,routing::srv_shield.Read(now,since));
+      const auto equipment=std::min(grip,routing::srv_equipment.Read(now,since));
+      effects.srv_shields=std::max(effects.srv_shields,shield);
+      effects.rig=std::max(effects.rig,equipment);
+      tag(fx::Shields,routing::srv_shield,shield);
+      tag(fx::Equipment,routing::srv_equipment,equipment);
       const unsigned grace = motion.collision ? 40 : 0;
       const auto end = motion.impact+grace+160;
-      if (!grip || jets || srv || collision || retrigger) motion.contact_grip=false;
-      if (!motion.native_contact && motion.impact && now<end && (collision || (grip && !jets && !srv && (rising || !motion.had_grip)))) {
+      if (!grip || jets || srv || shield || equipment || collision || retrigger) motion.contact_grip=false;
+      if (!motion.native_contact && motion.impact && now<end && (collision || (grip && !jets && !srv && !shield && !equipment && (rising || !motion.had_grip)))) {
         motion.native_contact=true;
         motion.contact_grip=!collision;
       }
-      const float contact=std::max(.8f*fallback_decay(motion.impact,160,grace),.25f*decay(motion.suspension,100));
+      const float bump=.8f*fallback_decay(motion.impact,160,grace);
+      const float suspension=.25f*decay(motion.suspension,100);
+      const float contact=std::max(bump,suspension);
+      const auto contact_kind=motion.collision ? fx::Hull : fx::Landing;
       if (!motion.native_contact || now>=end) {
         const float force=HapticUnit(contact*srv_contact_gain);
         impact={force,force*.65f};
+        if (sources) {
+          const auto add=[&](fx::Kind kind,float raw) {
+            const auto f=HapticUnit(raw*srv_contact_gain);
+            sources->Add(3,kind,{f,f*.65f},{raw,raw*.65f});
+          };
+          add(contact_kind,bump);
+          add(fx::Movement,suspension);
+        }
       }
       const float native = motion.native_contact && motion.contact_grip && now<end+1000 ? grip : 0.f;
-      effects.srv=std::max({effects.srv,jets,srv,collision,native,motion.native_contact && now<end ? 0.f : contact});
+      const auto kind=motion.native_contact && motion.impact ? contact_kind : fx::Hull;
+      tag(fx::Movement,routing::seat_jets,jets);
+      tag(fx::Movement,routing::seat_srv,srv);
+      tag(kind,routing::seat_impact,std::max(collision,native));
+      const bool fallback=!motion.native_contact || now>=end;
+      effects.srv_motion=std::max({effects.srv_motion,jets,srv,fallback ? suspension : 0.f});
+      (kind==fx::Landing ? effects.touchdown : effects.srv_collision)=std::max(collision,native);
+      if (fallback) {
+        auto& contact_level=motion.collision ? effects.srv_collision : effects.touchdown;
+        contact_level=std::max(contact_level,bump);
+      }
+      effects.srv=std::max({effects.srv,effects.srv_motion,effects.touchdown,effects.srv_collision,shield,equipment});
       if (!grip && now>=end) motion.native_contact=false;
       if (contact) trace.expires=std::max({trace.expires,end,motion.suspension+100});
     }
     motion.had_grip = grip > 0;
   }
   if (trace.enabled) trace.expired_holds = engine.Stats().expired_holds;
+  if (sources) {
+    sources->Add(1,fx::Travel,sco_frame,raw_sco);
+    sources->Add(4,fx::Travel,travel,travel);
+  }
   routing::categories[0] = HapticMaximum(routing::categories[0], HapticMaximum(sco_frame,movement));
   routing::categories[2] = HapticMaximum(routing::categories[2], impact);
   routing::categories[1] = HapticMaximum(routing::categories[1], ship_frame);

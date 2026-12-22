@@ -212,17 +212,29 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
     if (identity.status == SourceIdentityStatus::Known) {
       const auto gain = NativeMotionEffectiveGain(identity.sound_id, identity.game_object_id);
       const bool scale = controller && (gain.low != 1.0f || gain.high != 1.0f);
-      routing::SeatPeak* peak = nullptr;
+      routing::NativePeak* peak = nullptr;
       if (identity.mute_fade_ratio > 0) {
         switch (ClassifyNativeMotionSound(identity.sound_id)) {
           case NativeMotionCategory::ShipEnginesAndModules:
-          case NativeMotionCategory::DockingAndStations: peak = &routing::seat_engine; break;
+            peak = identity.sound_id==196214670u ? &routing::seat_environment : &routing::seat_engine;
+            break;
+          case NativeMotionCategory::DockingAndStations:
+            peak = identity.sound_id==551598453u ? &routing::touchdown : &routing::docking;
+            break;
           case NativeMotionCategory::ShipWeapons: peak = &routing::seat_weapon; break;
           case NativeMotionCategory::FsdAndSupercruise: peak = &routing::seat_travel; break;
           case NativeMotionCategory::ShipImpacts:
           case NativeMotionCategory::Explosions: peak = &routing::seat_impact; break;
           case NativeMotionCategory::Srv:
-            peak = identity.sound_id == 1029655199u ? &routing::seat_jets : &routing::seat_srv;
+            switch (identity.sound_id) {
+              case 1029655199u: peak=&routing::seat_jets; break;
+              case 614190459u: peak=&routing::srv_shield; break;
+              case 278422917u: case 472938264u: case 734432170u: case 792741682u:
+              case 929785024u: case 930164147u: peak=&routing::srv_equipment; break;
+              case 42053122u: case 137621748u: case 306734221u: case 384611961u: case 401245079u:
+              case 411506506u: case 860735002u: case 914498694u: case 1054161041u: peak=&routing::seat_impact; break;
+              default: peak=&routing::seat_srv; break;
+            }
             break;
           case NativeMotionCategory::ThargoidAndEnvironment:
             peak = &routing::seat_environment;
@@ -252,14 +264,27 @@ void WINAPI ScaleMotionExecute(void* self, void* buffer) noexcept {
             if (peak) {
               const float db = std::clamp(identity.volume_db, -96.0f, 12.0f);
               const float voice_gain = std::pow(10.0f, db / 20.0f) * HapticUnit(identity.mute_fade_ratio);
-              float level = 0;
+              float levels[2]{};
               for (unsigned ch = 0; ch < channels && ch < 2; ++ch) {
                 const auto* plane = samples + ch * header.max_frames;
                 for (unsigned i = 0; i < header.valid_frames; ++i)
-                  level = std::max(level, HapticUnit(std::fabs(plane[i])));
+                  levels[ch] = std::max(levels[ch], HapticUnit(std::fabs(plane[i])));
+                levels[ch]=HapticUnit(levels[ch]*voice_gain);
               }
-              level = HapticUnit(level * voice_gain);
-              if (level > 0.02f) peak->Record(GetTickCount64(), level);
+              const auto level=std::max(levels[0],levels[1]);
+              if (level > 0.02f) {
+                const auto now=GetTickCount64();
+                if (scale && !gain.low && !gain.high) {
+                  peak->muted_low.Record(now,levels[0]);
+                  peak->muted_high.Record(now,levels[1]);
+                } else {
+                  peak->low.Record(now,levels[0]);
+                  peak->high.Record(now,levels[1]);
+                  peak->scaled_low.Record(now,levels[0]*gain.low);
+                  peak->scaled_high.Record(now,levels[1]*gain.high);
+                  peak->Record(now,level);
+                }
+              }
             }
             if (scale) ScaleNativeMotionBuffer(samples, channels, header.max_frames, header.valid_frames,
                                                identity.sound_id, identity.game_object_id);

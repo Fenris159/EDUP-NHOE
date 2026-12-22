@@ -1,35 +1,31 @@
-## EDUP-NHOE 0.20.0
+## EDUP-NHOE 0.21.0
 
-**Feel weapon recoil over engine rumble, follow the FSD from charge to arrival, and tune each shaker while you play.** This release improves how gamepads, flight controls, seats and shakers share short and overlapping effects.
+**Using an installer older than 0.19.6? Download the new installer manually once.** Earlier clients can update the mod while leaving the installer itself behind. Close Elite and the Frontier launcher, open the new installer and choose **Installation → Update mod**. With 0.19.6 or later, use **Update available**. Update both parts before saving new device profiles.
 
-[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-x86_64.AppImage) · [Debian / Ubuntu](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/edup-nhoe-installer_0.20.0_amd64.deb) · [Portable Linux](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-linux-x86_64.tar.gz) · [Arch recipe](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-Installer-0.20.0-aur.tar.gz)
+[Windows installer](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-Installer-0.21.0-win64.exe) · [Linux AppImage](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-Installer-0.21.0-x86_64.AppImage) · [Debian / Ubuntu](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/edup-nhoe-installer_0.21.0_amd64.deb) · [Portable Linux](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-Installer-0.21.0-linux-x86_64.tar.gz) · [Arch recipe](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-Installer-0.21.0-aur.tar.gz)
 
-### Updating
+Manual installs for [Windows](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-0.21.0-windows-x64.zip), [Linux/Proton](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-0.21.0-linux-proton-x64.zip) and [macOS/CrossOver](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.21.0/EDUP-NHOE-0.21.0-macos-crossover-x64.zip) include platform instructions. Mac support covers gamepads.
 
-Close Elite and the Frontier launcher. In installer **0.19.6**, select **Update available** and confirm. If you have an older installer, download **0.20.0** above and choose **Installation → Update mod**. Update both the installer and the mod to use live meters, effect previews and the VR switch. Your saved tuning carries over.
+### One rig, different jobs
 
-Manual installs for [Windows](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-windows-x64.zip), [Linux/Proton](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-linux-proton-x64.zip) and [macOS/CrossOver](https://github.com/Fenris159/EDUP-NHOE/releases/download/v0.20.0/EDUP-NHOE-0.20.0-macos-crossover-x64.zip) include platform instructions. Mac support covers gamepads.
+Keep engine rumble in the throttle, feel weapon recoil in the stick and use the gamepad on foot. Under **Controller → Multiple devices**, select each device and open its gear. Pick a motor and expand **Ship**, **SRV** or **On foot**. Adjust the activity, an effect group or a single effect. **ALL** edits the current activity across motors. Other activities keep their own settings.
 
-### In flight and on the ground
+- Start with **Game effects** for shared settings. Use **+** to override an individual effect and **x** to return to the inherited value. Save changes during play. Close Elite to change devices or routing.
+- Tune each VR hand and its trigger level with the gear beside **Enable VR haptics**. The switch mutes both hands immediately without changing the rest of your rig. Trigger separation depends on the runtime and controller.
+- The installer remembers device names so you can identify saved controllers while they are offline.
+- Older motor levels carry over when you save a device mix. Applying a routing preset resets motor activity strengths and keeps individual effect settings.
+- Short shots and impacts can still reach filtered motors and seats during sustained engine rumble. Linux seat profiles retain effect overrides when the companion starts.
 
-- Short shots and impacts can survive between device polls. Recoil comes through more clearly during sustained engine vibration, and simultaneous outputs share the same start and stop decisions.
-- Added FSD charging and countdown feedback. Improved continuity through supercruise engagement, hyperspace entry, arrival and cancelled jumps.
-- Improved boost, hull and shield impacts, SRV touchdown, suspension, turret fire and collision timing. Fixed cases where a native hit could produce a second pulse.
-- Muting feedback now clears queued pulses so they cannot replay when you return. Two-motor XInput pads keep the intended recoil strength when a shot also drives a trigger.
-- Seats and shakers now receive more fuel scooping, refuelling, neutron supercharging, SRV shield, cargo scoop and Scorpion boarding effects. On foot, optional landing thumps and brief damage pings stay separate from walking, weapons and tools.
-- Improved weak effects on HF8 and JetPad, single-zone boost levels, Steam Controller refresh timing, Linux URSA MINOR output and delivery to VR and CrossOver controllers. Reduced audio buffering on Windows and Linux.
+### More flight controls
 
-### Tune your rig on Windows and Linux/Proton
+- Added experimental WINCTRL URSA MINOR Combat Throttle Metal and Metal.EX profiles, plus Orion2 MFSSB ViperAce EX, StrikeAce E, CarrierAce grip and throttle options. Expanded Linux/Proton support for WINWING sticks and throttles.
+- Added MOZA MTP, PXN NAVOS FX20 S and T, and Speedlink Phantom Hawk profiles. Linux also supports more Turtle Beach and PXN devices, plus selected driver-based rumble outputs.
+- Added Windows force feedback profiles for WINCTRL Cyber Taurus, Brunner and FFBeast. The combined strength limit starts at 10% for recognized bases.
 
-- Open **Frequencies** in shaker tuning to set strength and tone for 11 effects. Use **Play** to hear and feel each effect through its assigned channels. Save the output first when Elite is running.
-- Check assigned effects and live output meters to see which seat or shaker is receiving a command. Look for **EDUP-NHOE shakers** in your audio mixer.
-- Save tuning during play and watch for confirmation that Elite loaded it. Close Elite to change devices or channel routing.
-- Under **Controller → VR levels**, turn off **Enable VR controller haptics** to mute NHOE on SteamVR, OpenXR and Meta while keeping your saved activity levels and other outputs.
+### Starting levels
 
-### Compatibility and diagnostics
+- Stick grips emphasize recoil. Throttles favor engine rumble. URSA MINOR sticks retain a lighter cue from the opposite trigger.
+- New multi-zone seats and shakers emphasize movement in the pan and recoil in the backrest. New audio outputs start with **Flight tones**. Existing profiles can apply **Seat defaults** or **Flight tones** manually.
+- Incoming cargo manifest scans are silent by default. A saved `[Space]` → `ManifestScanner` value still applies. Set it to `0` to silence scans on an existing profile. Your own exploration scanners keep their settings.
 
-If the installer test worked but Elite stayed quiet with **EDUP Next** or another compatible XInput proxy, try your existing controller selection again. NHOE can now send its own rumble and stops directly to system XInput without requiring a particular proxy version or publisher. This change adds no new DirectInput gamepad profiles.
-
-For missed or lingering effects, enable **Detailed device logging (24 hours)**, reproduce one action and share the relevant part of `feedback-timing.log` in a [hardware report](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose). Include `controller-routing.log` for detection issues.
-
-**Testing** — 1,800 simulated scenarios covered 30 events, 20 timing offsets and three output configurations. The checks compared software commands against expected timing, including the shorter on-foot seat ping. Physical response varies by hardware. Feedback on VelocityOne, 8BitDo and multi-soundcard setups is especially welcome.
+See the [hardware and setup guide](https://github.com/Fenris159/EDUP-NHOE/blob/v0.21.0/README.md#flight-controls) for platform requirements. The Flightdeck throttle requires driver-provided rumble on Linux. Independent detent control remains unavailable. New profiles were checked in simulation. [Hardware feedback](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) on motor placement, strength and timing is welcome.

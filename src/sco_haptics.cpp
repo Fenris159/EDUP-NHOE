@@ -196,15 +196,16 @@ void ScoHaptics::Accept(const OnFootInput& input, bool permitted) noexcept {
   }
 }
 
-HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
+HapticFrame ScoHaptics::Sample(std::uint64_t now, HapticFrame* raw_frame) noexcept {
   if (!active_) return {};
   const float master = ClampScale(scales_.master_scale, 1.0f);
-  if (master <= 0.0f) return {};
+  if (master <= 0.0f && !raw_frame) return {};
   HapticFrame result{};
   if (pulse_ != Pulse::None && now >= pulse_start_) {
     const auto elapsed = now - pulse_start_;
     const auto raw = pulse_ == Pulse::Engage ? Envelope(kEngage, elapsed) : Envelope(kDisengage, elapsed);
     const float aspect = ClampScale(pulse_ == Pulse::Engage ? scales_.engage_jolt : scales_.disengage_jolt, 2.0f);
+    if (raw_frame) *raw_frame=raw;
     result = ScaleFrame(raw, master * aspect);
     if (!HapticNonzero(raw) && elapsed >= 2500) pulse_ = Pulse::None;
   }
@@ -229,6 +230,7 @@ HapticFrame ScoHaptics::Sample(std::uint64_t now) noexcept {
           HapticUnit(trig_env),
           HapticUnit(trig_env),
       };
+      if (raw_frame) *raw_frame=HapticMaximum(*raw_frame,turbulence);
       const float turb_scale = master * ClampScale(scales_.turbulence, 2.0f);
       result = HapticMaximum(result, ScaleFrame(turbulence, turb_scale));
     }

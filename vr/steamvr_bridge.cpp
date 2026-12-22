@@ -238,7 +238,7 @@ int main(int argc,char** argv) {
         const bool valid=client.Poll(nonce,++sequence,ready,reply);
         edtrace::vrbridge::HandFrame hands{};
         const bool owned=valid&&ready&&reply.active;
-        if(valid) { ++received; if(owned) hands=edtrace::vrbridge::MapHands(reply.frame,strength); }
+        if(valid) { ++received; if(owned) hands=edtrace::vrbridge::MapHands(reply.frame,strength,reply.hand_flags); }
         else ++missed;
         // Standby adapters emit nothing, including zeros. Otherwise an
         // unselected API could cancel the currently selected runtime's output.

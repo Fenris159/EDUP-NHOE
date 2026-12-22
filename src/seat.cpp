@@ -11,7 +11,8 @@ int PickHitChannel(const Profile& p, const SeatEffects& e) noexcept {
   for (std::size_t i = 0; i < limit; ++i) {
     if ((p.events[i] & (1 << 7)) &&
         (pan_only ? p.zones[i] == 'P' : p.zones[i] == 'B' || p.zones[i] == 'A') &&
-        p.motors.activity[2][i]) {
+        p.motors.activity[2][i] && (!p.detailed() || (p.mix[2][i].group(fx::Damage)>0 &&
+          (p.mix[2][i].effects.level[fx::Damage]<0 ? p.damage && p.effects.level[fx::Damage]!=0 : p.mix[2][i].effects.level[fx::Damage]>0)))) {
       targets[count++] = static_cast<unsigned>(i);
     }
   }
@@ -23,7 +24,7 @@ int PickHitChannel(const Profile& p, const SeatEffects& e) noexcept {
 
 bool Profile::NeedsV2() const {
   const Profile defaults;
-  return shared || muted || !layout.empty() || !locations.empty() || activity != defaults.activity ||
+  return detailed() || effects.active() || shared || muted || !layout.empty() || !locations.empty() || activity != defaults.activity ||
          tones != defaults.tones || events != defaults.events || sweep ||
          (IsAudio(model) && (boost_gain != strength[0] || travel_gain != strength[0] || shield_gain != strength[3]));
 }
@@ -44,6 +45,8 @@ std::string Profile::Encode() const {
     for (int v : events) out << ' ' << v;
     out << ' ' << boost_gain << ' ' << travel_gain << ' ' << shield_gain << ' ' << sweep << ' ' << (locations.empty() ? "-" : locations);
   }
+  if (effects.active()) out << ' ' << effects.Encode();
+  if (detailed()) out << ' ' << EncodeMix(mix);
   return out.str();
 }
 Profile Profile::Parse(const std::string& text) {
@@ -73,7 +76,12 @@ Profile Profile::Parse(const std::string& text) {
         for (int& v : p.tones) if (!frequency(v)) return {};
         for (int& v : p.events) if (!(in >> v) || v<0 || v>all_events) return {};
         if (!(in >> p.boost_gain >> p.travel_gain >> p.shield_gain) || p.boost_gain<0 || p.boost_gain>100 ||
-            p.travel_gain<0 || p.travel_gain>100 || p.shield_gain<0 || p.shield_gain>100 || !frequency(p.sweep) || !(in >> p.locations) || (in >> extra)) return {};
+            p.travel_gain<0 || p.travel_gain>100 || p.shield_gain<0 || p.shield_gain>100 || !frequency(p.sweep) || !(in >> p.locations)) return {};
+        if (in >> extra) {
+          if (extra.front()=='m') {
+            if (!ParseMix(extra,p.mix) || (in >> extra)) return {};
+          } else if (!p.effects.Parse(extra) || ((in >> extra) && (!ParseMix(extra,p.mix) || (in >> extra)))) return {};
+        }
         if (p.locations == "-") p.locations.clear();
         if (!p.locations.empty() && (p.locations.size()!=p.zones.size() || p.locations.find_first_not_of("0123456789")!=p.locations.npos)) return {};
       }
@@ -139,31 +147,129 @@ SeatEffects PreviewEffects(int voice) {
   return effects;
 }
 
+// Preserve individual signals through the four-float relay until the destination
+// motor is known. The first 24-bit word identifies the active signals. The
+// remaining 72 bits are shared by their nonzero inherited and override levels.
+struct Detail {
+  struct Cue { fx::Kind kind; int voice; float value; };
+  static constexpr int count=11;
+  static std::array<Cue,count> Cues(const SeatEffects& e,int mode) {
+    if (mode==2) return {{{fx::Landing,6,e.landing},{fx::Damage,7,e.hit}}};
+    if (mode==1) return {{{fx::Movement,4,e.separated ? e.srv_motion : e.srv},
+        {fx::Landing,4,e.touchdown},{fx::Hull,4,e.srv_collision},{fx::Shields,4,e.srv_shields},
+        {fx::Equipment,4,e.rig},{fx::Weapons,5,e.turret}}};
+    return {{{fx::Engines,0,e.separated ? e.propulsion : e.travel ? e.engine_only : e.engine},
+        {fx::Acceleration,0,e.acceleration},{fx::Other,0,e.environment},{fx::Landing,0,e.touchdown},
+        {fx::Travel,0,e.sco},{fx::Weapons,1,e.weapons},{fx::Equipment,2,e.equipment},
+        {fx::Hull,3,e.impacts},{fx::Boost,8,e.boost},{fx::Travel,9,e.travel},{fx::Shields,10,e.shields}}};
+  }
+  static int Gain(const Profile& p,int v) {
+    return v<8 ? p.strength[v] : !IsAudio(p.model) ? p.strength[v==10 ? 3 : 0] :
+           v==8 ? p.boost_gain : v==9 ? p.travel_gain : p.shield_gain;
+  }
+  static float Signal(const Cue& cue,const SeatEffects& e,bool raw) {
+    const auto [kind,voice,value]=cue;
+    if (!raw || (kind==fx::Travel && voice==0)) return HapticUnit(value);
+    return HapticUnit(kind==fx::Acceleration && e.separated ? e.raw[kind] : std::max(value,e.raw[kind]));
+  }
+  int mode=0, hit=-1;
+  std::array<float,count*2> values{};
+  Signals LevelsFor(const Profile& p,int channel) const {
+    Signals result{};
+    const auto cues=Cues({},mode);
+    const auto& motor=p.mix[mode][channel];
+    for (int i=0;i<count;++i) {
+      const auto [kind,v,unused]=cues[i];
+      if (v==7 && channel!=hit) continue;
+      const int local=motor.effects.level[kind];
+      if (local<0 && ((v==6 && !p.landing) || (v==7 && !p.damage))) continue;
+      const int override=local<0 ? p.effects.level[kind] : local;
+      const float value=override<0 ? values[i]*Gain(p,v) : values[i+count]*override;
+      result[v]=std::max(result[v],value*.0001f*motor.level*motor.group(kind));
+    }
+    return result;
+  }
+  static unsigned Bits(unsigned mask) {
+    unsigned n=0;
+    for (;mask;mask&=mask-1) ++n;
+    return n ? std::min(16u,72/n) : 0;
+  }
+  static HapticFrame Pack(const Profile& p,const SeatEffects& e,int mode) {
+    Detail d;
+    const auto cues=Cues(e,mode);
+    unsigned mask=0;
+    const int hit=mode==2 && e.hit>0 ? PickHitChannel(p,e) : -1;
+    for (int i=0;i<count;++i) {
+      const auto kind=cues[i].kind;
+      const auto v=cues[i].voice;
+      if ((mode==2 && i>=2) || (mode==1 && i>=6) || (v==7 && hit<0)) continue;
+      for (unsigned c=0;c<p.zones.size();++c) {
+        const auto& motor=p.mix[mode][c];
+        if (p.zones[c]=='X' || !p.motors.activity[mode][c] || !(p.events[c]&(1<<v)) ||
+            (v==6 && p.zones[c]=='B') || (v==7 && static_cast<int>(c)!=hit) || !motor.group(kind)) continue;
+        const int local=motor.effects.level[kind];
+        if (local<0 && ((v==6 && !p.landing) || (v==7 && !p.damage))) continue;
+        const int override=local<0 ? p.effects.level[kind] : local;
+        if (!override || (override<0 && !Gain(p,v))) continue;
+        const int k=i+(override<0 ? 0 : count);
+        const float level=Signal(cues[i],e,override>=0);
+        if (level>0) { d.values[k]=level; mask|=1u<<k; }
+      }
+    }
+    if (!mask) return {};
+    const unsigned bits=Bits(mask), max=(1u<<bits)-1;
+    unsigned words[3]{},pos=0;
+    for (float v:d.values) if (v>0) {
+      const unsigned q=std::max(1L,std::lround(v*max));
+      for (unsigned b=0;b<bits;++b,++pos) words[pos/24]|=((q>>b)&1u)<<(pos%24);
+    }
+    const unsigned header=(mask<<2)|mode|(hit<0 ? 0u : static_cast<unsigned>(hit+1)<<20);
+    return {header/16777216.f,words[0]/16777216.f,words[1]/16777216.f,words[2]/16777216.f};
+  }
+  static Detail Read(HapticFrame frame) {
+    Detail d;
+    const auto word=[](float v){return static_cast<unsigned>(std::lround(HapticUnit(v)*16777216.f))&0xffffffu;};
+    const unsigned header=word(frame.low);
+    d.mode=header&3;
+    if (d.mode==3) return {};
+    if (d.mode==2) d.hit=static_cast<int>(header>>20)-1;
+    const unsigned mask=(d.mode==2 ? header&0xfffffu : header)>>2;
+    const unsigned bits=Bits(mask),words[]{word(frame.high),word(frame.left),word(frame.right)};
+    unsigned pos=0;
+    for (int i=0;i<2*count;++i) if (mask&(1u<<i)) {
+      unsigned q=0;
+      for (unsigned b=0;b<bits;++b,++pos) q|=((words[pos/24]>>(pos%24))&1u)<<b;
+      d.values[i]=q/static_cast<float>((1u<<bits)-1);
+    }
+    return d;
+  }
+};
+
+static Signals VoiceLevels(const Profile& p,const SeatEffects& e,int mode) {
+  Signals out{};
+  for (const auto& cue:Detail::Cues(e,mode)) {
+    const int v=cue.voice;
+    if ((v==6 && !p.landing) || (v==7 && !p.damage) || (mode && !v)) continue;
+    const int override=p.effects.level[cue.kind];
+    const float value=Detail::Signal(cue,e,override>=0);
+    out[v]=std::max(out[v],value*(override<0 ? Detail::Gain(p,v) : override)*.01f);
+  }
+  return out;
+}
+
 // Eleven event amplitudes and a combined activity/hit byte fit in the four
 // normalized relay floats. Each component carries three exactly representable bytes.
 HapticFrame Profile::AudioFrame(const SeatEffects& e,int mode) const {
   if (muted || mode<0 || mode>2 || !activity[mode] || (!mode && !ship) || (mode==1 && !srv)) return {};
-  Signals levels{};
-  int hit_channel = -1;
-  if (!mode) {
-    levels[0]=e.travel ? e.engine_only : e.engine;
-    levels[1]=e.weapons; levels[2]=e.equipment; levels[3]=e.impacts;
-    levels[8]=e.boost; levels[9]=e.travel; levels[10]=e.shields;
-  } else if (mode==1) {
-    levels[4]=e.srv; levels[5]=e.turret;
-  } else {
-    if (landing) levels[6]=e.landing;
-    if (damage && e.hit > 0) {
-      hit_channel = PickHitChannel(*this, e);
-      if (hit_channel >= 0) levels[7] = e.hit;
-    }
-  }
+  if (detailed()) return Detail::Pack(*this,e,mode);
+  auto levels=VoiceLevels(*this,e,mode);
+  const int hit_channel=levels[7] ? PickHitChannel(*this,e) : -1;
+  if (hit_channel<0) levels[7]=0;
   unsigned data[12]{};
   bool active = false;
   for (int i=0;i<voices;++i) {
-    const int percent=i==10 ? shield_gain : i==9 ? travel_gain : i==8 ? boost_gain : strength[i];
-    data[i]=static_cast<unsigned>(std::lround(HapticUnit(levels[i])*percent*2.55f));
-    if (!data[i] && percent && levels[i]>0) data[i]=1;
+    data[i]=static_cast<unsigned>(std::lround(HapticUnit(levels[i])*255.f));
+    if (!data[i] && levels[i]>0) data[i]=1;
     active |= data[i]!=0;
   }
   if (!active) return {};
@@ -183,18 +289,22 @@ static float AudioTargets(const Profile& p,HapticFrame audio,std::array<Levels,v
     unsigned word = static_cast<unsigned>(std::clamp(rounded, 0L, 16777215L));
     for (int i=0;i<3;++i) { data[n++]=word&255; word>>=8; }
   }
-  const unsigned mode=data[11]&3;
+  const bool custom=p.detailed();
+  const auto detail=custom ? Detail::Read(audio) : Detail{};
+  const unsigned mode=custom ? static_cast<unsigned>(detail.mode) : data[11]&3;
   float maximum=0;
   if (mode<3 && !p.muted) for (unsigned c=0;c<channels;++c) {
     const char zone=p.zones[c];
     if (zone=='X') continue;
     const float gain=p.gain*.01f*p.activity[mode]*.01f*p.motors.gain(mode,c);
+    const auto signals=custom ? detail.LevelsFor(p,c) : Signals{};
     float sum=0, peak=0;
     for (int i=0;i<voices;++i) {
-      if (!data[i] || !(p.events[c] & (1<<i))) continue;
+      const float signal=custom ? signals[i] : data[i]/255.f;
+      if (!signal || !(p.events[c] & (1<<i))) continue;
       if (i==6 && zone=='B') continue;
-      if (i==7 && (c!=(data[11]>>2) || (zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos))) continue;
-      const float level=data[i]/255.f*gain*(i==8 && zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos ? .45f : 1.f);
+      if (!custom && i==7 && (c!=(data[11]>>2) || (zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos))) continue;
+      const float level=signal*gain*(i==8 && zone=='P' && p.zones.find_first_of("BA")!=p.zones.npos ? .45f : 1.f);
       targets[i][c]=level;
       sum+=level;
       peak=std::max(peak,level);
@@ -259,21 +369,22 @@ void Tone::Render(float* out,unsigned frames,unsigned rate,const Profile& p,Hapt
 
 HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
   if (muted || mode < 0 || mode > 2 || !activity[mode]) return {};
-  const auto level = [&](unsigned i, float x) { return HapticUnit(x) * strength[i] * .01f; };
+  if (detailed()) return AudioFrame(e,mode);
+  const auto v=VoiceLevels(*this,e,mode);
   float pan = 0, back = 0, hit = 0, index = 0;
   if (mode == 0 && ship) {
-    pan = back = std::max({level(0,e.engine),level(1,e.weapons),level(2,e.equipment),level(3,std::max(e.impacts,e.shields))});
-    pan = std::max(pan, level(0,e.boost)*(zones.find_first_of("BA")==zones.npos ? 1.f : .45f));
-    back = std::max(back, level(0,e.boost));
+    pan = back = std::max({v[0],v[1],v[2],v[3],v[9],v[10]});
+    pan = std::max(pan, v[8]*(zones.find_first_of("BA")==zones.npos ? 1.f : .45f));
+    back = std::max(back, v[8]);
   } else if (mode == 1 && srv) {
-    pan = back = std::max(level(4,e.srv),level(5,e.turret));
+    pan = back = std::max(v[4],v[5]);
   } else if (mode == 2) {
-    if (landing) pan = level(6,e.landing);
+    if (landing) pan = v[6];
     if (damage && e.hit > 0) {
       const int target = PickHitChannel(*this, e);
       if (target >= 0) {
         index = target / 8.0f;
-        hit = level(7,e.hit);
+        hit = v[7];
       }
     }
   }
@@ -285,12 +396,19 @@ HapticFrame Profile::Mix(const SeatEffects& e, int mode) const {
 
 Levels Profile::Channels(HapticFrame mix) const {
   Levels levels{};
-  const int mode = mix.left > 0 || mix.right == .5f ? 2 : mix.right == .25f ? 1 : 0;
+  const bool custom=detailed();
+  const auto detail=custom ? Detail::Read(mix) : Detail{};
+  const int mode = custom ? detail.mode : mix.left > 0 || mix.right == .5f ? 2 : mix.right == .25f ? 1 : 0;
   for (unsigned i=0; i<zones.size(); ++i) {
     const char z = zones[i];
     if (z == 'X') continue;
     float value = z == 'P' ? mix.low : z == 'B' ? mix.high : std::max(mix.low,mix.high);
-    if (mix.left > 0 && i == static_cast<unsigned>(std::lround(mix.right*8))) value = std::max(value, mix.left);
+    if (custom) {
+      auto signals=detail.LevelsFor(*this,i);
+      if (z=='B') signals[6]=0;
+      if (z=='P' && zones.find_first_of("BA")!=zones.npos) signals[8]*=.45f;
+      value=*std::max_element(signals.begin(),signals.end())*activity[mode]*.01f;
+    } else if (mix.left > 0 && i == static_cast<unsigned>(std::lround(mix.right*8))) value = std::max(value, mix.left);
     levels[i] = HapticUnit(value)*gain*.01f*motors.gain(mode,i);
     // A routed HF8 event needs at least one whole percent on the serial link.
     if (model==HF8 && levels[i]>0) levels[i]=std::max(.01f,levels[i]);

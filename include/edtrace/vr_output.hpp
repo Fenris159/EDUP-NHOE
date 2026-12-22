@@ -17,6 +17,7 @@ struct VrOutputStats {
 DWORD VrOutputStart(bool enabled) noexcept;
 bool VrOutputPoll(bool gain_enabled, bool focused) noexcept;
 void VrOutputPublish(HapticFrame frame) noexcept;
+void VrOutputUpdateHands() noexcept;
 void VrOutputStop() noexcept;
 VrOutputStats VrOutputGetStats() noexcept;
 }

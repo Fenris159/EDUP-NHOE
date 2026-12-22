@@ -7,10 +7,10 @@
 
 namespace edtrace {
 inline const FlightStickModel* LinuxUrsaModel(const char* line) {
-  unsigned product;
-  if (std::sscanf(line, "HID_ID=0003:00004098:%x", &product) == 1)
+  unsigned vendor, product;
+  if (std::sscanf(line, "HID_ID=0003:%x:%x", &vendor, &product) == 2)
     for (const auto& model : kFlightStickModels)
-      if (model.ursaMinorStick() && model.product == product) return &model;
+      if (!model.linuxDriver() && !model.mtp() && model.matches(vendor, product)) return &model;
   return nullptr;
 }
 bool LinuxUrsaMotorInterface(const std::filesystem::path& node, const FlightStickModel& model);
@@ -25,14 +25,17 @@ class LinuxUrsaOutput {
   unsigned Select(std::string_view id);
   bool Apply(HapticFrame frame, unsigned milliseconds);
   bool DirectHid() const { return fd_ >= 0; }
-  unsigned MotorMask() const { return DirectHid() ? 1u : 0u; }
+  unsigned MotorMask() const { return DirectHid() ? model_->motors() : 0u; }
   std::uint32_t DeviceEpoch() const { return epoch_; }
  private:
   void Close();
   const FlightStickModel* model_ = nullptr;
   std::string path_;
   int fd_ = -1;
-  unsigned char level_ = 0;
+  short effect_ = -1;
+  unsigned report_size_ = 0;
+  unsigned char report_id_ = 0;
+  bool vibrating_ = false;
   std::uint32_t epoch_ = 0;
 };
 }

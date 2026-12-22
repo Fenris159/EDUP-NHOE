@@ -5,8 +5,11 @@
 
 namespace edtrace {
 enum class VrBackend : VrDword { SteamVR=1, Meta=2, OpenXR=3, NativeOpenXR=4 };
+// New OpenXR readers opt in without changing the version word seen by older layers.
+inline constexpr std::uint64_t kRequestHandFlags = UINT64_MAX;
 struct VrBridgeFrame {
-  VrDword size=sizeof(VrBridgeFrame), version=1;
+  VrDword size=sizeof(VrBridgeFrame);
+  std::uint16_t version=1, hand_flags=0;
   HapticFrame frame{};
   std::uint64_t generation=0;
 };

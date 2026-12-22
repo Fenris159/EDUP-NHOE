@@ -139,7 +139,7 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
   macbridge::Token token{};
   std::string selection(id);
   if (is_seat) {
-    std::replace(selection.begin(),selection.end(),',',' ');
+    std::replace(selection.begin(),selection.end(),selection.find('_')==selection.npos ? ',' : '_',' ');
     if (!seat::Profile::Parse(selection).Linux()) return 2;
   } else if (!IsLinuxControllerId(selection)) return 2;
   if (

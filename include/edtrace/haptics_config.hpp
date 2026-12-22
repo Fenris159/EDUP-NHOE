@@ -107,7 +107,7 @@ struct OnFootCategoryScales {
   float surface_scanner_dss = 1.0f;
   float system_scanner_fss = 1.0f;
   float composition_scanner = 1.0f;
-  float manifest_scanner = 1.0f;
+  float manifest_scanner = 0.0f;
   float limpets = 1.0f;
   float hatch_breaker_alarm = 1.0f;
   float interdiction = 1.0f;
@@ -161,7 +161,7 @@ struct MotorProfile {
 struct FlightStickConfig {
   bool enabled = true;
   MotorProfile base{{1, 0.1f, 0.3f, 0.3f}, 20};
-  MotorProfile grip{{0.1f, 1, 0.7f, 0.7f}, 5};
+  MotorProfile grip{{0.25f, 1, 0.85f, 0.85f}, 5};
 };
 
 struct HapticsConfig {
@@ -205,12 +205,14 @@ struct HapticsConfig {
     for (std::size_t i = 0; i < profiles.size(); ++i) {
       const auto& model = kFlightStickModels[i];
       if (model.single()) profiles[i].grip = {{0.8f, 1, 0.7f, 0.7f}, 10};
-      if (model.winwing() && !model.single()) {
-        profiles[i].base = {{1, 0.3f, 1, 0}, 15};
-        profiles[i].grip = {{0.3f, 1, 0, 1}, 10};
+      if (model.throttle() && !model.single()) {
+        profiles[i].base = {{1, 0.55f, 0.6f, 0}, 15};
+        profiles[i].grip = {{0.85f, 0.7f, 0, 0.6f}, 10};
+      } else if (model.throttle() && !model.linuxDriver()) {
+        profiles[i].grip.weights = {1, 0.7f, 0.4f, 0.4f};
       } else if (model.ursaMinorStick()) {
         const bool left = model.product % 2 != 0;
-        profiles[i].grip.weights = {0.8f, 1, left ? 1.0f : 0.0f, left ? 0.0f : 1.0f};
+        profiles[i].grip.weights = {0.8f, 1, left ? 1.0f : 0.35f, left ? 0.35f : 1.0f};
       }
     }
     return profiles;
