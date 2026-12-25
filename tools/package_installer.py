@@ -90,6 +90,15 @@ def build_deb(install, output):
         "Depends: libc6 (>= 2.34), libcurl4, libssl3, libsdl2-2.0-0 (>= 2.0.18), libsqlite3-0, libglib2.0-0, libpulse0, ca-certificates\n"
         "Description: Install EDUP-NHOE haptics for Elite Dangerous\n"
         " Manage game files and optional Steam or OpenXR settings in the desktop installer.\n")
+    # Debian has no trigger for udev rules, so apply ours to controllers already connected.
+    postinst = debian / "postinst"
+    postinst.write_text(
+        "#!/bin/sh\nset -e\n"
+        'if [ "$1" = configure ] && [ -d /run/udev ]; then\n'
+        "    udevadm control --reload || true\n"
+        "    udevadm trigger --action=change --subsystem-match=hidraw || true\n"
+        "fi\n")
+    postinst.chmod(0o755)
     doc = install / "usr/share/doc/edup-nhoe-installer"
     doc.mkdir(parents=True, exist_ok=True)
     notices = install / "usr/share/edup-nhoe/notices"

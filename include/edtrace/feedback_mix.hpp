@@ -262,9 +262,11 @@ inline void Mix(HapticFrame native, HapticFrame ceiling, bool ready,
       if (mode<0) {
         const bool filtered=std::any_of(row.motors.begin(),row.motors.end(),[m](const auto& a){return a[m].filtered();});
         const int level=std::min({row.motors[0][m].level,row.motors[1][m].level,row.motors[2][m].level});
+        limiters[i][m+1].Reset();
         motor_frames[i][m]=filtered ? HapticFrame{} : HapticScale(frames[i],level*.01f);
       } else {
         const auto& motor=row.motors[mode][m];
+        if (!motor.filtered()) limiters[i][m+1].Reset();
         motor_frames[i][m]=HapticScale(motor.filtered() ? mix(motor,limiters[i][m+1],m==0) : frames[i],motor.level*.01f);
       }
     }

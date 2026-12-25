@@ -21,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <stdexcept>
+#include <tuple>
 
 namespace nhoe {
 namespace {
@@ -197,6 +198,7 @@ struct App {
     bool show_controller_guide = false;
 #endif
     std::optional<std::string> hid;
+    bool xbox_blocked = false;
     std::vector<edtrace::ControllerChoice> controllers;
     std::map<std::string,std::string> controller_names;
     std::optional<std::string> pending_controller;
@@ -355,6 +357,19 @@ struct App {
         reset = false;
     }
 
+    // Rereads the same game after an action elsewhere and keeps unsaved device and output edits.
+    void refresh_details(GameDetails readback) {
+        using edtrace::seat::EncodeOutputs;
+        const bool device_edits = pending_controller ||
+            (multi ? routes.Encode() : controller_id) != details.controller.value_or("auto");
+        const bool output_edits = pending_seat || EncodeOutputs(outputs) != EncodeOutputs(details.outputs);
+        auto kept = std::tuple(controller_id, multi, routes, pending_controller);
+        auto kept_outputs = std::tuple(outputs, output, pending_seat);
+        finish_selection(target, std::move(readback));
+        if (device_edits) std::tie(controller_id, multi, routes, pending_controller) = std::move(kept);
+        if (output_edits) std::tie(outputs, output, pending_seat) = std::move(kept_outputs);
+    }
+
     void select(Candidate selection) {
         details = {};
         target = {};
@@ -444,9 +459,10 @@ struct App {
                 }
             }
             const auto notice = hid_notice();
+            const bool blocked = xbox_access_blocked();
             return [installed = std::move(installed), bundled = std::move(bundled),
                     bundled_hash = std::move(bundled_hash), discovery_error = std::move(discovery_error),
-                    saved = std::move(saved), notice, first](App& app) mutable {
+                    saved = std::move(saved), notice, blocked, first](App& app) mutable {
                 app.candidates = std::move(installed);
                 app.bundled_version = std::move(bundled);
                 app.bundled_hash = std::move(bundled_hash);
@@ -455,6 +471,7 @@ struct App {
                     app.package_hash = app.bundled_hash;
                 }
                 app.hid = notice;
+                app.xbox_blocked = blocked;
                 const auto live = std::find_if(app.candidates.begin(), app.candidates.end(), [](const Candidate& game) {
                     return lower(utf8(game.game.filename())) != "elite-dangerous-64";
                 });
@@ -726,8 +743,31 @@ void update_seat_groups(edtrace::seat::Profile& p, std::string_view previous={})
     }
 }
 
+// A pad joins the device mix at the levels it uses on its own.
+bool add_route(App& app, edtrace::FeedbackRoutes& routes, const std::string& id) {
+    if (!routes.Add(id)) return false;
+    if (!app.details.has_config || edtrace::FlightStickForId(id) || edtrace::IsFfbControllerId(id)) return true;
+    const auto load=[&](const std::string& section) {
+        std::vector<TuningSetting> saved{{section,"Strength",{}},{section,"MainMotors",{}},{section,"TriggerMotors",{}}};
+        for (int a=0;a<3;++a) for (int m=0;m<4;++m) saved.push_back({section,motor_key(a,m),{}});
+        try { read_tuning(app.target.game,saved); }
+        catch (const std::exception& e) { app.warning=true; app.status_line=e.what(); return false; }
+        if (std::all_of(saved.begin(),saved.end(),[](const auto& field) { return field.value.empty(); })) return false;
+        const auto level=[&](size_t i) { return std::clamp(dial_value(saved[i].value,100),0,100); };
+        auto& row=routes.rows[routes.count-1];
+        row.master=level(0);
+        row.owns_levels=true;
+        for (int a=0;a<3;++a) for (int m=0;m<4;++m)
+            row.motors[a][m].level=(level(m<2 ? 1 : 2)*level(3+a*4+m)+50)/100;
+        return true;
+    };
+    if (!load("Gamepad."+id) && app.details.controller.value_or("auto")=="auto") load("Gamepad.auto");
+    return true;
+}
+
 void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, int route = -1) {
     auto& t = app.tuning;
+    bool owns_levels = false;
     t = {};
     t.mode = mode;
     t.title = std::move(title);
@@ -766,8 +806,10 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
         t.open=true;
         return;
     } else if (mode == Tune::Route) {
-        const edtrace::FeedbackRoute empty{};
-        const auto& row=route<0 ? empty : app.routes.rows[route];
+        edtrace::FeedbackRoutes fresh;
+        if (route<0) add_route(app,fresh,id);
+        const auto& row=route<0 ? fresh.rows[0] : app.routes.rows[route];
+        owns_levels=row.owns_levels;
         for (int a=0;a<3;++a) for (int m=0;m<4;++m) {
             auto& motor=t.motor_mix[a][m];
             motor=row.motors[a][m];
@@ -873,7 +915,7 @@ void open_tuning(App& app, Tune mode, std::string title, std::string id = {}, in
         if (mode==Tune::Route) {
             for (auto& [section,edit]:t.motors) {
                 std::vector<TuningSetting> previous;
-                if (app.details.has_config && (route<0 || !app.routes.rows[route].owns_levels)) {
+                if (app.details.has_config && !owns_levels) {
                     for (int a=0;a<3;++a) for (int m=0;m<edit.count;++m)
                         previous.push_back({section,motor_key(a,m),{}});
                     try { read_tuning(app.target.game,previous); }
@@ -1504,7 +1546,33 @@ void store_outputs(App& app) {
     }
 }
 
-void store_controller(App& app,bool needs_upgrade,const std::string& minimum,bool viper) {
+struct DeviceRequirement {
+    std::string minimum;
+    bool needs_upgrade = false;
+    bool viper = false;
+};
+
+DeviceRequirement device_requirement(const App& app) {
+    using edtrace::FeedbackRoutes;
+    const bool group = !app.multi && app.controller_id == edtrace::kWinwingAll.id;
+    const bool viper = app.multi ? app.routes.Find(edtrace::kViperThrottleId) >= 0 :
+        app.controller_id == edtrace::kViperThrottleId || (group &&
+        std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return c.id == edtrace::kViperThrottleId; }));
+    const bool linux_routes = edtrace::IsLinuxControllerId(!app.multi ? std::string_view(app.controller_id) :
+        app.routes.count ? std::string_view(app.routes.rows[0].id) : std::string_view());
+    const bool native_hid = app.multi ? app.routes.NeedsNativeHid() : FeedbackRoutes::NeedsNativeHid(app.controller_id);
+    const bool expanded = app.multi ? app.routes.NeedsExpandedProfiles() : FeedbackRoutes::NeedsExpandedProfiles(app.controller_id) ||
+        (group && std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) {
+            const auto* model = edtrace::FlightStickForId(c.id);
+            return model && model->winwing() && FeedbackRoutes::NeedsExpandedProfiles(c.id);
+        }));
+    const std::string minimum = expanded ? "0.21.0" : native_hid ? "0.19.2" : linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
+    return {minimum, (native_hid || app.multi || edtrace::FlightStickForId(app.controller_id)) &&
+        (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum)), viper};
+}
+
+void store_controller(App& app) {
+    const auto [minimum, needs_upgrade, viper] = device_requirement(app);
     const auto selection = app.multi ? app.routes.Encode() : app.controller_id;
     if (!app.details.controller || needs_upgrade) {
         app.pending_controller = selection;
@@ -1808,7 +1876,7 @@ void tuning_dialog(App& app) {
             if (ready) store_outputs(app);
             else app.status_line="Choose Save outputs to apply these levels in game.";
         } else if (route) {
-            if (t.route<0 && app.routes.Add(t.id)) t.route=app.routes.Find(t.id);
+            if (t.route<0 && add_route(app,app.routes,t.id)) t.route=app.routes.Find(t.id);
             if (t.route<0) {
                 app.warning=true;
                 app.status_line="This device cannot be added to the current mix.";
@@ -1826,8 +1894,7 @@ void tuning_dialog(App& app) {
                     }
                 }
                 app.multi=true;
-                if (ready) store_controller(app,!app.details.status.receipt ||
-                    parse_version(app.details.status.version)<parse_version(NHOE_INSTALLER_VERSION),NHOE_INSTALLER_VERSION,false);
+                if (ready) store_controller(app);
                 else app.status_line = "Device mix updated. Save selection to write your routes.";
             }
         } else {
@@ -1881,6 +1948,19 @@ void controller_guide_link(App& app) {
     if (ImGui::TextLink("Xbox Elite Series 2 and Steam Input")) {
         app.show_controller_guide = true;
     }
+}
+
+void xbox_access_button(App& app) {
+    if (!app.xbox_blocked || !ImGui::Button("Enable trigger motors")) return;
+    app.run("Approve the system prompt to enable trigger motors…", []() -> Finish {
+        allow_xbox_access();
+        return [](App& a) {
+            a.hid = hid_notice();
+            a.xbox_blocked = false;
+            a.controllers_scanned = false;
+            a.status_line = "Trigger motors enabled.";
+        };
+    });
 }
 #endif
 
@@ -2727,8 +2807,10 @@ void controller_section(App& app) {
             try { found = controllers(file, hash, versions); }
             catch (const std::exception& e) { scan_error = e.what(); }
             auto names=remember_controllers(found);
-            return [found = std::move(found), names = std::move(names), notice = hid_notice(), slots = std::move(slots), scan_error](App& a) mutable {
+            return [found = std::move(found), names = std::move(names), notice = hid_notice(), blocked = xbox_access_blocked(),
+                    slots = std::move(slots), scan_error](App& a) mutable {
                 a.hid = notice;
+                a.xbox_blocked = blocked;
                 a.controllers = std::move(found);
                 a.controller_names = std::move(names);
                 a.steam_slots = std::move(slots);
@@ -2818,7 +2900,7 @@ void controller_section(App& app) {
     if (ImGui::GetContentRegionAvail().x >= 390 * app.scale) ImGui::SameLine();
     if (ImGui::RadioButton("Multiple devices (experimental)", app.multi)) {
         app.multi = true;
-        if (!app.routes.count) app.routes.Add(app.controller_id);
+        if (!app.routes.count) add_route(app,app.routes,app.controller_id);
     }
     const auto right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (ImGui::GetContentRegionAvail().x >= 510 * app.scale) ImGui::SameLine(right - 90 * app.scale);
@@ -2840,6 +2922,9 @@ void controller_section(App& app) {
         muted_wrapped("Automatic follows slot 0. Virtual slots are shown for reference and cannot be tested separately here.");
     }
     if (app.hid) muted_wrapped(*app.hid);
+#ifndef _WIN32
+    xbox_access_button(app);
+#endif
     if (ImGui::Checkbox("Detailed device logging (24 hours)", &app.detailed_logging)) {
         auto diagnostics = find_diagnostics(app.target);
 #ifndef _WIN32
@@ -2900,10 +2985,10 @@ void controller_section(App& app) {
         auto& routes = app.routes;
         if (ImGui::Button("Select all compatible")) {
             for (const auto& c : app.controllers)
-                if (edtrace::FlightStickForId(c.id)) routes.Add(c.id);
+                if (edtrace::FlightStickForId(c.id)) add_route(app,routes,c.id);
             for (const auto& c : app.controllers)
-                if (edtrace::SteamMotorMask(c.id) == 3) routes.Add(c.id);
-            for (const auto& c : app.controllers) routes.Add(c.id);
+                if (edtrace::SteamMotorMask(c.id) == 3) add_route(app,routes,c.id);
+            for (const auto& c : app.controllers) add_route(app,routes,c.id);
         }
         ImGui::SameLine();
         if (ImGui::Button("Clear")) routes = {};
@@ -2927,10 +3012,13 @@ void controller_section(App& app) {
                     std::move(routes.rows + index + 1, routes.rows + routes.count, routes.rows + index);
                     --routes.count;
                     index = -1;
-                } else if (routes.Add(id)) index = routes.Find(id);
+                } else if (add_route(app,routes,id)) index = routes.Find(id);
                 else {
                     app.warning = true;
-                    app.status_line = "Check for a duplicate output, a second FFB device on the same API, or the 16-device limit.";
+                    const bool other_system = routes.count &&
+                        edtrace::IsLinuxControllerId(routes.rows[0].id) != edtrace::IsLinuxControllerId(id);
+                    app.status_line = other_system ? "This mix was saved on another operating system. Choose Clear, then select your devices." :
+                        "Check for a duplicate output, a second FFB device on the same API, or the 16-device limit.";
                 }
             }
             ImGui::SameLine();
@@ -3057,24 +3145,11 @@ void controller_section(App& app) {
         muted_wrapped(edtrace::SteamMotorMask(app.controller_id)==15
             ? "Trigger cues pulse the trackpads. Choose Native HID for grip rumble only."
             : "Grip rumble only. For a controller paired to Steam Frame instead of this PC, try Automatic.");
-    const bool viper = app.multi ? app.routes.Find(edtrace::kViperThrottleId) >= 0 :
-        app.controller_id == edtrace::kViperThrottleId || (app.controller_id == edtrace::kWinwingAll.id &&
-        std::any_of(app.controllers.begin(), app.controllers.end(), [](const auto& c) { return c.id == edtrace::kViperThrottleId; }));
-    const bool linux_routes = app.multi ? app.routes.count && edtrace::IsLinuxControllerId(app.routes.rows[0].id)
-                                        : edtrace::IsLinuxControllerId(app.controller_id);
-    const bool native_hid = app.multi ? app.routes.NeedsNativeHid() : edtrace::FeedbackRoutes::NeedsNativeHid(app.controller_id);
-    const bool expanded = app.multi ? app.routes.NeedsExpandedProfiles() : edtrace::FeedbackRoutes::NeedsExpandedProfiles(app.controller_id) ||
-        (app.controller_id==edtrace::kWinwingAll.id && std::any_of(app.controllers.begin(),app.controllers.end(),[](const auto& c) {
-            const auto* model=edtrace::FlightStickForId(c.id);
-            return model && model->winwing() && edtrace::FeedbackRoutes::NeedsExpandedProfiles(c.id);
-        }));
-    const std::string minimum = expanded ? "0.21.0" : native_hid ? "0.19.2" : linux_routes ? "0.19.1" : viper ? "0.18.1" : "0.18.0";
-    const bool needs_upgrade = (native_hid || app.multi || edtrace::FlightStickForId(app.controller_id)) &&
-        (!app.details.status.receipt || parse_version(app.details.status.version) < parse_version(minimum));
+    const auto [minimum, needs_upgrade, viper] = device_requirement(app);
     ImGui::BeginDisabled(!app.details.live || app.path != utf8(app.target.game) ||
                          (app.multi ? !app.routes.count : app.controller_id != "auto" && !available));
     if (primary("Save selection")) {
-        store_controller(app,needs_upgrade,minimum,viper);
+        store_controller(app);
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
@@ -3145,8 +3220,12 @@ void run_install(App& app, bool repair, bool online = false) {
             };
         }
         const auto package = load_payload(source.path, source.archive_hash);
-        install(target.game, package, options);
+        const auto backup = install(target.game, package, options);
         std::string message = "Version " + package.version + (options.repair ? " repaired." : " installed.");
+        if (!backup.empty()) {
+            message += (options.reset_config ? " Settings reset. Your previous nhoe.ini is saved as " :
+                        " Your settings are in the new nhoe.ini. The previous file is saved as ") + backup + ".";
+        }
         bool integration_warning = false;
         if (openxr) {
             try {
@@ -3156,6 +3235,18 @@ void run_install(App& app, bool repair, bool online = false) {
                 integration_warning = true;
             }
         }
+#ifndef _WIN32
+        // An installer update brings its own rule or offers the button after restarting.
+        if (!installer && xbox_access_blocked()) {
+            try {
+                allow_xbox_access();
+                message += " Trigger motors enabled.";
+            } catch (const std::exception& error) {
+                message += " " + std::string(error.what());
+                integration_warning = true;
+            }
+        }
+#endif
         auto readback = game_details(target);
         return [target, readback = std::move(readback), message, integration_warning,
                 mod, source, installer, bytes = std::move(bytes)](App& a) mutable {
@@ -3165,6 +3256,10 @@ void run_install(App& app, bool repair, bool online = false) {
                 a.package_version = mod->version;
                 a.package_hash = source.archive_hash;
             }
+            a.hid = hid_notice();
+            a.xbox_blocked = xbox_access_blocked();
+            a.controllers_scanned = false;
+            a.reset = false;
             a.status_line = message;
             a.warning = integration_warning;
             if (installer && !integration_warning) replace_installer(a,std::move(bytes), installer->version);
@@ -3249,8 +3344,8 @@ void launch_section(App& app) {
         app.run("Updating OpenXR registration…", [target = app.target, enabled = app.openxr]() -> Finish {
             set_openxr(target.game, enabled);
             auto readback = game_details(target);
-            return [target, readback = std::move(readback), enabled](App& a) mutable {
-                a.finish_selection(target, std::move(readback));
+            return [readback = std::move(readback), enabled](App& a) mutable {
+                a.refresh_details(std::move(readback));
                 a.status_line = enabled ? "OpenXR registration checked." : "OpenXR registration updated.";
             };
         });
@@ -3342,8 +3437,8 @@ void actions(App& app) {
                             [target = app.target, value = app.chain_dll]() -> Finish {
                         save_chain_dll(target.game, value);
                         auto readback = game_details(target);
-                        return [target, readback = std::move(readback)](App& a) mutable {
-                            a.finish_selection(target, std::move(readback));
+                        return [readback = std::move(readback)](App& a) mutable {
+                            a.refresh_details(std::move(readback));
                             a.status_line = "DirectInput chain setting saved to nhoe.ini.";
                         };
                     });
@@ -3356,7 +3451,13 @@ void actions(App& app) {
             wrapped("When nhoe.ini is absent, install copies your existing settings from ed-onfoot-haptics.ini.");
         }
         if (app.details.has_config) {
-            ImGui::Checkbox("Reset nhoe.ini and keep a backup", &app.reset);
+            ImGui::Checkbox("Reset nhoe.ini to default settings", &app.reset);
+            muted_wrapped("Updates keep your settings. Your previous file is saved in nhoe-backups either way.");
+            if (status.config_outdated && !app.reset) {
+                ImGui::PushStyleColor(ImGuiCol_Text, amber);
+                wrapped("Your nhoe.ini is from an older release. Update it to get the current options. Your settings carry over.");
+                ImGui::PopStyleColor();
+            }
         }
     }
     const char* install_label = "Install mod";
@@ -3373,7 +3474,8 @@ void actions(App& app) {
         } catch (const std::exception&) {
             newer = app.package_version != status.version;
         }
-        install_label = newer ? "Update mod" : older ? "Install selected package" : "Reinstall mod";
+        install_label = newer ? "Update mod" : older ? "Install selected package" :
+                        status.config_outdated && !app.reset ? "Update settings file" : "Reinstall mod";
     }
     const bool restart = app.installer_release && app.can_update_installer;
     const bool online = status.receipt && !status.foreign && !app.reset &&
@@ -3420,8 +3522,8 @@ void actions(App& app) {
             app.run("Recovering the installation…", [target = app.target]() -> Finish {
                 recover(target.game);
                 auto readback = game_details(target);
-                return [target, readback = std::move(readback)](App& a) mutable {
-                    a.finish_selection(target, std::move(readback));
+                return [readback = std::move(readback)](App& a) mutable {
+                    a.refresh_details(std::move(readback));
                     a.status_line = "Installation recovery complete.";
                 };
             });
@@ -3505,6 +3607,9 @@ void installation_section(App& app) {
         wrapped(*app.hid);
         ImGui::PopStyleColor();
     }
+    ImGui::BeginDisabled(app.job.valid());
+    xbox_access_button(app);
+    ImGui::EndDisabled();
 #endif
     if (columns) {
         ImGui::EndTable();

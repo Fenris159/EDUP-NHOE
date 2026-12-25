@@ -9,10 +9,11 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 
 namespace edtrace {
 namespace {
@@ -20,7 +21,6 @@ namespace fs = std::filesystem;
 
 struct Endpoint {
   std::string path, id, address, name;
-  unsigned product = 0;
 };
 
 std::string AddressId(std::string_view address) {
@@ -44,29 +44,23 @@ std::vector<Endpoint> Endpoints(std::string_view wanted = {}) {
   std::error_code error;
   for (const auto& entry : fs::directory_iterator("/sys/class/hidraw", error)) {
     std::ifstream properties(entry.path() / "device/uevent");
-    std::string driver, hardware, label, address, line;
-    while (std::getline(properties, line)) {
-      if (line.rfind("DRIVER=", 0) == 0) driver = line.substr(7);
-      if (line.rfind("HID_ID=", 0) == 0) hardware = line.substr(7);
+    const std::string text(std::istreambuf_iterator<char>(properties), {});
+    if (!XpadneoXboxUevent(text)) continue;
+    std::string label, address, line;
+    std::istringstream lines(text);
+    while (std::getline(lines, line)) {
       if (line.rfind("HID_NAME=", 0) == 0) label = line.substr(9);
       if (line.rfind("HID_UNIQ=", 0) == 0) address = line.substr(9);
     }
-    constexpr std::string_view prefix = "0005:0000045E:0000";
-    if (driver != "xpadneo" || hardware.size() != prefix.size() + 4 ||
-        hardware.compare(0, prefix.size(), prefix) != 0) continue;
-    unsigned product = 0;
-    const auto end = hardware.data() + hardware.size();
-    const auto parsed = std::from_chars(hardware.data() + prefix.size(), end, product, 16);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !IsXboxBluetoothProduct(product)) continue;
     auto id = AddressId(address);
     if (id.empty() || (!wanted.empty() && id != wanted)) continue;
     result.push_back({"/dev/" + entry.path().filename().string(), std::move(id), std::move(address),
-        label.empty() ? "Xbox Bluetooth controller" : std::move(label), product});
+        label.empty() ? "Xbox Bluetooth controller" : std::move(label)});
   }
   return result;
 }
 
-bool VerifiedDescriptor(int fd, unsigned product) {
+bool VerifiedDescriptor(int fd) {
   int size = 0;
   hidraw_report_descriptor descriptor{};
   if (ioctl(fd, HIDIOCGRDESCSIZE, &size) < 0 || size <= 0 ||
@@ -81,8 +75,7 @@ bool VerifiedDescriptor(int fd, unsigned product) {
   gsize length = digest.size();
   g_checksum_get_digest(hash, digest.data(), &length);
   g_checksum_free(hash);
-  return length == digest.size() &&
-         MatchesXboxBluetoothDescriptor(product, descriptor.size, digest);
+  return length == digest.size() && XboxBluetoothDescriptorProduct(descriptor.size, digest);
 }
 
 int OpenVerified(const Endpoint& endpoint) {
@@ -92,9 +85,8 @@ int OpenVerified(const Endpoint& endpoint) {
   char address[64]{};
   if (ioctl(fd, HIDIOCGRAWINFO, &info) >= 0 && info.bustype == 5 &&
       static_cast<std::uint16_t>(info.vendor) == kEliteSeries2Vendor &&
-      static_cast<std::uint16_t>(info.product) == endpoint.product &&
       ioctl(fd, HIDIOCGRAWUNIQ(sizeof(address) - 1), address) > 0 &&
-      AddressId(address) == endpoint.id && VerifiedDescriptor(fd, endpoint.product)) return fd;
+      AddressId(address) == endpoint.id && VerifiedDescriptor(fd)) return fd;
   close(fd);
   return -1;
 }

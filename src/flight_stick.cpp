@@ -56,6 +56,7 @@ struct ThrottleMatch {
   DWORD product = 0;
   const char* source = "";
   ULONGLONG expires = 0;
+  bool missed = false;
 };
 using ThrottleMatches = std::array<ThrottleMatch, std::size(kFlightStickModels)>;
 struct StickScan {
@@ -142,6 +143,19 @@ USHORT ThrottleDevice(HANDLE raw, DWORD product, const FlightStickModel& model, 
            grip.replied ? " probe=other-component" : named ? " match=product-name" :
            !can_query ? " probe=read-write-unavailable" : !supported ? " probe=unsupported-report" : " probe=no-reply";
   return detected ? detected : named;
+}
+
+// These USB IDs are also sold as unrelated gamepads.
+bool ProductNameMatches(const FlightStickModel& model, const wchar_t* path) {
+  if (model.vendor != 0x0079 && model.product != 0x083a) return true;
+  HANDLE file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  wchar_t name[128]{};
+  HidD_GetProductString(file, name, sizeof(name) - sizeof(wchar_t));
+  CloseHandle(file);
+  CharUpperBuffW(name, 127);
+  return model.vendor == 0x0079 ? wcsstr(name, L"2113") != nullptr :
+      wcsstr(name, L"F16") || wcsstr(name, L"F-16") || wcsstr(name, L"2106");
 }
 
 std::string ReportDetails(HANDLE raw) {
@@ -236,15 +250,22 @@ StickScan FindSticks(bool probe_throttle, const ThrottleMatches& previous = {}, 
         if (!probe.raw) {
           const auto now = GetTickCount64();
           const auto cached = std::find_if(previous.begin(), previous.end(), [&](const auto& entry) {
-            return entry.raw == raw && entry.product == hid.dwProductId && now < entry.expires;
+            return entry.raw == raw && entry.product == hid.dwProductId;
           });
-          if (cached != previous.end()) {
+          if (cached != previous.end() && now < cached->expires) {
             probe = *cached;
             detail = probe.source;
             part = kFlightStickModels[cached - previous.begin()].part;
           } else {
             part = ThrottleDevice(raw, hid.dwProductId, model, detail);
             probe = {raw, hid.dwProductId, detail, now + 3000};
+            // One lost reply does not mean the part was removed.
+            if (!part && !std::strcmp(detail, " probe=no-reply") && cached != previous.end() && !cached->missed) {
+              part = kFlightStickModels[cached - previous.begin()].part;
+              probe.source = cached->source;
+              probe.expires = now;
+              probe.missed = true;
+            }
           }
         }
         if (part != model.part) continue;
@@ -263,6 +284,7 @@ StickScan FindSticks(bool probe_throttle, const ThrottleMatches& previous = {}, 
           if (model.combatThrottle() && wcsstr(path, L"&COL")) { match = "split-input"; break; }
           const auto* mi = wcsstr(path, L"&MI_");
           if (model.pxn() && ((model.navos() && !mi) || (mi && wcsncmp(mi + 4, L"00", 2) != 0))) continue;
+          if (!ProductNameMatches(model, path)) { match = "other-product"; break; }
         }
       }
       match = model.id;
@@ -387,18 +409,6 @@ Output OpenStick(const FlightStickModel& model, HANDLE raw, DeviceStatus& diagno
   if (file == INVALID_HANDLE_VALUE) {
     diagnostic = {"open-failed", GetLastError()};
     return {};
-  }
-  // These USB IDs are also sold as unrelated gamepads.
-  if (model.vendor == 0x0079 || model.product == 0x083a) {
-    wchar_t name[128]{};
-    HidD_GetProductString(file, name, sizeof(name) - sizeof(wchar_t));
-    CharUpperBuffW(name, 127);
-    const bool matches = model.vendor == 0x0079 ? wcsstr(name, L"2113") != nullptr :
-                         wcsstr(name, L"F16") || wcsstr(name, L"F-16") || wcsstr(name, L"2106");
-    if (!matches) {
-      CloseHandle(file);
-      return {};
-    }
   }
   HIDD_ATTRIBUTES attr{};
   attr.Size = sizeof(attr);

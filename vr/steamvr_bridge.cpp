@@ -204,6 +204,9 @@ int main(int argc,char** argv) {
       } else throw std::runtime_error("Unknown or incomplete argument: "+arg);
     }
     std::signal(SIGINT,Stop); std::signal(SIGTERM,Stop);
+#ifndef _WIN32
+    std::signal(SIGHUP,Stop);
+#endif
 #ifdef _WIN32
     SetEnvironmentVariableW(L"SteamAppId",nullptr); SetEnvironmentVariableW(L"SteamGameId",nullptr);
 #else

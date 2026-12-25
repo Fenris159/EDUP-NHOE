@@ -25,7 +25,7 @@ Check for a **steady green light**. Legacy mode disables vibration. Press **Win 
 
 ## Tune the NEO grip
 
-Edit the following section of `nhoe.ini`. If an upgrade preserved an older file, add the section once. NHOE reloads these values during play. The installer uses a fixed pulse, so check adjustments in Elite.
+Edit the following section of `nhoe.ini`. The installer adds missing sections when it updates. After a manual ZIP update that kept an older file, add the section once. NHOE reloads these values during play. The installer uses a fixed pulse, so check adjustments in Elite.
 
 ```ini
 [ThrustmasterHotasNeo]

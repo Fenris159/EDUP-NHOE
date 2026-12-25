@@ -319,14 +319,17 @@ unsigned SdlOutput::Select(std::string_view id) {
     if (device_->hid->Connected()) return 15;
     Close();
   }
-  if (!device_ && Now() >= hid_retry_at_ &&
+  // SDL covers for a blocked or failed direct node without trigger motors, so keep trying.
+  if (Now() >= hid_retry_at_ &&
       id.rfind(EncodeControllerId(kLinuxControllerPrefix, "address:"), 0) == 0) {
     auto hid = std::make_unique<LinuxXboxHid>();
     if (hid->Open(id)) {
+      Close();
       device_ = new Handle{Pad(nullptr, nullptr), std::move(hid), -1, 15, false};
       ++device_epoch_;
       return 15;
     }
+    if (device_) hid_retry_at_ = Now() + 5000;
   }
   if (!Sdl().Available()) return 0;
   const DiscoveryLock lock;

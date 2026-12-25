@@ -39,7 +39,7 @@ If you keep Flight Hangar open, turn off **Auto Activate on Game Start** and dec
 
 ## Tune in-game vibration
 
-Edit the matching section of `nhoe.ini` beside `EliteDangerous64.exe` and save. NHOE reloads these settings while Elite runs. If an upgrade preserved an older file, add the section for your model using the defaults below. Leave the rest of your file intact. The installer uses fixed test pulses, so check tuning changes in the game.
+Edit the matching section of `nhoe.ini` beside `EliteDangerous64.exe` and save. NHOE reloads these settings while Elite runs. The installer adds missing sections when it updates. After a manual ZIP update that kept an older file, add the section for your model using the defaults below. Leave the rest of your file intact. The installer uses fixed test pulses, so check tuning changes in the game.
 
 | Setting | What to change |
 | --- | --- |

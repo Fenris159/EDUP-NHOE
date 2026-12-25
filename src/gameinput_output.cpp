@@ -421,6 +421,24 @@ gi::IGameInputDevice* MovedRouteLocked(std::string_view id, bool ffb) noexcept {
   return match;
 }
 
+#ifndef ED_CROSSOVER_COMPAT
+// On Windows, Steam Input can hide a saved physical controller from the game
+// and present only Valve's virtual gamepad (28de:11ff) on XInput slot 0.
+// Non-rumble peripherals (flight sticks, throttles) do not disqualify it.
+gi::IGameInputDevice* SoleSteamPadLocked() noexcept {
+  gi::IGameInputDevice* sole = nullptr;
+  for (const auto& entry : devices) {
+    if (!entry.device || !entry.device->IsConnected() || !(entry.device->GetSupportedRumbleMotors() & 3u) ||
+        !(entry.device->GetSupportedInput() & gi::GameInputKindGamepad)) continue;
+    if (sole) return nullptr;
+    sole = entry.device;
+  }
+  std::uint32_t index = 99;
+  return connected_slots == 1u && sole && sole->GetVendorId() == 0x28de && sole->GetProductId() == 0x11ff &&
+      sole->GetXInputDeviceIndex(&index) && index == 0 && (sole->GetSupportedRumbleMotors() & 3u) == 3u ? sole : nullptr;
+}
+#endif
+
 gi::IGameInputDevice* UniqueFfbLocked() noexcept {
   ffb_matches = 0;
   ffb_vid_pid_fallback = false;
@@ -496,22 +514,11 @@ UniqueMatch Unique() noexcept {
   if (explicit_choice) {
     if (ffb_primary || selection == "multi") return {};
     gi::IGameInputDevice* candidate = nullptr;
-#ifndef ED_CROSSOVER_COMPAT
-    unsigned connected_rumble_count = 0;
-    gi::IGameInputDevice* sole_rumble_device = nullptr;
-#endif
     for (const auto& entry : devices) {
       if (!entry.device || !entry.device->IsConnected()) continue;
-      const auto motors = entry.device->GetSupportedRumbleMotors();
-#ifndef ED_CROSSOVER_COMPAT
-      if ((motors & 3u) && (entry.device->GetSupportedInput() & gi::GameInputKindGamepad)) {
-        ++connected_rumble_count;
-        sole_rumble_device = entry.device;
-      }
-#endif
       if (entry.id != selection) continue;
       ++matches;
-      if (motors & 3u) candidate = entry.device;
+      if (entry.device->GetSupportedRumbleMotors() & 3u) candidate = entry.device;
     }
     if (matches == 1) return {candidate, false, false};
     if (matches > 1) return {};
@@ -538,17 +545,9 @@ UniqueMatch Unique() noexcept {
       }
     }
 #ifndef ED_CROSSOVER_COMPAT
-    // On Windows, Steam Input can hide a saved physical controller from the game
-    // and present only Valve's virtual gamepad (28de:11ff) on XInput slot 0.
-    // Non-rumble peripherals (flight sticks, throttles) do not disqualify it.
-    if (!linux_output && windows_choice && connected_rumble_count == 1 && connected_slots == 1u && sole_rumble_device) {
-      std::uint32_t index = 99;
-      if (sole_rumble_device->GetVendorId() == 0x28de && sole_rumble_device->GetProductId() == 0x11ff &&
-          sole_rumble_device->GetXInputDeviceIndex(&index) && index == 0 &&
-          (sole_rumble_device->GetSupportedRumbleMotors() & 3u) == 3u) {
-        matches = 1;
-        return {sole_rumble_device, true, false};
-      }
+    if (auto* pad = !linux_output && windows_choice ? SoleSteamPadLocked() : nullptr) {
+      matches = 1;
+      return {pad, true, false};
     }
 #endif
     return {};

@@ -579,7 +579,39 @@ void TestSeatPeakAndPadOutput() {
 
 }  // namespace
 
+void TestLimiterAcrossActivities() {
+  using namespace edtrace;
+  constexpr auto pad="win:00112233";
+  FeedbackRoutes plan;
+  Check(plan.Add(pad),"limiter test pad is added");
+  plan.rows[0].motors[0][0].groups[0]=90;  // Filtered in the ship, plain in the SRV.
+  routing::Configure(plan);
+  ComfortConfig comfort{};
+  comfort.enabled=comfort.sustain_taper=true;
+  comfort.peak_ceiling=.8f;
+  comfort.sustain_grip_ceiling=.32f;
+  const auto mix=[&](int activity,std::uint64_t now) {
+    routing::context.store(activity);
+    routing::sources={};
+    routing::sources.Add(1,fx::Boost,{1,1,0,0},{1,1,0,0});
+    routing::Mix({},{1,1,1,1},true,&comfort,now);
+    return routing::motor_frames[0][0].low;
+  };
+  for (const int away : {1,-1}) {
+    float level=0;
+    for (std::uint64_t now=1000;now<=1200;now+=20) level=mix(0,now);
+    Check(level>.79f,"a ship cue starts at the peak limit");
+    for (std::uint64_t now=1220;now<=9000;now+=20) mix(away,now);
+    Check(mix(0,9020)>.79f,"a ship cue starts at the peak limit after another activity");
+    routing::Configure(plan);
+    for (auto& limiter : routing::limiters[0]) limiter.Reset();
+  }
+  routing::context.store(-1);
+  routing::sources={};
+  routing::Configure({});
+}
 int main() {
+  TestLimiterAcrossActivities();
   TestSeatProfileRoundTripAndValidation();
   TestAudioDspAndVrActivity();
   TestSeatMixAndChannelsAllModels();

@@ -65,8 +65,9 @@ struct MotionState {
     std::uint64_t Countdown() const { return std::max(countdown[0].until,countdown[1].until); }
   } spool;
   bool collision = false;
-  float jump_bridge = 0, weapon_level = 0;
-  std::uint64_t weapon_until = 0;
+  float jump_bridge = 0, weapon_level = 0, weapon_buffer = 0;
+  std::uint64_t weapon_until = 0, weapon_seen = 0;
+  bool weapon_early = false;
   std::uint64_t jump = 0, drop = 0, last_exit = 0, last_travel = 0;
   std::uint64_t boost_window_until = 0;
   bool boost_engines_seen = false;
@@ -687,7 +688,18 @@ void TickOnFootFeedback(bool ready, std::uint64_t now, HapticFrame travel, bool 
     };
     if (routing::context == 0) {
       if (seat && !seat_weapons.Overflowed()) seat_weapons.Sample(now,&ShipCallPending,&effects);
-      const float attack = grip ? routing::seat_weapon.Take(now,pulse_since) : 0.f;
+      const auto weapon_time = routing::seat_weapon.Time();
+      float attack = grip ? routing::seat_weapon.Take(now,pulse_since) : 0.f;
+      // Follow the pad until its next Wwise buffer, which can span a whole tick. A tick can also
+      // land between a weapon voice and the submission that carries it.
+      if (attack) {
+        motion.weapon_buffer = attack;
+        motion.weapon_seen = weapon_time;
+        motion.weapon_early = grip_time < weapon_time;
+      } else if (grip && motion.weapon_seen >= pulse_since && (motion.weapon_early || grip_time < motion.weapon_seen+5)) {
+        attack = motion.weapon_buffer;
+        motion.weapon_early = false;
+      }
       auto engines = std::min(grip,routing::seat_engine.Read(now,since));
       auto travel_level = std::min(grip,routing::seat_travel.Read(now,since));
       auto collision = std::min(grip,routing::seat_impact.Read(now,pulse_since,60));

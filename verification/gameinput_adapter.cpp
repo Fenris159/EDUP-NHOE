@@ -709,6 +709,7 @@ void VerifyMultiReconnect() {
   pad.motors = twin.motors = static_cast<gi::GameInputRumbleMotors>(3);
   stick.vendor = 0x1209; stick.product = 0x5050;
   stick.path = "usb#vid_1209&pid_5050#new";
+  stick.motors = static_cast<gi::GameInputRumbleMotors>(0);
   stick.ffb_motor_count = 1;
   stick.ffb_motor_info.supportedAxes = gi::GameInputFeedbackAxisLinearX;
   stick.ffb_motor_info.isTriangleWaveEffectSupported = true;
@@ -743,6 +744,32 @@ void VerifyMultiReconnect() {
         "a remaining exact pad is never claimed by another saved row");
   GameInputRouteOutputs();
   Check(twin.Last().lowFrequency == 0.75f, "exact pad receives its own frame");
+
+  // Steam Input can hide the saved pad behind Valve's virtual one.
+  Device steam;
+  steam.vendor = 0x28de; steam.product = 0x11ff; steam.path = "steam-virtual";
+  steam.index_valid = true; steam.index = 0;
+  steam.motors = static_cast<gi::GameInputRumbleMotors>(15);
+  runtime.Emit(gi::GameInputDeviceEventDisconnected, twin);
+  runtime.Emit(gi::GameInputDeviceEventConnected, steam);
+  Check(!GameInputPollRoutes(true, 0), "a virtual pad cannot stand in for two saved pads");
+  FeedbackRoutes solo;
+  Check(solo.Add(EncodeControllerId("win:", pad.path)) && solo.Add(ffb), "one saved pad and one saved stick");
+  routing::Configure(solo);
+  routing::Mix({0.25f,0,0,0}, {1,1,1,1}, true);
+  Check(GameInputPollRoutes(true, 0) && GameInputRouteConnected(0), "the only saved pad follows Steam's virtual pad");
+  GameInputRouteOutputs();
+  Check(steam.Last().lowFrequency == 0.25f, "Steam's virtual pad receives the routed frame");
+  Device other;
+  other.vendor = 0x045e; other.product = 0x0b22; other.path = "usb#vid_045e&pid_0b22#other";
+  other.index = 1;
+  runtime.Emit(gi::GameInputDeviceEventConnected, other);
+  Check(!GameInputPollRoutes(true, 0) && Zero(steam.Last()), "a second physical pad stops the virtual route");
+  runtime.Emit(gi::GameInputDeviceEventConnected, pad);
+  Check(GameInputPollRoutes(true, 0), "the saved pad itself always wins");
+  GameInputRouteOutputs();
+  Check(pad.Last().lowFrequency == 0.25f && Zero(steam.Last()) && !other.write_count,
+        "only the saved pad receives the frame");
   GameInputOutputStop();
 }
 

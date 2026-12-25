@@ -546,8 +546,10 @@ void XInputOutputSetReady(bool gain_enabled, bool controller_connected, bool foc
   }
   if (!enabled) { authored_request = {}; authored_left = 0; authored_right = 0; onfoot_frame = {}; }
   // In forced XInput mode the game owns slot zero even while the installer has focus.
+  const auto gameinput = GameInputOutputGetStats();
   const bool sample = routing::Pulsing("auto") && !explicit_quiet && unique_gamepad && controller_connected &&
-                      !shutdown_mute && installed.load() && (!allow_auto_rumble || !GameInputOutputGetStats().initialized);
+                      !shutdown_mute && installed.load() &&
+                      (!allow_auto_rumble || !gameinput.initialized || gameinput.matches != 1);
   if (sample) {
     const auto frame = routing::pulse.Pad(3);
     XINPUT_VIBRATION pulse{Word(frame.low), Word(frame.high)};

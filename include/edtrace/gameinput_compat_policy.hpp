@@ -1,14 +1,17 @@
 #pragma once
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <system_error>
 
 namespace edtrace {
 inline constexpr std::uint32_t kEliteSeries2Vendor = 0x045eu;
 inline constexpr std::uint32_t kEliteSeries2Product = 0x0b22u;
 inline constexpr std::uint32_t kXboxSeriesBluetoothProduct = 0x0b13u;
+inline constexpr std::uint32_t kXpadneoProduct = 0x028eu;
 inline constexpr std::uint32_t kSteamVirtualVendor = 0x28deu;
 inline constexpr std::uint32_t kSteamVirtualProduct = 0x11ffu;
 
@@ -47,12 +50,32 @@ inline bool IsXboxBluetoothProduct(std::uint32_t product) noexcept {
   return false;
 }
 
-inline bool MatchesXboxBluetoothDescriptor(std::uint32_t product, std::size_t size,
-                                           const std::array<unsigned char, 32>& sha256) noexcept {
-  for (const auto& descriptor : kXboxBluetoothDescriptors) {
-    if (descriptor.product == product && descriptor.size == size && descriptor.sha256 == sha256) return true;
+// Takes a hidraw device uevent and returns the reported product, or zero for other devices.
+// xpadneo reports every pad as an Xbox 360 controller (028E), so this product names no model.
+// The report descriptor does. Only xpadneo exposes the verified report layout.
+inline std::uint32_t XpadneoXboxUevent(std::string_view text) noexcept {
+  bool driver = false;
+  std::uint32_t product = 0;
+  while (!text.empty()) {
+    const auto end = text.find('\n');
+    const auto line = text.substr(0, end);
+    constexpr std::string_view id = "HID_ID=0005:0000045E:0000";
+    driver |= line == "DRIVER=xpadneo";
+    if (line.size() == id.size() + 4 && line.substr(0, id.size()) == id) {
+      const auto parsed = std::from_chars(line.data() + id.size(), line.data() + line.size(), product, 16);
+      if (parsed.ec != std::errc{} || parsed.ptr != line.data() + line.size()) return 0;
+    }
+    text.remove_prefix(end == text.npos ? text.size() : end + 1);
   }
-  return false;
+  return driver ? product : 0;
+}
+
+// Returns the model a verified descriptor belongs to, or zero.
+inline std::uint32_t XboxBluetoothDescriptorProduct(std::size_t size,
+                                                    const std::array<unsigned char, 32>& sha256) noexcept {
+  for (const auto& descriptor : kXboxBluetoothDescriptors)
+    if (descriptor.size == size && descriptor.sha256 == sha256) return descriptor.product;
+  return 0;
 }
 
 struct CompatDeviceSnapshot {
@@ -69,7 +92,8 @@ struct CompatSelection {
   std::size_t index = static_cast<std::size_t>(-1);
   unsigned matches = 0;
   unsigned connected_gamepads = 0;
-  bool steam_alias = false;
+  // The physical pad behind this device must be identified through sysfs.
+  bool virtual_pad = false;
 };
 
 // The verified Elite 2 keeps its existing route around virtual VR devices.
@@ -88,14 +112,16 @@ struct CompatSelection {
 //    a virtual/emulated Xbox 360), allow the unique slot-0 Steam alias ONLY when
 //    sysfs independently confirms a single supported physical Xbox pad with
 //    zero competing physical rumble-capable gamepads.
+// 4. Without any of these, a single primary 045e:028e pad under the same sysfs
+//    confirmation. xpadneo gives its controllers that ID, and so do emulated pads.
 inline CompatSelection SelectXboxCompatDevice(const CompatDeviceSnapshot* devices, std::size_t count,
                                               bool overflow, bool exclusive_physical_xbox) noexcept {
   constexpr auto kNone = static_cast<std::size_t>(-1);
   CompatSelection out{};
   if (!devices) return out;
 
-  unsigned physical_count = 0, steam_count = 0, steam_slot0_count = 0;
-  std::size_t physical_idx = kNone, steam_idx = kNone, steam_slot0_idx = kNone;
+  unsigned physical_count = 0, steam_count = 0, steam_slot0_count = 0, xpadneo_count = 0;
+  std::size_t physical_idx = kNone, steam_idx = kNone, steam_slot0_idx = kNone, xpadneo_idx = kNone;
   bool native_primary = false;
 
   for (std::size_t i = 0; i < count; ++i) {
@@ -112,6 +138,9 @@ inline CompatSelection SelectXboxCompatDevice(const CompatDeviceSnapshot* device
         (d.product == kEliteSeries2Product || d.xinput_index == 0)) {
       ++physical_count;
       physical_idx = i;
+    } else if (d.vendor == kEliteSeries2Vendor && d.product == kXpadneoProduct) {
+      ++xpadneo_count;
+      if (d.xinput_index == 0) xpadneo_idx = i;
     } else if (d.vendor == kSteamVirtualVendor && d.product == kSteamVirtualProduct) {
       ++steam_count;
       steam_idx = i;
@@ -127,7 +156,6 @@ inline CompatSelection SelectXboxCompatDevice(const CompatDeviceSnapshot* device
   if (physical_count == 1) {
     out.index = physical_idx;
     out.matches = 1;
-    out.steam_alias = false;
     return out;
   }
   if (physical_count > 1) {
@@ -137,17 +165,25 @@ inline CompatSelection SelectXboxCompatDevice(const CompatDeviceSnapshot* device
   if (steam_count == 1) {
     out.index = steam_idx;
     out.matches = 1;
-    out.steam_alias = true;
+    out.virtual_pad = true;
     return out;
   }
   if (steam_count > 1) {
     if (exclusive_physical_xbox && steam_slot0_count == 1) {
       out.index = steam_slot0_idx;
       out.matches = 1;
-      out.steam_alias = true;
+      out.virtual_pad = true;
       return out;
     }
     out.matches = steam_count;
+    return out;
+  }
+  if (xpadneo_idx != kNone) {
+    out.matches = xpadneo_count;
+    if (exclusive_physical_xbox && xpadneo_count == 1) {
+      out.index = xpadneo_idx;
+      out.virtual_pad = true;
+    }
   }
   return out;
 }

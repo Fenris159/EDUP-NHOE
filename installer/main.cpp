@@ -171,7 +171,8 @@ int cli(const Arguments& args) {
               {"can_replace_foreign", current.can_replace_foreign},
               {"chain_target", current.chain_target},
               {"saved_chain_dll", current.saved_chain_dll}, {"detected_chain_dlls", current.detected_chain_dlls},
-              {"legacy_settings", current.legacy_config}, {"recovery_pending", current.recovery_pending}});
+              {"legacy_settings", current.legacy_config}, {"settings_outdated", current.config_outdated},
+              {"recovery_pending", current.recovery_pending}});
     } else if (command == "install" || command == "repair") {
         VerifiedPackage source{fs::u8path(args.option("--from-zip")), {}};
         if (args.flag("--latest")) {
@@ -204,8 +205,10 @@ int cli(const Arguments& args) {
         if (args.values.count("--chain-dll")) {
             options.chain_dll = args.option("--chain-dll");
         }
-        install(game, package, options);
-        emit({{"installed", package.version}});
+        const auto backup = install(game, package, options);
+        Json result = {{"installed", package.version}};
+        if (!backup.empty()) result["config_backup"] = backup;
+        emit(result);
     } else if (command == "verify") {
         const auto problems = verify_install(game);
         emit({{"verified", problems.empty()}, {"problems", problems}});

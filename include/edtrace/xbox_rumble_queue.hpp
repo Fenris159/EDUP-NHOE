@@ -13,7 +13,7 @@ class XboxRumbleQueue {
   void Clear() noexcept {
     head_ = size_ = 0;
     last_write_ = 0;
-    vibrating_ = false;
+    last_ = kXboxRumbleStop;
   }
 
   void Push(const XboxRumbleReport& report) noexcept {
@@ -36,16 +36,21 @@ class XboxRumbleQueue {
 
   bool Take(std::uint64_t now, XboxRumbleReport& report, std::uint32_t& wait_ms) noexcept {
     while (size_) {
-      const bool next_vibrates = reports_[head_] != kXboxRumbleStop;
-      const unsigned minimum = vibrating_ ? 8 : 0;
+      const bool vibrating = last_ != kXboxRumbleStop;
       const auto elapsed = now - last_write_;
+      // The controller holds a level for 200 ms. Repeating it on every game frame floods Bluetooth.
+      if (vibrating && reports_[head_] == last_ && elapsed < 50) {
+        Pop();
+        continue;
+      }
+      const unsigned minimum = vibrating ? 8 : 0;
       if (elapsed < minimum) {
         wait_ms = minimum - static_cast<std::uint32_t>(elapsed);
         return false;
       }
       report = reports_[head_];
       Pop();
-      vibrating_ = next_vibrates;
+      last_ = report;
       last_write_ = now;
       // Drain queued transitions promptly. A stop briefly following a pulse
       // will be held by the minimum on-time on the next iteration.
@@ -63,6 +68,6 @@ class XboxRumbleQueue {
   std::array<XboxRumbleReport, 16> reports_{};
   std::size_t head_ = 0, size_ = 0;
   std::uint64_t last_write_ = 0;
-  bool vibrating_ = false;
+  XboxRumbleReport last_ = kXboxRumbleStop;
 };
 }

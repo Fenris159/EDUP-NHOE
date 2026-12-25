@@ -1,5 +1,6 @@
 #include "edtrace/sdl_controller.hpp"
 #include "ui.hpp"
+#include "xbox_udev_rules.hpp"
 
 #include "imgui.h"
 #include "backends/imgui_impl_sdl2.h"
@@ -280,6 +281,17 @@ static bool package_command(std::vector<std::string> args, const std::string& ex
 
 bool arch_installer_owned() {
     return package_command({"/usr/bin/pacman", "-Qqo", "/usr/bin/edup-nhoe-installer"}, "edup-nhoe-bin\n");
+}
+
+void allow_xbox_access() {
+    // The rule travels as an argument so root never reads a file the user can change.
+    constexpr auto script =
+        "umask 022 && mkdir -p /etc/udev/rules.d && "
+        "printf %s \"$1\" > /etc/udev/rules.d/74-edup-nhoe-xbox.rules && "
+        "udevadm control --reload && udevadm trigger --settle --action=change --subsystem-match=hidraw";
+    if (!package_command({"/usr/bin/pkexec", "/bin/sh", "-c", script, "sh", xbox_udev_rules}) || xbox_access_blocked())
+        throw std::runtime_error("Trigger motors are still off. Choose Enable trigger motors to retry, "
+                                 "or follow the Linux HID access guide.");
 }
 
 static void upgrade_package(SystemPackage package, const std::string& bytes, std::string version) {

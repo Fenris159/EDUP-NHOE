@@ -84,7 +84,7 @@ public:
         }
     }
 
-    std::string finish() {
+    std::array<unsigned char, 32> finish_bytes() {
         std::array<unsigned char, 32> output{};
 #ifdef _WIN32
         const auto ok = BCryptFinishHash(hash_, output.data(), static_cast<ULONG>(output.size()), 0) >= 0;
@@ -94,10 +94,14 @@ public:
         if (!ok) {
             throw std::runtime_error("Cannot complete SHA-256.");
         }
+        return output;
+    }
+
+    std::string finish() {
         constexpr char hex[] = "0123456789abcdef";
         std::string result;
         result.reserve(64);
-        for (auto value : output) {
+        for (auto value : finish_bytes()) {
             result.push_back(hex[value >> 4]);
             result.push_back(hex[value & 15]);
         }
@@ -285,6 +289,12 @@ std::string digest(std::string_view bytes) {
     Hash hash;
     hash.add(bytes);
     return hash.finish();
+}
+
+std::array<unsigned char, 32> digest_bytes(std::string_view bytes) {
+    Hash hash;
+    hash.add(bytes);
+    return hash.finish_bytes();
 }
 
 std::string digest_file(const fs::path& path) {

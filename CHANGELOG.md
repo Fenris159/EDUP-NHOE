@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.21.2
+
+- Enable all four motors on Xbox Bluetooth controllers automatically on Linux. The Debian and Arch packages include the required udev rule. The AppImage and portable installers request permission to add it when a blocked controller is connected.
+- Fix trigger motors disappearing after a reconnect with the udev rule from the earlier Linux guide. The new rule grants vibration output without read access, so Steam keeps xpadneo's input mapping.
+- Detect blocked trigger motors on Xbox Series X|S and One S controllers as well as Elite Series 2. Recognize controllers that xpadneo reports as an Xbox 360 pad.
+- Keep sticks, seats and force feedback in step with the Xbox controller. Sustained ship weapon fire no longer drops out on them between audio buffers.
+- Send HF8, JetPad and Freyja updates as they arrive instead of on a separate timer. Detect an unplugged HF8 while it is idle.
+- Fix Linux audio shakers going silent with PipeWire. Refill audio between game frames to stop short dropouts with a small buffer.
+- Bring Xbox Bluetooth trigger motors back on Linux after a failed write, or once access to a blocked controller is granted.
+- Stop motors when the Linux companion is terminated.
+- Run a modular WINWING throttle next to other WINWING devices on Linux.
+- Refresh steady Xbox trigger and grip levels less often over Bluetooth on Linux. Starts, stops and level changes still go out immediately.
+- Keep a saved Windows controller working in a device mix when Steam Input replaces it with its virtual pad.
+- Keep a WINWING throttle connected when it misses one identification reply. Match PXN sticks by name before counting them as duplicates.
+- Reset the per-motor limiter between activities, so one activity no longer lowers the next.
+- Carry a controller's saved strength and activity levels into a new device mix. Keep unsaved device edits after OpenXR registration, a chain change or recovery.
+- Accept trailing comments on percentage settings in `nhoe.ini`.
+- Move your settings into the new `nhoe.ini` when the installer updates or repairs the mod, so new options and guidance arrive without a reset. Effects that were off stay off. Later updates also apply new defaults to values you never changed.
+- Name the release at the top of `nhoe.ini`. Offer **Update settings file** when the mod is newer than its settings.
+- Back up `nhoe.ini` automatically to `nhoe-backups` before an update or reset. Resetting no longer stops when an earlier backup exists.
+
 ## 0.21.1
 
 - Tune base tones, effect frequencies and two-second FSD sweeps independently per audio channel on Windows and Linux.

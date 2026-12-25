@@ -135,7 +135,12 @@ struct Audio {
     if (loop) mainloop_free(loop);
     if (lib) dlclose(lib);
   }
-  bool Pump() { return mainloop_iterate(loop,0,nullptr) >= 0; }
+  // PipeWire sends many small requests. Read them all, or the stream starves behind the backlog.
+  bool Pump() {
+    int events;
+    while ((events=mainloop_iterate(loop,0,nullptr)) > 0) {}
+    return events >= 0;
+  }
   template<class Ready> bool Wait(Ready ready) {
     const auto deadline = Clock::now()+std::chrono::milliseconds(900);
     while (!ready()) {
@@ -208,7 +213,7 @@ struct Audio {
       const pa_sample_spec spec{PA_SAMPLE_FLOAT32NE,48000,maps[i].channels};
       stream = stream_new(context,"EDUP-NHOE shakers",&spec,&maps[i]);
       const unsigned frame = sizeof(float)*spec.channels;
-      const pa_buffer_attr buffer{frame*1920,frame*1440,0,frame*480,UINT32_MAX};
+      const pa_buffer_attr buffer{frame*1920,frame*960,0,frame*240,UINT32_MAX};
       return stream && stream_connect_playback(stream,found[i].path.c_str(),&buffer,
           static_cast<pa_stream_flags_t>(PA_STREAM_DONT_MOVE | PA_STREAM_NO_REMIX_CHANNELS | PA_STREAM_ADJUST_LATENCY),
           nullptr,nullptr) >= 0 && Wait([&]{ return stream_get_state(stream)==PA_STREAM_READY; });
@@ -327,12 +332,18 @@ unsigned Output::Select(std::string_view selection) {
   auto next = std::make_unique<Native>();
   if (!profile.Linux() || !next->Open(profile)) return 0;
   device = next.release();
+  held = {};
+  held_pulse = {};
+  held_active = false;
   ++epoch;
   return 1;
 }
 bool Output::Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse) {
   if (!device) return false;
   if (!milliseconds) frame={};
+  held=frame;
+  held_pulse=pulse;
+  held_active=milliseconds != 0;
   if (milliseconds && pulse.level && pulse.Valid() && !profile.muted &&
       pulse.motor < profile.zones.size() && profile.zones[pulse.motor]!='X') {
     Levels levels{};
@@ -346,6 +357,9 @@ bool Output::Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse) {
   delete device;
   device = nullptr;
   return false;
+}
+bool Output::Refill() {
+  return !device || !device->audio || Apply(held,held_active,held_pulse);
 }
 bool Output::Test(const Profile& p,int channel,Digest,int level,int voice) {
   Native output;
@@ -362,7 +376,7 @@ bool Output::Test(const Profile& p,int channel,Digest,int level,int voice) {
       else levels[channel] = p.gain*(level < 0 ? 100 : level)*.0001f;
     }
     if (!output.Render(test,levels,voice>=0 ? &audio : nullptr)) return false;
-    usleep(10000);
+    usleep(5000);
   }
   return true;
 }

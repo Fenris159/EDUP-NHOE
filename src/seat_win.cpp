@@ -159,7 +159,10 @@ struct Pad {
       return written==report.size();
     }
     const auto cmd = PadCommands(levels,previous);
-    return cmd.empty() || Write(cmd);
+    if (!cmd.empty()) return Write(cmd);
+    // An idle pad gets no writes, so ask the port whether it is still there.
+    DWORD errors = 0;
+    return ClearCommError(handle,&errors,nullptr);
   }
   ~Pad() {
     if (handle != INVALID_HANDLE_VALUE) {
@@ -467,7 +470,13 @@ bool Output::Run(Profile& p, int test, Digest hash, int level, int voice) {
     }
     if (!(usb ? pad.Render(levels) : p.model == Freyja ? sensa.Render(levels) :
           shaker.Render(p,levels,audio,test>=0 && voice<0 ? p.Channel(test).hz : sample_hz))) return false;
-    Sleep(IsAudio(p.model) ? 5 : 20);
+    if (IsAudio(p.model)) Sleep(5);
+    else {
+      // Follow the control tick, so the seat starts and stops with the other outputs.
+      std::unique_lock<std::mutex> guard(lock);
+      wake.wait_for(guard,std::chrono::milliseconds(test>=0 ? 20 : 40),[&]{return submitted || stop;});
+      submitted=false;
+    }
   }
   return true;
 }
@@ -491,7 +500,11 @@ void Output::Tune(const Profile& profile) {
   pending=profile;
 }
 void Output::Stop() {
-  stop = true;
+  {
+    std::lock_guard<std::mutex> guard(lock);
+    stop = true;
+  }
+  wake.notify_all();
   if (worker.joinable()) worker.join();
   window={};
   updated=0;
@@ -505,6 +518,8 @@ void Output::Submit(const SeatEffects& effects, int context, std::uint64_t now, 
   sample = pulse;
   mode = context;
   updated = now;
+  submitted = true;
+  wake.notify_one();
 }
 bool Output::Test(const Profile& p, int channel, Digest hash, int level, int voice) {
   auto test=p;

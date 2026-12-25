@@ -8,6 +8,7 @@
 
 #include <arpa/inet.h>
 #include <cerrno>
+#include <csignal>
 #include <poll.h>
 #include <unistd.h>
 #include <charconv>
@@ -32,6 +33,8 @@ bool ParseToken(std::string_view text, macbridge::Token& token) {
   }
   return token != macbridge::Token{};
 }
+volatile std::sig_atomic_t stopping = 0;
+
 template<class Device>
 int Serve(int fd, std::string selection, const macbridge::Token& token, Device& output, bool backend, unsigned retry) {
   macbridge::Receiver receiver;
@@ -40,9 +43,19 @@ int Serve(int fd, std::string selection, const macbridge::Token& token, Device& 
   std::uint32_t last_epoch = 0;
   unsigned motors = 0;
   bool output_failed = false, frame_active = false;
+  // Shaker audio plays continuously, so it needs refills between game frames.
+  constexpr int refill_ms = 4;
+  const auto refill = [&] {
+    if constexpr (seat_output) {
+      if (output.Refill()) return;
+      output_failed = true;
+      frame_active = false;
+      motors = output.MotorMask();
+    }
+  };
   // A slow game worker should stop the motors, but keep device discovery and
   // polling alive. The Windows owner restarts a companion that stops polling.
-  while (Milliseconds() - last_frame < 10000) {
+  while (!stopping && Milliseconds() - last_frame < 10000) {
     const auto now = Milliseconds();
     if (now >= next_scan || output.DeviceEpoch() != last_epoch) {
       output.Select(selection);
@@ -73,11 +86,16 @@ int Serve(int fd, std::string selection, const macbridge::Token& token, Device& 
     if (frame_active && last_frame + 120 > now && last_frame + 120 < deadline) deadline = last_frame + 120;
     for (;;) {
       const auto wait_started = Milliseconds();
-      if (wait_started >= deadline) break;
+      if (stopping || wait_started >= deadline) break;
       pollfd pending{fd, POLLIN, 0};
-      const auto ready = poll(&pending, 1, static_cast<int>(deadline - wait_started));
+      const auto remaining = static_cast<int>(deadline - wait_started);
+      const auto ready = poll(&pending, 1, seat_output ? std::min(remaining, refill_ms) : remaining);
       if (ready < 0 && errno == EINTR) continue;
-      if (ready <= 0) break;
+      if (ready < 0) break;
+      if (!ready) {
+        refill();
+        continue;
+      }
       std::array<unsigned char, macbridge::kPacketSize + (seat_output ? kSeatTuningBytes : 0) + 1> packet;
       const auto received = recv(fd, packet.data(), packet.size(), MSG_DONTWAIT);
       if (received < 0 && errno == ECONNREFUSED) return 0;
@@ -126,7 +144,10 @@ int Serve(int fd, std::string selection, const macbridge::Token& token, Device& 
       motors = output.MotorMask();
       if (was_hid && !output.DirectHid()) next_scan = 0;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+    for (int rest = 12; rest > 0; rest -= refill_ms) {
+      refill();
+      std::this_thread::sleep_for(std::chrono::milliseconds(refill_ms));
+    }
   }
   return 0;
 }
@@ -144,6 +165,8 @@ int RunLinuxControllerOutput(const char* id, const char* port_text, const char* 
   } else if (!IsLinuxControllerId(selection)) return 2;
   if (
       converted.ec != std::errc{} || converted.ptr != end || !port || port > 65535 || !ParseToken(token_text, token)) return 2;
+  // Leave through Serve so each output stops its motors.
+  for (const int signal : {SIGTERM, SIGINT, SIGHUP}) std::signal(signal, [](int) { stopping = 1; });
   const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (socket_fd < 0) return 1;
   struct Socket {

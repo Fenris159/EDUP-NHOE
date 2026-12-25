@@ -1,0 +1,14 @@
+# EDUP-NHOE: let the active desktop user drive all four motors on Xbox Bluetooth
+# controllers handled by xpadneo.
+#
+# xpadneo's 70-xpadneo-disable-hidraw.rules closes this node so Steam and SDL keep
+# using its corrected input mapping. Write-only access preserves that: vibration
+# reports can be sent, but programs cannot read controller input through the node.
+# Switching desktop users while connected lets logind recalculate the ACL mask and
+# can restore read access until the controller reconnects.
+#
+# chmod must run after uaccess. xpadneo resets the mode to 0000 on every event,
+# which masks an ACL that uaccess considers up to date and leaves unchanged.
+ACTION!="remove", SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", \
+  KERNELS=="0005:045E:02FD.*|0005:045E:0B05.*|0005:045E:0B13.*|0005:045E:0B22.*", \
+  TAG+="uaccess", RUN{builtin}+="uaccess", RUN+="/usr/bin/chmod 0220 $env{DEVNAME}"

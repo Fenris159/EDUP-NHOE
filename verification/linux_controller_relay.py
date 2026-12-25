@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import signal
 import socket
 import struct
 import subprocess
@@ -71,6 +72,31 @@ def exercise(binary, sdl, startup_delay, stall):
                     helper.kill()
 
 
+def terminate(binary, sdl, signum):
+    with TemporaryDirectory(dir=Path.cwd()) as scratch, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as game:
+        motors = Path(scratch) / "motors"
+        game.bind(("127.0.0.1", 0))
+        game.settimeout(2)
+        environment = dict(os.environ, LD_PRELOAD=sdl, EDUP_TEST_MOTORS=str(motors))
+        with subprocess.Popen([binary, "--controller-output", TARGET, str(game.getsockname()[1]), TOKEN.hex()],
+                              env=environment) as helper:
+            try:
+                deadline = time.monotonic() + 3
+                while not (motors.exists() and "2 49151 0" in motors.read_text()):
+                    assert time.monotonic() < deadline, "the selected pad never received its frame"
+                    packet, peer = game.recvfrom(128)
+                    if packet[5] == 1:
+                        game.sendto(reply(struct.unpack_from("<Q", packet, 24)[0], .75), peer)
+                helper.send_signal(signum)
+                assert helper.wait(timeout=2) == 0, f"{signum.name} should end the helper cleanly"
+                assert motors.read_text().splitlines()[-1] == "2 0 0", f"{signum.name} left the motors running"
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+
+
 if __name__ == "__main__":
     exercise(*sys.argv[1:], startup_delay=.35, stall=0)
     exercise(*sys.argv[1:], startup_delay=0, stall=.18)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        terminate(*sys.argv[1:], signum)

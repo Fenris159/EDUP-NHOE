@@ -186,6 +186,41 @@ void TestRuntimeParityAndSync() {
     TickOnFootFeedback(true,540,{},false,false,true);
     Check(!routing::seat_effects.weapons,"engine rumble cannot extend weapon recoil");
   }
+  // Sustained fire: the pad holds each Wwise buffer until the next one, so seats must too.
+  {
+    HapticsConfig cfg{};
+    configure(cfg,true,true);
+    const auto submit=[](std::uint64_t t) {
+      routing::seat_weapon.Record(t,.6f);
+      routing::seat_grip.Record(t,.6f,true);
+    };
+    for (unsigned phase=0;phase<20;++phase) {
+      const std::uint64_t start=2000+phase*1000, first=start+phase;
+      unsigned buffer=0;
+      for (std::uint64_t t=start+20;t<=start+800;t+=20) {
+        for (;first+buffer*64/3<=t;++buffer) submit(first+buffer*64/3);
+        TickOnFootFeedback(true,t,{},false,false,true);
+        Check(routing::seat_effects.weapons>.59f,"sustained fire reaches seats on every tick between Wwise buffers");
+      }
+      routing::seat_grip.Record(start+815,0,true);
+      TickOnFootFeedback(true,start+820,{},false,false,true);
+      Check(!routing::seat_effects.weapons,"sustained fire stops on seats with the pad");
+    }
+    const auto cruise=[](std::uint64_t t) {
+      routing::seat_engine.Record(t,.2f);
+      routing::seat_grip.Record(t,.2f,true);
+    };
+    cruise(30000);
+    TickOnFootFeedback(true,30000,{},false,false,true);
+    routing::seat_weapon.Record(30019,.6f);
+    TickOnFootFeedback(true,30020,{},false,false,true);
+    routing::seat_grip.Record(30021,.6f,true);
+    TickOnFootFeedback(true,30040,{},false,false,true);
+    Check(routing::seat_effects.weapons>.59f,"a shot over engine rumble survives a tick that lands before its submission");
+    cruise(30042);
+    TickOnFootFeedback(true,30060,{},false,false,true);
+    Check(!routing::seat_effects.weapons,"the next buffer ends that shot");
+  }
   // 1. Provenance separation: [Space] Enabled=0 with Seat ON never injects synthetic fallback into controller!
   {
     HapticsConfig cfg{};

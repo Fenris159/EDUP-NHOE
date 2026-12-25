@@ -107,7 +107,7 @@ On a tested Xbox Elite Series 2, we physically verified four separate diagnostic
 
 Other backends require separate capability checks. The macOS companion and VR adapters use only the actuators their platform exposes; having four physical motors does not ensure every software stack exposes them individually.
 
-On Proton, the Bluetooth HID path also recognizes published xpadneo descriptors for Xbox Series X|S, Elite Series 2, and One S controllers when the descriptor matches the physical device ID and any Steam Input alias resolves unambiguously. Elite Series 2 has hardware confirmation; the other profiles match published reports and still need physical testing. References: [xpadneo descriptor captures](https://github.com/atar-axis/xpadneo/tree/75158dd141051af1fc7c74795a2f1b6dbcc07a59/docs/descriptors) · [SDL Xbox rumble transport](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_xboxone.c).
+On Proton, the Bluetooth HID path also recognizes published xpadneo descriptors for Xbox Series X|S, Elite Series 2, and One S controllers and resolves any Steam Input alias only when it is unambiguous. The descriptor identifies the model because xpadneo can report every pad as an Xbox 360 controller (`028E`). Elite Series 2 has hardware confirmation; the other profiles match published reports and still need physical testing. References: [xpadneo descriptor captures](https://github.com/atar-axis/xpadneo/tree/75158dd141051af1fc7c74795a2f1b6dbcc07a59/docs/descriptors) · [SDL Xbox rumble transport](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_xboxone.c).
 
 ## Native restoration versus added effects
 

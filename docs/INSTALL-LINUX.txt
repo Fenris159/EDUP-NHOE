@@ -1,11 +1,13 @@
-EDUP - NHOE 0.21.1 - LINUX / PROTON MANUAL INSTALL
+EDUP - NHOE 0.21.2 - LINUX / PROTON MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
    EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64).
 2. Back up any existing files with matching names, then copy the CONTENTS of
    Copy-to-game into that folder. Keep the ed-vr-haptics subfolder intact and
-   keep your existing nhoe.ini if you have one.
+   keep your existing nhoe.ini if you have one. The top of the file names its
+   release. The desktop installer moves your settings into a newer nhoe.ini;
+   after a manual copy, add any new sections you want yourself.
 3. Mark the native VR companion executable from the game folder:
      chmod +x ed-vr-haptics/ed-vr-haptics
 4. Save your existing Steam Launch Options. If they are empty, set them to
@@ -81,7 +83,7 @@ FILES
 Copy-to-game includes the Windows proxy and GameInput runtime, Linux VR
 binaries, both OpenXR layers, and support resources (Windows SteamVR companion
 binaries are omitted). Keep the resources folder intact. This manual ZIP edits
-no Steam configs or udev rules—use the desktop installer for guided setup. Bash
+no Steam configs or udev rules—use the desktop installer for automatic setup. Bash
 is used only to launch and stop the native VR companion.
 
 TRIGGER ROUTING
@@ -111,8 +113,9 @@ A clean install ships nhoe.ini with added effects at 60%.
   Series X|S, Elite Series 2, and One S controllers when the HID node is
   writable (a Steam virtual pad requires one unambiguous physical Xbox match).
   Other USB, dongle, and driver paths depend on what Proton exposes. Missing
-  triggers pulse the matching idle grip at half strength. See DIAGNOSTICS when
-  output falls back.
+  triggers pulse the matching idle grip at half strength. xpadneo blocks that
+  node by default; the desktop installer unblocks it, or follow Part 1 below. See
+  DIAGNOSTICS when output falls back.
 - On-foot gait: Walking and normal jogging stay silent (including on station
   concourses); footsteps trigger only when actively sprinting
   (native humanoid_locomotion == 6.0; unknown gait stays silent).
@@ -127,8 +130,8 @@ A clean install ships nhoe.ini with added effects at 60%.
   and MuteMenuCameras=0 live in nhoe.ini for 100% unmodified native output.
 - VR and permissions: Initial VR output scales to 60%. Keep Steam Input and
   controls configured normally—the VR bridge never reads input or requests
-  focus. This ZIP leaves Linux HID permissions unchanged and does not install
-  the optional Elite Series 2 udev rule.
+  focus. This ZIP leaves Linux HID permissions unchanged; Part 1 below shows the
+  udev rule for Xbox Bluetooth trigger motors.
 
 SHIP WEAPONS
 EDUP adds hull-size-scaled grip and optional trigger feedback for matched ship
@@ -150,42 +153,46 @@ and restart Elite (or set Enabled=0 to turn it off):
 
 OPTIONAL XBOX ELITE SERIES 2 BLUETOOTH SETUP
 These steps match the tested Ubuntu setup with native Steam and xpadneo 0.10.4.
-Follow Part 1 for four-motor Bluetooth vibration. Follow Part 2 if you want
-independent paddle bindings and Steam detects the controller as an Xbox 360 pad
-or hides the paddles. Two-motor rumble works without either part.
+Part 1 enables four-motor Bluetooth vibration and also covers Xbox Series X|S and
+One S controllers. Follow Part 2 if you want independent paddle bindings and
+Steam detects the controller as an Xbox 360 pad or hides the paddles. Two-motor
+rumble works without either part.
 
-Part 1. Grant Linux raw HID access to the controller
+Part 1. Allow vibration output to the controller
 
-1. Connect the Elite Series 2 over Bluetooth, then run this command in a normal
-   terminal to find its HID node, driver, and Bluetooth address:
+xpadneo blocks direct access to the controller, which leaves only the grip motors.
+The Debian and Arch packages include a rule that allows vibration output. The
+AppImage and portable installers add it when you install the mod with the
+controller connected, or when you click Enable trigger motors. Your system asks
+for permission. The rule allows writing only, so Steam keeps using xpadneo's
+normal input mapping. If buttons change after you switch between desktop users,
+reconnect the controller.
 
-     for node in /sys/class/hidraw/hidraw*; do
-       grep -qx 'HID_ID=0005:0000045E:00000B22' "$node/device/uevent" 2>/dev/null || continue
-       printf '/dev/%s\n' "${node##*/}"
-       grep -E '^(DRIVER|HID_UNIQ)=' "$node/device/uevent"
-       if [ -r "/dev/${node##*/}" ] && [ -w "/dev/${node##*/}" ]; then
-         printf 'Read/write access OK\n'
-       fi
-     done
+For a manual ZIP install:
 
-   The verified route requires DRIVER=xpadneo. If nothing prints, verify your
-   Bluetooth connection and xpadneo install first. If the node already prints
-   Read/write access OK, skip to step 4 or Part 2.
-2. Run sudoedit /etc/udev/rules.d/71-ed-gameinput-hidraw.rules and paste these
-   two lines. Replace AA:BB:CC:DD:EE:FF with the exact HID_UNIQ value from step
-   1, matching letter case. Keep your Bluetooth address private.
+1. Run sudoedit /etc/udev/rules.d/74-edup-nhoe-xbox.rules and paste these lines:
 
-     SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", KERNELS=="0005:045E:0B22.*", IMPORT{parent}="HID_UNIQ"
-     SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", KERNELS=="0005:045E:0B22.*", ENV{HID_UNIQ}=="AA:BB:CC:DD:EE:FF", TAG+="uaccess"
+     ACTION!="remove", SUBSYSTEM=="hidraw", DRIVERS=="xpadneo", \
+       KERNELS=="0005:045E:02FD.*|0005:045E:0B05.*|0005:045E:0B13.*|0005:045E:0B22.*", \
+       TAG+="uaccess", RUN{builtin}+="uaccess", RUN+="/usr/bin/chmod 0220 $env{DEVNAME}"
 
-3. Run sudo udevadm control --reload-rules. Power-cycle the controller, then
-   re-run step 1 as your desktop user and confirm Read/write access OK. The
-   hidraw number can change after reconnecting. This rule grants your user
-   access to the controller's raw HID interface.
-4. Set [Controller] Output=auto, launch and focus Elite, and check the newest
-   controller-routing.log for route=hid-four-motor. Confirm that each trigger
-   vibrates independently. To undo this change, delete the rule file, reload
-   udev rules, and reconnect the controller.
+2. Apply the rule to the connected controller:
+
+     sudo udevadm control --reload
+     sudo udevadm trigger --action=change --subsystem-match=hidraw
+
+To check the result, set [Controller] Output=auto, launch and focus Elite, and look
+in the newest controller-routing.log for route=hid-four-motor or
+route=linux-hid-four-motor. Confirm that each trigger vibrates independently.
+
+If you followed an earlier version of this guide, the new rule replaces
+/etc/udev/rules.d/71-ed-gameinput-hidraw.rules. That rule could lose access after a
+reconnect. You can delete it.
+
+The rule stays in /etc/udev/rules.d when you uninstall the mod, and a copy there
+takes priority over the one in the Debian and Arch packages. To undo this change,
+delete /etc/udev/rules.d/74-edup-nhoe-xbox.rules, run the commands in step 2 and
+reconnect the controller.
 
 Part 2. Expose the Elite paddles in Steam Input
 
@@ -261,4 +268,6 @@ UNINSTALL
 Close Elite and the launcher. Restore your original Steam Launch Options. If
 you registered OpenXR, remove only our registration using the steps below.
 Delete the copied mod files and restore your backups, keeping pre-existing
-configs and preserved bootstrap DLLs. manifest.json lists our file hashes.
+configs and preserved bootstrap DLLs. manifest.json lists our file hashes. If
+you added the Xbox udev rule, delete
+/etc/udev/rules.d/74-edup-nhoe-xbox.rules as well.

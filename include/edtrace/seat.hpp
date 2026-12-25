@@ -2,6 +2,7 @@
 #include "edtrace/haptic_frame.hpp"
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -201,6 +202,8 @@ class Output {
   std::thread worker;
   std::atomic<bool> stop{false};
   std::mutex lock;
+  std::condition_variable wake;
+  bool submitted = false;
   SeatEffects current{};
   EffectWindow window;
   MotorPulse sample{};
@@ -215,6 +218,8 @@ class Output {
   unsigned Select(std::string_view selection);
   void Tune(const Profile& next) { profile=next; }
   bool Apply(HapticFrame frame, unsigned milliseconds, MotorPulse pulse = {});
+  // Extends the last applied frame on audio devices. Call it between frames.
+  bool Refill();
   unsigned MotorMask() const { return device ? 1 : 0; }
   bool DirectHid() const { return false; }
   unsigned DeviceEpoch() const { return epoch; }
@@ -222,6 +227,9 @@ class Output {
   struct Native;
   Native* device = nullptr;
   Profile profile;
+  HapticFrame held{};
+  MotorPulse held_pulse{};
+  bool held_active = false;
   unsigned epoch = 0;
 };
 #endif

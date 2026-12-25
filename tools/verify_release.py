@@ -14,6 +14,7 @@ from package_preview import MAC_COMPANION_VERSION, ROOT, VERSION
 from package_installer import asset_names, checksum
 
 REPOSITORY = "Fenris159/EDUP-NHOE"
+XBOX_RULES = "usr/lib/udev/rules.d/74-edup-nhoe-xbox.rules"
 RELEASE_PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 
 
@@ -106,6 +107,11 @@ def verify_installers(directory):
                 raise ValueError("Installer tarball contains a different Linux payload")
         if not archive.getmember("usr/bin/edup-nhoe-installer").mode & 0o100:
             raise ValueError("Installer tarball binary is not executable")
+        with archive.extractfile(XBOX_RULES) as rules:
+            if rules.read() != (ROOT / "packaging/linux" / Path(XBOX_RULES).name).read_bytes():
+                raise ValueError("Installer tarball contains different Xbox udev rules")
+    if f"./{XBOX_RULES}" not in command("dpkg-deb", "--contents", str(deb)).split():
+        raise ValueError("Debian package is missing the Xbox udev rules")
     with tarfile.open(aur, "r:gz") as archive:
         members = archive.getmembers()
         if len(members) != 2 or {member.name for member in members} != {"PKGBUILD", ".SRCINFO"}:

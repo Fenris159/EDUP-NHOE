@@ -12,8 +12,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.21.1"
-MAC_COMPANION_VERSION = "0.21.1"
+VERSION = "0.21.2"
+MAC_COMPANION_VERSION = "0.21.2"
 PLATFORMS = ("windows-x64", "linux-proton-x64", "macos-crossover-x64")
 GAME_SHA256 = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd"
 SDK = ROOT / "third_party/gameinput/4.0.306"
@@ -93,7 +93,11 @@ def collect(platform, windows, linux, gamepad, native_mac):
         add("Copy-to-game/" + name, SDK / "native/bin/x64" / name)
         if digest(files["Copy-to-game/" + name]) != expected:
             raise ValueError(f"Pinned SDK file changed: {name}")
-    add("Copy-to-game/nhoe.ini", ROOT / "config/nhoe.ini")
+    # The installer reads this line to decide when an update needs a newer nhoe.ini.
+    settings = (ROOT / "config/nhoe.ini").read_bytes()
+    if settings.count(b"; Release: development\r\n") != 1:
+        raise ValueError("Expected one release line in config/nhoe.ini")
+    files["Copy-to-game/nhoe.ini"] = settings.replace(b"; Release: development", f"; Release: {VERSION}".encode())
     helper = "Copy-to-game/ed-vr-haptics/"
     if not mac:
         add(helper + "ed-vr-openxr.dll", windows / "openxr/ed-vr-openxr.dll")

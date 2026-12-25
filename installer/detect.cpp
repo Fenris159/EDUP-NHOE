@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "edtrace/gameinput_compat_policy.hpp"
 #include "edtrace/linux_ursa.hpp"
 #include <sqlite3.h>
 #include <unistd.h>
@@ -530,8 +531,26 @@ std::string steam_virtual_slots(const fs::path& logs, const fs::path& game) {
     return {};
 }
 
+bool xbox_access_blocked() {
+#ifndef _WIN32
+    for (const auto& node : children("/sys/class/hidraw")) {
+        std::ifstream metadata(node / "device/uevent");
+        const std::string text(std::istreambuf_iterator<char>(metadata), {});
+        if (!edtrace::XpadneoXboxUevent(text) ||
+            ::access((fs::path("/dev") / node.filename()).c_str(), W_OK) == 0) continue;
+        // Access only helps when the mod recognizes the controller's report layout.
+        std::ifstream report(node / "device/report_descriptor", std::ios::binary);
+        const std::string layout(std::istreambuf_iterator<char>(report), {});
+        if (edtrace::XboxBluetoothDescriptorProduct(layout.size(), digest_bytes(layout))) return true;
+    }
+#endif
+    return false;
+}
+
 std::optional<std::string> hid_notice() {
 #ifndef _WIN32
+    if (xbox_access_blocked())
+        return "Xbox controller detected. Linux is blocking its trigger motors, so only the grips vibrate.";
     for (const auto& node : children("/sys/class/hidraw")) {
         std::ifstream metadata(node / "device/uevent");
         std::string line;
@@ -541,10 +560,6 @@ std::optional<std::string> hid_notice() {
                 edtrace::LinuxUrsaMotorInterface(node, *stick))
                 return std::string(stick->name) + " detected. Allow your account to write to /dev/" +
                        node.filename().string() + " for grip vibration, then refresh.";
-            if (lower(line) == "hid_id=0005:0000045e:00000b22" &&
-                ::access((fs::path("/dev") / node.filename()).c_str(), R_OK | W_OK) != 0) {
-                return "Xbox Elite Series 2 detected. Optional four-motor output needs HID access.";
-            }
         }
     }
 #endif

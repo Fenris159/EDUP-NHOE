@@ -141,6 +141,13 @@ else()
   file(CONFIGURE OUTPUT elite_controller_guide.hpp CONTENT [=[
 inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_guide@)EDUP_GUIDE";
 ]=] @ONLY)
+  set(XBOX_UDEV_RULES "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/linux/74-edup-nhoe-xbox.rules")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${XBOX_UDEV_RULES}")
+  file(READ "${XBOX_UDEV_RULES}" xbox_udev_rules)
+  file(CONFIGURE OUTPUT xbox_udev_rules.hpp CONTENT [=[
+inline constexpr char xbox_udev_rules[] = R"EDUP_RULES(@xbox_udev_rules@)EDUP_RULES";
+]=] @ONLY)
+  install(FILES "${XBOX_UDEV_RULES}" DESTINATION lib/udev/rules.d)
   pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18 gio-2.0)
   target_sources(installer_core PRIVATE ../src/linux_ursa.cpp)
   target_sources(installer_ui PRIVATE ui_linux.cpp controller_linux.cpp ../src/seat_linux.cpp ../src/sdl_controller.cpp ../src/linux_xbox_hid.cpp
@@ -152,7 +159,7 @@ inline constexpr char elite_controller_guide[] = R"EDUP_GUIDE(@elite_controller_
   endif()
 endif()
 if(NOT INSTALLER_PAYLOAD)
-  add_executable(installer_update_verification ../verification/installer_updates.cpp)
+  add_executable(installer_update_verification ../verification/installer_updates.cpp ../src/haptics_config.cpp)
   target_link_libraries(installer_update_verification PRIVATE installer_ui)
   if(MINGW)
     target_link_options(installer_update_verification PRIVATE -static)

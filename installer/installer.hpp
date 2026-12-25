@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -40,6 +41,7 @@ fs::path running_appimage();
 std::string read(const fs::path& path, std::size_t limit = package_limit);
 std::optional<std::string> read_if_exists(const fs::path& path, std::size_t limit = package_limit);
 std::string digest(std::string_view bytes);
+std::array<unsigned char, 32> digest_bytes(std::string_view bytes);
 std::string digest_file(const fs::path& path);
 bool is_digest(std::string_view hash);
 bool plain_file(const fs::path& path);
@@ -116,6 +118,7 @@ std::vector<Candidate> normalize(const fs::path& selected, Candidate context = {
 std::vector<Candidate> detect();
 std::string validate_game(const fs::path& game);
 std::optional<std::string> hid_notice();
+bool xbox_access_blocked();
 std::string steam_virtual_slots(const fs::path& logs, const fs::path& game);
 
 struct VdfEntry {
@@ -182,6 +185,7 @@ struct InstallStatus {
     bool can_chain_foreign = false;
     bool damaged_proxy = false;
     bool legacy_config = false;
+    bool config_outdated = false;
     bool receipt = false;
     bool shaker_response = false;
     bool recovery_pending = false;
@@ -204,7 +208,10 @@ void save_chain_dll(const fs::path& game, std::string_view value);
 InstallStatus install_status(const fs::path& game);
 std::optional<fs::path> managed_folder(const fs::path& selected);
 std::vector<std::string> verify_install(const fs::path& game);
-void install(const fs::path& game, const Payload& payload, InstallOptions options);
+// Returns the backup path, relative to the game folder, when nhoe.ini was upgraded or reset.
+std::string install(const fs::path& game, const Payload& payload, InstallOptions options);
+// Moves saved settings into a newer packaged nhoe.ini. Defaults are the ones shipped with the current file, if known.
+std::string upgrade_config(std::string packaged, std::string_view current, std::string_view defaults = {});
 std::vector<std::string> uninstall(const fs::path& game, bool remove_config = false,
                                    bool remove_vr_wrapper = false);
 void recover(const fs::path& game);

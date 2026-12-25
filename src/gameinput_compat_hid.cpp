@@ -4,14 +4,12 @@
 #include <bcrypt.h>
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace edtrace { namespace {
-constexpr std::string_view bluetooth_xbox_id_prefix = "0005:0000045E:0000";
 constexpr auto zero_report = kXboxRumbleStop;
 SRWLOCK lifecycle = SRWLOCK_INIT, state_lock = SRWLOCK_INIT;
 GameInputCompatHidStats stats{};
@@ -24,7 +22,7 @@ DWORD requested_product = 0, pinned_product = 0;
 bool require_exclusive = false;
 std::wstring opened_name;
 
-struct Endpoint { std::wstring name; std::string address; DWORD product = 0; };
+struct Endpoint { std::wstring name; std::string address; DWORD product = 0; bool verified = false; };
 bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>& bytes, DWORD limit) {
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_EXISTING, 0, nullptr);
@@ -66,17 +64,13 @@ bool Identity(const std::wstring& name, Endpoint& endpoint) {
   std::vector<unsigned char> data;
   if (!ReadFileBytes(L"Z:\\sys\\class\\hidraw\\" + name + L"\\device\\uevent", data, 4096)) return false;
   const std::string text(data.begin(), data.end());
-  std::string driver, hid, address;
-  if (!Field(text, "DRIVER", driver) || driver != "xpadneo" || !Field(text, "HID_ID", hid) ||
-      hid.size() != bluetooth_xbox_id_prefix.size() + 4 || hid.compare(0, bluetooth_xbox_id_prefix.size(), bluetooth_xbox_id_prefix) ||
-      !Field(text, "HID_UNIQ", address) || !NormalizeAddress(address)) return false;
-  DWORD product = 0;
-  const auto end = hid.data() + hid.size();
-  const auto parsed = std::from_chars(hid.data() + bluetooth_xbox_id_prefix.size(), end, product, 16);
-  if (parsed.ec != std::errc{} || parsed.ptr != end || !IsXboxBluetoothProduct(product)) return false;
+  std::string address;
+  const DWORD product = XpadneoXboxUevent(text);
+  if (!product || !Field(text, "HID_UNIQ", address) || !NormalizeAddress(address)) return false;
   endpoint = {name, address, product}; return true;
 }
-bool Descriptor(const Endpoint& endpoint) {
+// The descriptor identifies the model, whichever product ID the driver reports.
+bool Descriptor(Endpoint& endpoint) {
   std::vector<unsigned char> data;
   if (!ReadFileBytes(L"Z:\\sys\\class\\hidraw\\" + endpoint.name + L"\\device\\report_descriptor", data, 2048)) return false;
   BCRYPT_ALG_HANDLE algorithm = nullptr;
@@ -94,7 +88,22 @@ bool Descriptor(const Endpoint& endpoint) {
   if (status >= 0) status = BCryptFinishHash(handle, hash.data(), static_cast<ULONG>(hash.size()), 0);
   if (handle) BCryptDestroyHash(handle);
   BCryptCloseAlgorithmProvider(algorithm, 0);
-  return status >= 0 && MatchesXboxBluetoothDescriptor(endpoint.product, data.size(), hash);
+  const DWORD product = status >= 0 ? XboxBluetoothDescriptorProduct(data.size(), hash) : 0;
+  if (product) endpoint.product = product;
+  return endpoint.verified = product != 0;
+}
+bool Endpoints(std::vector<Endpoint>& result) {
+  WIN32_FIND_DATAW found{};
+  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\hidraw\\hidraw*", &found);
+  if (search == INVALID_HANDLE_VALUE) return false;
+  do {
+    Endpoint endpoint;
+    if (!Identity(found.cFileName, endpoint)) continue;
+    Descriptor(endpoint);
+    result.push_back(std::move(endpoint));
+  } while (FindNextFileW(search, &found));
+  FindClose(search);
+  return true;
 }
 void PublishError(DWORD error) noexcept {
   AcquireSRWLockExclusive(&state_lock); stats.error = error; stats.ready = false;
@@ -123,17 +132,8 @@ bool HasCompetingPhysicalGamepad(std::string_view address) {
   return competing;
 }
 bool ProbeExclusiveXboxSync() {
-  WIN32_FIND_DATAW found{};
-  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\hidraw\\hidraw*", &found);
-  if (search == INVALID_HANDLE_VALUE) return false;
   std::vector<Endpoint> endpoints;
-  do {
-    Endpoint endpoint;
-    if (Identity(found.cFileName, endpoint)) endpoints.push_back(endpoint);
-  } while (FindNextFileW(search, &found));
-  FindClose(search);
-  if (endpoints.size() != 1) return false;
-  if (!Descriptor(endpoints.front())) return false;
+  if (!Endpoints(endpoints) || endpoints.size() != 1 || !endpoints.front().verified) return false;
   return !HasCompetingPhysicalGamepad(endpoints.front().address);
 }
 bool WriteReport(const std::array<unsigned char, 9>& report) noexcept {
@@ -154,22 +154,17 @@ void CloseDevice(bool quiet) noexcept {
   device = INVALID_HANDLE_VALUE; opened_name.clear();
 }
 DWORD Discover() {
-  WIN32_FIND_DATAW found{};
-  HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\hidraw\\hidraw*", &found);
-  if (search == INVALID_HANDLE_VALUE) return ERROR_NOT_FOUND;
   std::vector<Endpoint> endpoints;
-  do {
-    Endpoint endpoint;
-    if (Identity(found.cFileName, endpoint) && (!requested_product || endpoint.product == requested_product))
-      endpoints.push_back(endpoint);
-  } while (FindNextFileW(search, &found));
-  FindClose(search);
+  if (!Endpoints(endpoints)) return ERROR_NOT_FOUND;
+  endpoints.erase(std::remove_if(endpoints.begin(), endpoints.end(), [](const Endpoint& endpoint) {
+    return requested_product && endpoint.product != requested_product;
+  }), endpoints.end());
   if (endpoints.empty()) return ERROR_NOT_FOUND;
   if (endpoints.size() != 1) return ERROR_DUP_NAME;
   const auto& candidate = endpoints.front();
   if (!pinned_address.empty() && (pinned_address != candidate.address || pinned_product != candidate.product))
     return ERROR_DEVICE_NOT_CONNECTED;
-  if (!Descriptor(candidate)) {
+  if (!candidate.verified) {
     AcquireSRWLockExclusive(&state_lock); ++stats.descriptor_failures; ReleaseSRWLockExclusive(&state_lock);
     return ERROR_REVISION_MISMATCH;
   }
@@ -182,7 +177,7 @@ DWORD Discover() {
   if (opened == INVALID_HANDLE_VALUE) return GetLastError();
   Endpoint after;
   if (GetFileType(opened) != FILE_TYPE_CHAR || !Identity(candidate.name, after) ||
-      after.address != candidate.address || after.product != candidate.product || !Descriptor(after)) {
+      after.address != candidate.address || !Descriptor(after) || after.product != candidate.product) {
     CloseHandle(opened);
     AcquireSRWLockExclusive(&state_lock); ++stats.identity_failures; ReleaseSRWLockExclusive(&state_lock);
     return ERROR_REVISION_MISMATCH;
@@ -235,8 +230,7 @@ DWORD WINAPI Run(void*) noexcept {
     if (!have || !ready.load(std::memory_order_acquire)) continue;
     Endpoint identity;
     bool valid = false;
-    try { valid = Identity(opened_name, identity) && identity.address == pinned_address &&
-                  identity.product == pinned_product; } catch (...) { valid = false; }
+    try { valid = Identity(opened_name, identity) && identity.address == pinned_address; } catch (...) { valid = false; }
     if (!valid) {
       AcquireSRWLockExclusive(&state_lock); ++stats.identity_failures; ReleaseSRWLockExclusive(&state_lock);
       CloseDevice(true); PublishError(ERROR_DEVICE_NOT_CONNECTED); continue;

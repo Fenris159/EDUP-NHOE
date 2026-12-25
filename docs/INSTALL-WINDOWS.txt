@@ -1,11 +1,13 @@
-EDUP - NHOE 0.21.1 - WINDOWS MANUAL INSTALL
+EDUP - NHOE 0.21.2 - WINDOWS MANUAL INSTALL
 
 INSTALL
 1. Close Elite Dangerous and the Frontier launcher. Open the folder containing
    EliteDangerous64.exe (normally Products/elite-dangerous-odyssey-64).
 2. Back up any existing files with matching names, then copy the CONTENTS of
    Copy-to-game into that folder. Keep the ed-vr-haptics subfolder intact and
-   keep your existing nhoe.ini if you have one.
+   keep your existing nhoe.ini if you have one. The top of the file names its
+   release. The desktop installer moves your settings into a newer nhoe.ini;
+   after a manual copy, add any new sections you want yourself.
 3. Connect your controller or VR headset normally and launch Elite. The proxy
    starts the SteamVR companion automatically or attaches to the game's Meta
    session. Do not start the companion or GameInput helper manually.

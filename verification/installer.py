@@ -75,13 +75,15 @@ def fake_pe(proxy=False, chain=False, major=4, identity=True, *, dll=False, dinp
 
 
 def release(path, platform, version, *, missing_hash=False, traversal=False, legacy=False,
-            chain_target="dinput8_previous.dll"):
+            chain_target="dinput8_previous.dll", settings=None):
     files = {f"Copy-to-game/{name}": f"fixture file {name} {version}\n".encode() for name in GAME_FILES}
     for name in PLATFORM_FILES[platform]:
         files[f"Copy-to-game/ed-vr-haptics/{name}"] = f"fixture file {name} {version}\n".encode()
     files["Copy-to-game/dinput8.dll"] = fake_pe(proxy=True)
     files["Existing-chain/dinput8.dll"] = fake_pe(proxy=True, chain=True, chain_target=chain_target)
     files["Copy-to-game/nhoe.ini"] = f"[Controller]\r\nDeviceId=auto\r\n[Proxy]\r\nChainDll=none\r\n; fixture {version}\r\n".encode()
+    if settings:
+        files["Copy-to-game/nhoe.ini"] = settings
     files["Copy-to-game/ed-vr-haptics/ed-vr-openxr.json"] = b'{"api_layer":{"name":"XR_APILAYER_ED_haptics","library_path":"./ed-vr-openxr.dll"}}'
     config_name = "ed-onfoot-haptics.ini" if legacy else "nhoe.ini"
     if legacy:
@@ -293,6 +295,7 @@ def test_installer_update(installer, root, platform, newer):
     folder.mkdir(parents=True)
     exe = folder / ("installer.exe" if windows else "edup-nhoe-installer")
     probe = installer.binary.with_name("installer_update_verification" + exe.suffix)
+    shutil.copyfile(Path(__file__).parents[1] / "config/nhoe.ini", folder / "nhoe.ini")
     shutil.copyfile(probe, exe)
     exe.chmod(0o755)
     original = exe.read_bytes()
@@ -348,6 +351,117 @@ def test_installer_update(installer, root, platform, newer):
         assert output[-1] == "Expected a Linux AppImage." and image.read_bytes() == b"12345678AI\x02"
 
 
+def test_settings(installer, root, platform):
+    game = fixture_game(root / "Settings install")
+    ini = game / "nhoe.ini"
+    backups = game / "nhoe-backups"
+    older, newer = root / "settings-older.zip", root / "settings-newer.zip"
+    first = (b"; Settings\r\n; Release: 0.30.0\r\n\r\n[OnFoot]\r\nEnabled=1\r\nStrength=60\r\nFootsteps=100\r\n"
+             b"[Space]\r\nEnabled=1\r\nStrength=60\r\n[Controller]\r\nDeviceId=auto\r\n[Proxy]\r\nChainDll=none\r\n")
+    second = (b"; New guide\r\n; Release: 0.31.0\r\n\r\n[OnFoot]\r\nEnabled=1\r\nStrength=60\r\n; Quieter\r\nFootsteps=80\r\n"
+              b"NewCue=100\r\n[ShipCombat]\r\nEnabled=1\r\n[ShipCombat.Weapons]\r\nTriggerStrength=100\r\n"
+              b"[Space]\r\nEnabled=1\r\nStrength=60\r\n[SRV]\r\nEnabled=1\r\nStrength=60\r\n"
+              b"[Controller]\r\nDeviceId=auto\r\n[Proxy]\r\nChainDll=none\r\n")
+    release(older, platform, "0.30.0", settings=first)
+    release(newer, platform, "0.31.0", settings=second)
+    outdated = lambda: installer.json("status", "--game", game)["settings_outdated"]
+
+    # An update keeps custom values, adds options and applies new defaults to untouched values.
+    assert installer.json("install", "--game", game, "--from-zip", older) == {"installed": "0.30.0"}
+    assert ini.read_bytes() == first
+    custom = first.replace(b"[OnFoot]\r\nEnabled=1\r\nStrength=60", b"[OnFoot]\r\nEnabled=1\r\nstrength = 35 ; mine") + (
+        b"[ShipCombat]\r\nEnabled=1\r\n[ShipCombat.Weapons]\r\nTriggerStrength=40\r\n"
+        b"[SRV]\r\nEnabled=0\r\nStrength=60\r\n[Motors.test]\r\nShipMotor1=70\r\n")
+    ini.write_bytes(custom)
+    updated = installer.json("install", "--game", game, "--from-zip", newer)
+    assert updated == {"installed": "0.31.0", "config_backup": "nhoe-backups/nhoe-0.30.0.ini"}, updated
+    assert (backups / "nhoe-0.30.0.ini").read_bytes() == custom
+    merged = (second.replace(b"Strength=60\r\n; Quieter", b"Strength=35\r\n; Quieter")
+              .replace(b"TriggerStrength=100", b"TriggerStrength=40")
+              .replace(b"[SRV]\r\nEnabled=1", b"[SRV]\r\nEnabled=0") + b"[Motors.test]\r\nShipMotor1=70\r\n")
+    assert ini.read_bytes() == merged, ini.read_bytes()
+    assert not outdated()
+
+    # The same release and a repair leave the file alone, as does a file from a later release.
+    for command, contents in (("install", merged), ("repair", merged),
+                              ("install", merged.replace(b"0.31.0", b"0.32.0")), ("install", merged)):
+        ini.write_bytes(contents)
+        assert "config_backup" not in installer.json(command, "--game", game, "--from-zip", newer)
+        assert ini.read_bytes() == contents
+    assert len(list(backups.iterdir())) == 1
+
+    # Resets never stop for an earlier backup or replace one.
+    early = game / "nhoe.ini.edup-nhoe-backup"
+    early.write_bytes(b"earlier backup")
+    for name, contents in (("nhoe-0.31.0.ini", merged), ("nhoe-0.31.0-2.ini", second + b"; edited\r\n")):
+        ini.write_bytes(contents)
+        reset = installer.json("install", "--game", game, "--from-zip", newer, "--reset-config")
+        assert reset["config_backup"] == "nhoe-backups/" + name, reset
+        assert ini.read_bytes() == second and (backups / name).read_bytes() == contents
+    assert "config_backup" not in installer.json("install", "--game", game, "--from-zip", newer, "--reset-config")
+    ini.write_bytes(merged)
+    again = installer.json("install", "--game", game, "--from-zip", newer, "--reset-config")
+    assert again["config_backup"] == "nhoe-backups/nhoe-0.31.0.ini" and len(list(backups.iterdir())) == 3
+    assert early.read_bytes() == b"earlier backup"
+
+    # Files from before the release line keep every value. Effects they never mentioned stay off.
+    unversioned = b"[OnFoot]\r\nEnabled=1\r\nStrength=45\r\nFootsteps=100\r\n"
+    expected = (second.replace(b"Strength=60", b"Strength=45").replace(b"Footsteps=80", b"Footsteps=100")
+                .replace(b"[ShipCombat]\r\nEnabled=1", b"[ShipCombat]\r\nEnabled=0")
+                .replace(b"TriggerStrength=100", b"TriggerStrength=0"))
+    for name, contents in (("nhoe-unversioned.ini", unversioned),
+                           ("nhoe-unversioned-2.ini", b"\xff\xfe" + unversioned.decode().encode("utf-16le"))):
+        ini.write_bytes(contents)
+        assert outdated(), "an installer through 0.21.1 leaves the older file in place"
+        assert installer.json("install", "--game", game, "--from-zip", newer)["config_backup"] == "nhoe-backups/" + name
+        assert (backups / name).read_bytes() == contents
+        assert ini.read_bytes() == expected, ini.read_bytes()
+
+    # Recovery undoes an interrupted settings update, including its backup.
+    stage = game / ".edup-nhoe-transaction"
+    stage.mkdir()
+    (stage / "before-1").write_bytes(custom)
+    (stage / "journal.json").write_text(json.dumps({"schema": 1, "committed": False, "files": [
+        {"path": "nhoe-backups/nhoe-0.29.0.ini", "before": "", "after": sha(custom)},
+        {"path": "nhoe.ini", "before": sha(custom), "after": sha(merged)}]}))
+    (backups / "nhoe-0.29.0.ini").write_bytes(custom)
+    ini.write_bytes(merged)
+    installer.call("recover", "--game", game)
+    assert ini.read_bytes() == custom and not (backups / "nhoe-0.29.0.ini").exists() and not stage.exists()
+
+    saved = {path.name: path.read_bytes() for path in backups.iterdir()}
+    preserved = installer.json("uninstall", "--game", game, "--remove-config")["preserved"]
+    assert {path.name: path.read_bytes() for path in backups.iterdir()} == saved
+    assert early.read_bytes() == b"earlier backup"
+    assert all(any(name in note for note in preserved) for name in ("nhoe-backups", early.name)), preserved
+
+    # Settings the mod only reads at runtime move over too, including saved device mixes.
+    ini.write_bytes(unversioned + b"[Controller]\r\nDeviceId=multi|win:00112233,v80,m0|winwing-fighter-r,100,0,0\r\n"
+                    b"[VR]\r\nEnableHaptics=0\r\n[Gamepad.auto]\r\nTriggerMotors=55\r\n")
+    installer.call("install", "--game", game, "--from-zip", newer)
+    moved = ini.read_bytes()
+    for line in (b"; Release: 0.31.0", b"DeviceId=multi|win:00112233,v80,m0|winwing-fighter-r,100,0,0",
+                 b"[VR]\r\nEnableHaptics=0", b"[Gamepad.auto]\r\nTriggerMotors=55"):
+        assert line in moved, moved
+    installer.call("uninstall", "--game", game)
+
+    # Settings from before nhoe.ini are upgraded as they move into it.
+    ini.unlink()
+    legacy = game / "ed-onfoot-haptics.ini"
+    legacy.write_bytes(unversioned)
+    installer.call("install", "--game", game, "--from-zip", newer)
+    assert ini.read_bytes() == expected and legacy.read_bytes() == unversioned, ini.read_bytes()
+    installer.call("uninstall", "--game", game)
+
+    # An older file without [Proxy] still wires the only DirectInput mod, but a saved opt-out stays.
+    (game / "dinput8_devreorder.dll").write_bytes(fake_pe(dinput8=True, tag=b"devreorder"))
+    for contents, chain in ((unversioned, "dinput8_devreorder.dll"), (unversioned + b"[Proxy]\r\nChainDll=none\r\n", "none")):
+        ini.write_bytes(contents)
+        installer.call("install", "--game", game, "--from-zip", newer)
+        assert installer.json("status", "--game", game)["saved_chain_dll"] == chain
+        assert b"; Release: 0.31.0" in ini.read_bytes()
+
+
 def suite(installer, root, platform, bundled):
     game = fixture_game(root / "Elite install")
     if bundled:
@@ -372,6 +486,7 @@ def suite(installer, root, platform, bundled):
     release(older, platform, "0.13.0-preview.1")
     release(newer, platform, "0.13.0-preview.2")
     test_installer_update(installer, root, platform, newer)
+    test_settings(installer, root, platform)
     for command in ("install", "repair"):
         installer.call(command, "--game", legacy, "--from-zip", older, status=1, contains="Legacy 3.8")
     assert not (legacy / "dinput8.dll").exists()

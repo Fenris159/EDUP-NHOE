@@ -145,6 +145,7 @@ bool LinuxUrsaMotorInterface(const std::filesystem::path& node, const FlightStic
 namespace {
 struct Candidate {
   std::string path;
+  std::vector<std::string> paths;
   unsigned matches = 0;
   bool seen = false;
 };
@@ -301,6 +302,7 @@ auto Scan(const FlightStickModel* wanted = nullptr, std::string* diagnostics = n
     device.seen = true;
     if (!LinuxUrsaMotorInterface(entry.path(), *model)) continue;
     device.path = "/dev/" + entry.path().filename().string();
+    device.paths.push_back(device.path);
     ++device.matches;
   }
   return devices;
@@ -369,7 +371,30 @@ void LinuxUrsaOutput::Close() {
 unsigned LinuxUrsaOutput::Select(std::string_view id) {
   const auto* model = FlightStickForId(id);
   if (model && model->linuxOutput()) {
-    const auto candidate = Scan(model)[model - kFlightStickModels];
+    auto candidate = Scan(model)[model - kFlightStickModels];
+    if (model != model_) parts_.clear();
+    if (model->modular() && candidate.matches > 1) {
+      // Unlisted WINWING devices look alike until asked which part is attached.
+      std::map<std::string, bool> parts;
+      candidate.matches = 0;
+      for (const auto& path : candidate.paths) {
+        const auto known = parts_.find(path);
+        bool match = model == model_ && fd_ >= 0 && path == path_;
+        if (!match && known != parts_.end()) match = known->second;
+        else if (!match) {
+          const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+          unsigned short part = 0;
+          match = fd >= 0 && MotorReport(fd, *model, nullptr, &part);
+          if (fd >= 0) close(fd);
+        }
+        parts[path] = match;
+        if (!match) continue;
+        candidate.path = path;
+        ++candidate.matches;
+      }
+      if (candidate.matches) parts_ = std::move(parts);
+      else parts_.clear(); // Ask again next time in case the grip missed its reply.
+    }
     pollfd port{fd_, 0, 0};
     if (model == model_ && candidate.matches == 1 && candidate.path == path_ &&
         fd_ >= 0 && (model->mtp() ? poll(&port,1,0) == 0 : model->linuxDriver() ? DriverReady(fd_,*model) :

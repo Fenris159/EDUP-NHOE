@@ -3,6 +3,7 @@
 #include "edtrace/haptic_frame.hpp"
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <vector>
 
 namespace edtrace {
@@ -31,6 +32,7 @@ class LinuxUrsaOutput {
   void Close();
   const FlightStickModel* model_ = nullptr;
   std::string path_;
+  std::map<std::string, bool> parts_;
   int fd_ = -1;
   short effect_ = -1;
   unsigned report_size_ = 0;

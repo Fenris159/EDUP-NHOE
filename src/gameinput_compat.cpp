@@ -50,6 +50,9 @@ DWORD initial_failure_reason = ERROR_SUCCESS;
 ULONGLONG initial_fence_tick = 0, native_fence_tick = 0;
 ULONGLONG last_hid_poll_tick = 0;
 std::uint64_t last_hid_poll_generation = 0;
+ULONGLONG probe_tick = 0;
+std::uint64_t probe_generation = ~std::uint64_t{0};
+bool probe_result = false;
 std::atomic<DWORD> attempted{0};
 DWORD error = ERROR_NOT_READY;
 gi::IGameInput* input = nullptr;
@@ -136,6 +139,17 @@ DWORD NativeMotors(Device* device) noexcept {
   return static_cast<DWORD>(method == caps_target && original ? original(device) :
                             Function<CapsFn>(reinterpret_cast<void*>(method))(device));
 }
+// Reads sysfs, so an unresolved pad is not probed on every control tick.
+bool ProbeExclusive() noexcept {
+  const auto now = GetTickCount64();
+  const auto version = generation.load(std::memory_order_acquire);
+  if (version != probe_generation || now - probe_tick >= 500) {
+    probe_result = GameInputCompatHidProbeExclusiveXbox();
+    probe_generation = version;
+    probe_tick = now;
+  }
+  return probe_result;
+}
 CompatSelection EvaluateSelection(const std::array<Device*, kCapacity>& snapshot, bool overflow,
                                   bool allow_sync_probe) noexcept {
   std::array<CompatDeviceSnapshot, kCapacity> views{};
@@ -155,10 +169,9 @@ CompatSelection EvaluateSelection(const std::array<Device*, kCapacity>& snapshot
   }
   const bool cached_exclusive = GameInputCompatHidExclusivePhysicalXbox();
   auto selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, cached_exclusive);
-  if (allow_sync_probe && selection.index == static_cast<std::size_t>(-1) && selection.matches > 1 && !cached_exclusive) {
-    if (GameInputCompatHidProbeExclusiveXbox()) {
-      selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, true);
-    }
+  if (allow_sync_probe && selection.index == static_cast<std::size_t>(-1) && selection.matches && !cached_exclusive &&
+      ProbeExclusive()) {
+    selection = SelectXboxCompatDevice(views.data(), views.size(), overflow, true);
   }
   return selection;
 }
@@ -514,11 +527,12 @@ void GameInputCompatPoll() noexcept {
         selection_generation = generation.load(std::memory_order_acquire);
         // Preserve the tested secondary-slot Elite route without sending to a
         // different Xbox family behind a secondary virtual pad.
-        const DWORD physical_product = selected_alias ? (selected_slot ? kEliteSeries2Product : 0) : selected_product;
+        const bool virtual_pad = selected_alias || selected_product == kXpadneoProduct;
+        const DWORD physical_product = virtual_pad ? (selected_slot ? kEliteSeries2Product : 0) : selected_product;
         const auto current_generation = generation.load(std::memory_order_acquire);
         const auto now = GetTickCount64();
         if (!GameInputCompatHidGetStats().started) {
-          GameInputCompatHidStart(physical_product, selected_alias);
+          GameInputCompatHidStart(physical_product, virtual_pad);
           last_hid_poll_tick = now;
           last_hid_poll_generation = current_generation;
         } else if (current_generation != last_hid_poll_generation || now - last_hid_poll_tick >= 500) {

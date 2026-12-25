@@ -906,7 +906,7 @@ DWORD WINAPI Run(void*) noexcept {
       wchar_t* end = nullptr;
       const long parsed = std::wcstol(buffer, &end, 10);
       while (end && (*end == L' ' || *end == L'\t')) ++end;
-      if (end == buffer || (end && *end != L'\0')) return fallback;
+      if (end == buffer || (*end && *end != L';' && *end != L'#')) return fallback;
       return parsed < 0 ? 0 : parsed > 100 ? 100 : static_cast<int>(parsed);
     };
     const auto load_levels = [&](edtrace::MotorLevels& levels, const std::wstring& section, int count) {

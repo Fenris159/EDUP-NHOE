@@ -4,7 +4,7 @@
 
 **[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
-**New in [0.21.1](RELEASE.md)** — [Tune each audio shaker independently](#tune-and-preview-shaker-effects). Bring out faint engines and FSD travel without raising the peak strength. Try the same event on one channel or across your rig, then use the offline guide to fine-tune your setup.
+**New in [0.21.2](RELEASE.md)** — Xbox Bluetooth controllers get all four motors on Linux without a hand-written udev rule. Sticks, seats and shakers follow the controller more closely, and updates carry your settings into the latest `nhoe.ini`.
 
 **Upgrading from an installer older than 0.19.6?** [Download the new installer](https://github.com/Fenris159/EDUP-NHOE/releases/latest) manually once, then use **Installation → Update mod**. Older clients can leave the installer itself behind.
 
@@ -172,7 +172,7 @@ NHOE handles haptics only. Elite keeps control of buttons, sticks, poses, bindin
 
 ## Configuration
 
-Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game effects** window and per-device gear buttons to adjust global and per-motor settings without editing the file manually. The [default configuration](config/nhoe.ini) lists the available settings. If an upgrade kept your older file, copy in any missing model section you need.
+Edit `nhoe.ini` beside `EliteDangerous64.exe`, or use the installer’s **Game effects** window and per-device gear buttons to adjust global and per-motor settings without editing the file manually. The [default configuration](config/nhoe.ini) lists the available settings. The top of the file names its release. Installer updates move your settings into the new release’s file and save the previous one in `nhoe-backups`. After a manual ZIP update, copy in any missing section you need.
 
 **Tune during play** — Save a change and look for **Elite loaded the saved tuning** in the installer. If the installer reports no live confirmation, the file was saved but the game has not acknowledged it. Check that you selected the running game folder and updated both the installer and mod. Close Elite before changing devices or channel routing.
 
@@ -225,7 +225,7 @@ acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd
 
 At startup, NHOE resolves hooks, vtables, Wwise exports, and the `XInputSetState` slot dynamically through PE table lookup and masked signature scanning rather than hard-locking to one hash. If any core signature or converter layout changes, core restoration fails closed and records `resolution_stage` in `restoration-status.json`. Optional subsystems (supplemental hooks, per-category native scaling, and tracing) degrade independently.
 
-Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux HID access uses existing system permissions.
+Four-motor delivery depends on what the controller, connection, and runtime expose. Steam Input can present a virtual gamepad with fewer motors, and Linux needs write access to Xbox Bluetooth controllers. The Linux packages include a [udev rule](docs/INSTALL-LINUX.txt) for this; portable installers ask for permission to add it.
 
 **Installer test works but Elite stays silent?** Version 0.20.0 supports compatible XInput proxies, including EDUP Next, without a fixed version requirement. Try the existing controller selection first. For startup failures, include `controller-routing.log` and `restoration-status.json` in your report.
 

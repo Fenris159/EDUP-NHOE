@@ -25,6 +25,10 @@ bool GameInputRouteConnected(unsigned index) noexcept {
 bool GameInputPollRoutes(bool active, DWORD di_product) noexcept {
   bool connected = false;
   const auto& plan = routing::plan;
+#ifndef ED_CROSSOVER_COMPAT
+  const bool sole_pad = std::count_if(plan.rows, plan.rows + plan.count,
+      [](const auto& row) { return IsGameInputRumbleId(row.id); }) == 1;
+#endif
   for (unsigned i=0; i<plan.count; ++i) {
     auto& dest = routed[i];
     const std::string_view id(plan.rows[i].id);
@@ -40,6 +44,9 @@ bool GameInputPollRoutes(bool active, DWORD di_product) noexcept {
         match = entry.device;
       }
       if (!overflowed && !exact) match = MovedRouteLocked(id, false);
+#ifndef ED_CROSSOVER_COMPAT
+      if (!overflowed && !exact && !match && sole_pad) match = SoleSteamPadLocked();
+#endif
       if (match && (match == ffb_selected_device || !(match->GetSupportedRumbleMotors() & 3u) ||
           (di_product && LOWORD(di_product) == match->GetVendorId() &&
            HIWORD(di_product) == match->GetProductId()))) match = nullptr;

@@ -13,6 +13,7 @@ bool portable_installer();
 bool read_live(const fs::path& path,void* data,unsigned size);
 #else
 bool arch_installer_owned();
+void allow_xbox_access();
 #endif
 void restart_installer(const std::string& bytes, const std::string& version);
 fs::path choose_path(bool folder, const fs::path& initial);

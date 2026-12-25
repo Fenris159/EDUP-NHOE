@@ -1,5 +1,6 @@
 #include "../installer/ui.hpp"
 #include "../installer/controller.hpp"
+#include "edtrace/haptics_config.hpp"
 #include "edtrace/seat.hpp"
 #include <iostream>
 
@@ -61,6 +62,23 @@ int main() try {
             !items[4].value.empty() || !items[5].value.empty())
             throw std::runtime_error("read_tuning did not preserve inherited vs absent INI entries.");
         fs::remove_all(tuning_dir);
+    }
+    // Moving settings into the shipped nhoe.ini must not change what an older file does.
+    for (const std::string old : {"", "[SCO]\nEnabled=0\n", "[OnFoot]\nEnabled=1\nStrength=45\n",
+                                  "[OnFoot]\nEnabled=0\n[Space]\nEnabled=1\nStrength=20\n[ShipCombat]\nEnabled=1\n",
+                                  "[OnFoot]\nEnabled=1\n[SRV]\nEnabled=0\n[Space]\nManifestScanner=100\n"}) {
+        const auto upgraded = upgrade_config(read(dir / "nhoe.ini"), old);
+        const auto before = edtrace::ParseHapticsConfigIni(old.data(), old.size());
+        const auto after = edtrace::ParseHapticsConfigIni(upgraded.data(), upgraded.size());
+        const auto levels = [](const edtrace::HapticsConfig& c) {
+            const auto foot = c.EffectiveOnFootScales();
+            const auto weapons = c.EffectiveShipWeaponScales();
+            return std::vector<float>{foot.onfoot_group_scale, foot.space_group_scale, foot.srv_group_scale,
+                foot.ship_shield_group_scale, foot.footsteps, foot.manifest_scanner, foot.flight_dynamics,
+                weapons.master_scale, weapons.trigger_strength, weapons.beam_lasers, c.EffectiveScoScales().master_scale,
+                c.native.strength, c.comfort.peak_ceiling, c.ffb.strength};
+        };
+        if (levels(before) != levels(after)) throw std::runtime_error("Upgraded settings changed feedback levels: " + old);
     }
     {
         // Seat & audio shaker minimum-version gating (0.19.0 / 0.19.1 / 0.19.3)

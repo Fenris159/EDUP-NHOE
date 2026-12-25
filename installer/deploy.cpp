@@ -30,7 +30,10 @@ bool user_config(std::string_view name) {
 bool is_early_chain_target(std::string_view name) {
     return name == early_chain_target || name == legacy_chain_target;
 }
-constexpr std::string_view config_backup = "nhoe.ini.edup-nhoe-backup";
+// Releases through 0.21.1 kept one backup here. Accept it when recovering their transactions.
+constexpr std::string_view early_config_backup = "nhoe.ini.edup-nhoe-backup";
+constexpr std::string_view config_backups = "nhoe-backups/";
+constexpr std::string_view release_mark = "; Release: ";
 
 const fs::path target_lock(const fs::path& game) {
     return contained(game, ".edup-nhoe.lock");
@@ -50,8 +53,10 @@ std::optional<std::string> current_hash(const fs::path& path) {
 }
 
 bool transaction_destination(std::string_view name) {
-    return payload_destination(name) || name == receipt_name || name == foreign_backup || name == config_backup ||
-           is_early_chain_target(name);
+    return payload_destination(name) || name == receipt_name || name == foreign_backup || name == early_config_backup ||
+           is_early_chain_target(name) ||
+           (name.substr(0, config_backups.size()) == config_backups &&
+            name.find('/', config_backups.size()) == name.npos);
 }
 
 std::string hash_field(const Json& entry, const char* field) {
@@ -266,33 +271,53 @@ struct IniSetting {
     std::optional<std::size_t> section_end;
 };
 
-IniSetting find_ini_setting(std::string_view ini, std::string_view target_section, std::string_view target_key) {
-    IniSetting result;
-    bool in_section = false;
+bool same_name(std::string_view a, std::string_view b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char left, char right) {
+        return edtrace::ControllerLower(left) == edtrace::ControllerLower(right);
+    });
+}
+
+struct IniLine {
+    std::string_view section;
+    std::string_view key; // Empty for lines without a setting.
+    std::string_view value;
+    std::size_t end = 0;
+};
+
+template <class Visit>
+void scan_ini(std::string_view ini, Visit visit) {
+    IniLine entry;
     std::size_t offset = ini.substr(0, 3) == "\xef\xbb\xbf" ? 3 : 0;
     while (offset < ini.size()) {
         const auto newline = ini.find('\n', offset);
         const auto end = newline == std::string_view::npos ? ini.size() : newline;
         const auto line = ini.substr(offset, end - offset);
         const auto content = trim_config(line.substr(0, line.find_first_of(";#")));
+        entry.key = entry.value = {};
         if (!content.empty() && content.front() == '[') {
             const auto close = content.find(']');
-            if (close != std::string_view::npos)
-                in_section = lower(std::string(trim_config(content.substr(1, close - 1)))) == target_section;
-        } else if (in_section) {
-            const auto equal = content.find('=');
-            if (equal != std::string_view::npos &&
-                lower(std::string(trim_config(content.substr(0, equal)))) == target_key) {
-                const auto tail = content.substr(equal + 1);
-                const auto value = trim_config(tail);
-                result.value = std::string(value);
-                const auto location = value.empty() ? tail.data() + tail.size() : value.data();
-                result.values.emplace_back(static_cast<std::size_t>(location - ini.data()), value.size());
-            }
+            if (close != std::string_view::npos) entry.section = trim_config(content.substr(1, close - 1));
+        } else if (const auto equal = content.find('='); equal != std::string_view::npos) {
+            const auto tail = content.substr(equal + 1);
+            entry.key = trim_config(content.substr(0, equal));
+            entry.value = trim_config(tail);
+            if (entry.value.empty()) entry.value = tail.substr(tail.size());
         }
         offset = end < ini.size() ? end + 1 : end;
-        if (in_section) result.section_end = offset;
+        entry.end = offset;
+        visit(entry);
     }
+}
+
+IniSetting find_ini_setting(std::string_view ini, std::string_view section, std::string_view key) {
+    IniSetting result;
+    scan_ini(ini, [&](const IniLine& line) {
+        if (!same_name(line.section, section)) return;
+        result.section_end = line.end;
+        if (line.key.empty() || !same_name(line.key, key)) return;
+        result.value = std::string(line.value);
+        result.values.emplace_back(static_cast<std::size_t>(line.value.data() - ini.data()), line.value.size());
+    });
     return result;
 }
 
@@ -315,7 +340,7 @@ std::string update_ini_setting(std::string ini, std::string_view section, std::s
                                std::string_view value) {
     const bool utf16 = utf16_config(ini);
     const auto ascii = config_ascii(ini);
-    const auto setting = find_ini_setting(ascii, lower(std::string(section)), lower(std::string(key)));
+    const auto setting = find_ini_setting(ascii, section, key);
     const auto replace = [&](std::size_t offset, std::size_t size, std::string_view text) {
         if (!utf16) {
             ini.replace(offset, size, text);
@@ -453,6 +478,20 @@ std::string payload_chain_target(const Payload& payload) {
     return std::string(early_chain_target);
 }
 
+std::string config_release(std::string_view ini) {
+    const auto text = config_ascii(ini.substr(0, 4096));
+    const auto mark = text.find(release_mark);
+    if (mark == text.npos || text.find("\n[") < mark) return {};
+    const auto start = mark + release_mark.size();
+    const std::string release(trim_config(std::string_view(text).substr(start, text.find('\n', start) - start)));
+    try {
+        parse_version(release);
+        return release;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
     InstallStatus result;
     result.legacy_config = path_exists(contained(game, "ed-onfoot-haptics.ini"));
@@ -463,6 +502,12 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
     if (result.receipt) {
         result.version = receipt.at("version").get<std::string>();
         result.shaker_response = receipt.value("shaker_response", false);
+        // Settings files name their release from the first version after 0.21.1.
+        const auto ini = read_if_exists(contained(game, config_name), 1024 * 1024);
+        const auto release = config_release(ini.value_or(""));
+        const auto installed = parse_version(result.version);
+        result.config_outdated = ini && parse_version("0.21.1") < installed &&
+                                 (release.empty() || parse_version(release) < installed);
         result.proxy = receipt.at("proxy").get<std::string>();
     }
     const bool has_new_chain = path_exists(contained(game, early_chain_target));
@@ -509,6 +554,23 @@ InstallStatus inspect_install(const fs::path& game, const Json& receipt) {
     return result;
 }
 
+bool config_outdated(std::string_view ini, std::string_view packaged) {
+    const auto current = config_release(ini);
+    const auto next = config_release(packaged);
+    return !next.empty() && (current.empty() || parse_version(current) < parse_version(next));
+}
+
+std::string save_config_backup(std::vector<Change>& changes, const fs::path& game, const std::string& original) {
+    const auto release = config_release(original);
+    const auto base = std::string(config_backups) + "nhoe-" + (release.empty() ? "unversioned" : release);
+    for (unsigned copy = 1;; ++copy) {
+        const auto name = base + (copy == 1 ? "" : "-" + std::to_string(copy)) + ".ini";
+        const auto saved = current_hash(contained(game, name));
+        if (!saved) plan_change(changes, game, name, original);
+        if (!saved || *saved == digest(original)) return name;
+    }
+}
+
 bool valid_commit(std::string_view value) {
     return value.size() == 40 && value.find_first_not_of("0123456789abcdef") == value.npos;
 }
@@ -526,6 +588,38 @@ void complete_uninstall(const fs::path& game, Json& receipt) {
 }
 
 } // namespace
+
+std::string upgrade_config(std::string packaged, std::string_view current, std::string_view defaults) {
+    const auto saved = config_ascii(current);
+    const auto value = [&](std::string_view section, std::string_view key) {
+        return find_ini_setting(saved, section, key).value;
+    };
+    const auto carry = [&](std::string_view section, std::string_view key, std::string_view text) {
+        packaged = update_ini_setting(std::move(packaged), section, key, text);
+    };
+    // NHOE keeps these off when an older file lacks them, unlike the packaged defaults.
+    for (const auto& [section, key] : {std::pair{"OnFoot", "Enabled"}, {"ShipCombat", "Enabled"},
+                                      {"ShipCombat.Weapons", "TriggerStrength"}}) {
+        if (!value(section, key)) carry(section, key, "0");
+    }
+    for (const auto* section : {"Space", "SRV"}) {
+        for (const auto* key : {"Enabled", "Strength"}) {
+            if (value(section, key)) continue;
+            if (const auto inherited = value("OnFoot", key)) carry(section, key, *inherited);
+            else if (std::string_view(key) == "Enabled") carry(section, key, "0");
+        }
+    }
+    // An untouched default follows the new release when the old defaults are known.
+    const auto release = config_release(current);
+    const bool compare = !release.empty() && release == config_release(defaults);
+    scan_ini(saved, [&](const IniLine& line) {
+        if (line.section.empty() || line.key.empty()) return;
+        const auto setting = value(line.section, line.key);
+        if (compare && find_ini_setting(defaults, line.section, line.key).value == setting) return;
+        carry(line.section, line.key, *setting);
+    });
+    return packaged;
+}
 
 Json load_receipt(const fs::path& game) {
     const auto data = read_if_exists(contained(game, receipt_name), 1024 * 1024);
@@ -549,10 +643,13 @@ Json load_receipt(const fs::path& game) {
             throw std::runtime_error("The install receipt contains an invalid file entry.");
         }
     }
-    for (const auto& field : {"foreign_backup_hash", "config_backup_hash", "chained_foreign_hash"}) {
+    for (const auto& field : {"foreign_backup_hash", "chained_foreign_hash"}) {
         if (receipt.contains(field) && !is_digest(receipt.at(field).get<std::string>())) {
             throw std::runtime_error("The install receipt contains an invalid backup entry.");
         }
+    }
+    if (receipt.contains("config_defaults") && !receipt.at("config_defaults").is_string()) {
+        throw std::runtime_error("The install receipt contains invalid default settings.");
     }
     if (receipt.contains("chain_target")) {
         const auto target = receipt.at("chain_target").get<std::string>();
@@ -672,10 +769,10 @@ void commit_config_edit(const fs::path& game, Json receipt, const std::string& o
 void read_tuning(const fs::path& game, std::vector<TuningSetting>& settings) {
     const auto ini = config_ascii(read(contained(game, config_name), 1024 * 1024));
     for (auto& field : settings) {
-        auto setting = find_ini_setting(ini, lower(field.section), lower(field.key));
+        auto setting = find_ini_setting(ini, field.section, field.key);
         if (!setting.value && (field.section == "Space" || field.section == "SRV") &&
             (field.key == "Strength" || field.key == "Enabled"))
-            setting = find_ini_setting(ini, "onfoot", lower(field.key));
+            setting = find_ini_setting(ini, "OnFoot", field.key);
         if (setting.value) field.value = lower(*setting.value);
     }
 }
@@ -772,7 +869,7 @@ void save_chain_dll(const fs::path& game, std::string_view value) {
     commit_config_edit(game, std::move(receipt), original, edited);
 }
 
-void install(const fs::path& game, const Payload& payload, InstallOptions options) {
+std::string install(const fs::path& game, const Payload& payload, InstallOptions options) {
     require_game_stopped();
     validate_game(game);
     const Lock lock(target_lock(game));
@@ -858,7 +955,9 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         receipt.erase("chained_foreign_hash");
     }
     receipt["files"] = Json::object();
+    receipt.erase("config_backup_hash"); // Written through 0.21.1. Backups now stay in place.
 
+    std::string backup;
     std::vector<Change> changes;
     std::optional<std::string> retire_legacy_chain;
     if (current.damaged_proxy && !options.repair) {
@@ -931,7 +1030,15 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     if (!chain && !explicit_chain_dll && !legacy_package && current.detected_chain_dlls.size() == 1) {
         auto_chain_dll = current.detected_chain_dlls.front();
     }
-    const auto patch_config = [&](std::string working, bool preserve_existing_chain) {
+    const auto default_config = legacy_package ? std::string{} : payload.files.at(std::string(config_name));
+    const auto known_defaults = existing.value("config_defaults", std::string{});
+    const auto prepare_config = [&](std::string working, bool user_file) {
+        const bool chain_saved = user_file && find_ini_setting(config_ascii(working), "Proxy", "ChainDll").value.has_value();
+        if (config_outdated(working, default_config)) {
+            working = upgrade_config(default_config, working, known_defaults);
+        }
+        const auto release = config_release(default_config);
+        if (!release.empty() && config_release(working) == release) receipt["config_defaults"] = default_config;
         if (options.controller_device) {
             working = update_controller_setting(std::move(working), *options.controller_device);
         }
@@ -940,8 +1047,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         }
         if (explicit_chain_dll) {
             working = update_proxy_chain_setting(std::move(working), *explicit_chain_dll);
-        } else if (auto_chain_dll &&
-                   (!preserve_existing_chain || !find_ini_setting(config_ascii(working), "proxy", "chaindll").value)) {
+        } else if (auto_chain_dll && !chain_saved) {
             working = update_proxy_chain_setting(std::move(working), *auto_chain_dll);
         }
         return working;
@@ -955,7 +1061,6 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             read_if_exists(contained(game, legacy_config_name), 1024 * 1024) : std::nullopt;
         const auto& bytes = migrated ? *migrated : packaged;
         const auto expected = digest(bytes);
-        const bool select_controller = name == config_name && (options.controller_device.has_value() || options.seat_profile.has_value());
         const bool previously_seen = current.receipt && existing.at("files").contains(name);
         const bool previously_owned = previously_seen && existing.at("files").at(name).at("owned").get<bool>();
         const bool config = user_config(name);
@@ -963,10 +1068,12 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             receipt["files"][name] = {{"hash", previously_owned ?
                 existing.at("files").at(name).at("hash").get<std::string>() : *current_hash_value},
                 {"owned", previously_owned}};
-            if (name == config_name && (select_controller || explicit_chain_dll || auto_chain_dll)) {
+            if (name == config_name) {
                 const auto original = read(target, 1024 * 1024);
-                const auto edited = patch_config(original, true);
+                const auto edited = prepare_config(original, true);
                 if (edited != original) {
+                    if (config_release(edited) != config_release(original))
+                        backup = save_config_backup(changes, game, original);
                     if (previously_owned && receipt["files"][name]["hash"] == *current_hash_value)
                         receipt["files"][name]["hash"] = digest(edited);
                     plan_change(changes, game, name, edited);
@@ -985,15 +1092,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         const bool prior_passthrough = name == launch_wrapper && current_hash_value == digest(launch_passthrough);
         bool owned = !migrated && (!current_hash_value || previously_owned || name == proxy_name ||
                                   known_support || prior_passthrough);
-        if (config && current_hash_value) {
-            if (path_exists(contained(game, config_backup))) {
-                throw std::runtime_error("Move the existing nhoe.ini backup before resetting settings again.");
-            }
-            const auto original = read(target);
-            receipt["config_backup_hash"] = digest(original);
-            plan_change(changes, game, config_backup, original);
-            owned = true;
-        }
+        if (config && current_hash_value) owned = true;
         if (current_hash_value && !owned && *current_hash_value != expected) {
             throw std::runtime_error("A file from another installation blocks this update: " + name);
         }
@@ -1002,8 +1101,8 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
             throw std::runtime_error("A managed file has changed. Verify and repair it before updating: " + name);
         }
         std::optional<std::string> edited_config;
-        if (name == config_name && (select_controller || explicit_chain_dll || auto_chain_dll)) {
-            auto working = patch_config(bytes, migrated.has_value());
+        if (name == config_name) {
+            auto working = prepare_config(bytes, migrated.has_value());
             if (working != bytes) {
                 edited_config = std::move(working);
             }
@@ -1011,6 +1110,9 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
         const auto& final_bytes = edited_config ? *edited_config : bytes;
         const auto final_hash = edited_config ? digest(*edited_config) : expected;
         receipt["files"][name] = {{"hash", final_hash}, {"owned", owned}};
+        if (config && current_hash_value && current_hash_value != final_hash) {
+            backup = save_config_backup(changes, game, read(target));
+        }
         if ((owned || migrated || edited_config) &&
             (current_hash_value != final_hash || executable_destination(name))) {
             plan_change(changes, game, name, final_bytes);
@@ -1021,6 +1123,7 @@ void install(const fs::path& game, const Payload& payload, InstallOptions option
     }
     plan_change(changes, game, receipt_name, receipt.dump(2) + "\n");
     run_transaction(game, changes);
+    return backup;
 }
 
 std::vector<std::string> uninstall(const fs::path& game, bool remove_config, bool remove_vr_wrapper) {
@@ -1083,19 +1186,15 @@ std::vector<std::string> uninstall(const fs::path& game, bool remove_config, boo
                                         " was already absent.");
                 }
             }
-        } else if (name == config_name && receipt.contains("config_backup_hash")) {
-            const auto backup = contained(game, config_backup);
-            if (!plain_file(backup) || receipt.at("config_backup_hash") != digest_file(backup)) {
-                throw std::runtime_error("The settings backup is missing or changed. Check it before uninstalling.");
-            }
-            plan_change(changes, game, name, read(backup));
-            plan_change(changes, game, config_backup, {});
         } else if (name == launch_wrapper && !remove_vr_wrapper) {
             plan_change(changes, game, name, std::string(launch_passthrough));
             preserved.push_back("Kept a launch script so manual SteamVR options can still start Elite.");
         } else if (!user_config(name) || remove_config) {
             plan_change(changes, game, name, {});
         }
+    }
+    for (const auto& name : {std::string(early_config_backup), std::string(config_backups, 0, config_backups.size() - 1)}) {
+        if (path_exists(contained(game, name))) preserved.push_back("Kept your earlier settings in " + name + ".");
     }
     receipt["uninstall_pending"] = true;
     receipt["uninstall_preserved"] = preserved;

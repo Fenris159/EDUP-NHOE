@@ -1,4 +1,4 @@
-EDUP - NHOE 0.21.1 - MAC / CROSSOVER MANUAL INSTALL
+EDUP - NHOE 0.21.2 - MAC / CROSSOVER MANUAL INSTALL
 
 The native four-motor companion requires macOS 11.3 or newer and ships as a
 universal Apple silicon / Intel binary. A tester felt XInput rumble in an Intel
@@ -18,7 +18,8 @@ INSTALL
    or incompatible proxy, stop and leave it untouched. For a standalone install
    or an upgrade from this Mac package, copy the five loose files and
    ed-macos-haptics.app from Copy-to-game beside EliteDangerous64.exe. Keep the
-   app bundle intact and keep your existing nhoe.ini.
+   app bundle intact and keep your existing nhoe.ini. The top of the packaged
+   file names its release; copy any new sections you want into yours.
 3. In the SAME bottle, open Wine Configuration (Control Panels) > Libraries.
    Select or add dinput8, click Edit, choose Native then Builtin, and save.
    Note any prior override before changing it; if it already says Native then
