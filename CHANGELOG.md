@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.3
+
+- Fix Bluetooth rumble falling behind the game on Linux. During long strafes, atmospheric flight and sustained gunfire, vibration updates queued up faster than the controller could take them and kept playing after the action stopped. NHOE now sends the newest level at a pace the connection can sustain.
+- Send starts, stops and hits ahead of smaller level changes. Keep a hit that ends before the connection is free.
+- Pace Xbox controllers, other Bluetooth gamepads and the 2026 Steam Controller to suit each connection. Switch controllers get more time between updates. USB output is unchanged.
+- Fix faint trackpad cues on the 2026 Steam Controller, on Windows and Linux. Its firmware plays the pulses NHOE sent below about 17% strength as silence. Levels under 3% stay silent.
+- Share the 2026 Steam Controller's Bluetooth connection between grips and trackpads, so sustained trigger cues no longer delay grip rumble.
+
 ## 0.21.2
 
 - Enable all four motors on Xbox Bluetooth controllers automatically on Linux. The Debian and Arch packages include the required udev rule. The AppImage and portable installers request permission to add it when a blocked controller is connected.

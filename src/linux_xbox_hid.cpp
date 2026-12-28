@@ -1,6 +1,5 @@
 #include "edtrace/linux_xbox_hid.hpp"
 #include "edtrace/gameinput_compat_policy.hpp"
-#include "edtrace/xbox_rumble_queue.hpp"
 
 #include <cerrno>
 #include <glib.h>
@@ -136,25 +135,20 @@ bool LinuxXboxHid::Connected() const {
 
 bool LinuxXboxHid::Apply(HapticFrame frame, unsigned milliseconds, bool force) {
   if (fd_ < 0) return false;
-  const auto amplitude = [](float value) { return static_cast<unsigned char>(HapticUnit(value) * 100.f + 0.5f); };
-  const auto duration = static_cast<unsigned char>(std::min(255u, (milliseconds + 9u) / 10u));
-  XboxRumbleReport report{{3, 15, amplitude(frame.left), amplitude(frame.right),
-                           amplitude(frame.low), amplitude(frame.high), duration, 0, 0}};
-  if ((!report[2] && !report[3] && !report[4] && !report[5]) || !report[6]) report = kXboxRumbleStop;
-  const auto now = Now();
-  if (!force && report == previous_ && (!report[6] || now - last_write_ < std::max<unsigned>(50u, milliseconds / 2)))
-    return true;
+  auto report = XboxRumble(frame, milliseconds);
+  if (force) queue_.Clear();
+  queue_.Push(report);
+  std::uint32_t wait = 0;
+  if (!queue_.Take(Now(), report, wait)) return true;
   for (unsigned attempt = 0; attempt < 3; ++attempt) {
     const ssize_t written = write(fd_, report.data(), report.size());
-    if (written == static_cast<ssize_t>(report.size())) {
-      previous_ = report;
-      last_write_ = now;
-      return true;
-    }
+    if (written == static_cast<ssize_t>(report.size())) return true;
     if (written < 0 && errno == EINTR) continue;
-    if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
-    return false;
+    if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
+    break;
   }
+  // Nothing was sent, so let the next frame try again.
+  queue_.Clear();
   return true;
 }
 }

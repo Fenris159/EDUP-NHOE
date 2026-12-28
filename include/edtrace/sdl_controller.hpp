@@ -23,6 +23,7 @@ class SdlOutput {
   std::uint32_t DeviceEpoch() const { return device_epoch_; }
  private:
   void Close();
+  bool Rumble(HapticFrame frame, unsigned milliseconds);
   struct Handle;
   Handle* device_ = nullptr;
   std::uint32_t device_epoch_ = 0;

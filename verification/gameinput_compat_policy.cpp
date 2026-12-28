@@ -1,7 +1,9 @@
 #include "edtrace/gameinput_compat_policy.hpp"
 #include "edtrace/xbox_rumble_queue.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,25 +43,92 @@ int main() {
     queue.Push(edtrace::kXboxRumbleStop);
     queue.Push(second);
     queue.Push(edtrace::kXboxRumbleStop);
-    Check(queue.Take(110, report, wait) && report == edtrace::kXboxRumbleStop, "the first pulse ends");
-    Check(queue.Take(111, report, wait) && report == second, "the next pulse survives a queued stop");
-    Check(queue.Take(120, report, wait) && report == edtrace::kXboxRumbleStop, "the next pulse also ends");
+    Check(queue.Take(110, report, wait) && report == second, "a pulse that ended before its turn is still sent");
+    Check(wait == 0, "the stop behind a held pulse is reported as waiting");
+    Check(!queue.Take(111, report, wait) && wait > 0, "the stop waits for the pulse to be felt");
+    Check(queue.Take(111 + wait, report, wait) && report == edtrace::kXboxRumbleStop, "the held pulse ends");
+    Check(!queue.Take(400, report, wait), "nothing is left to replay after the stop");
 
     queue.Push(first);
-    Check(queue.Take(140, report, wait) && report == first, "a held level starts immediately");
+    Check(queue.Take(500, report, wait) && report == first, "a held level starts immediately");
     unsigned repeats = 0;
-    for (std::uint64_t now = 150; now <= 340; now += 10) {
+    for (std::uint64_t now = 510; now <= 700; now += 10) {
       queue.Push(first);
       repeats += queue.Take(now, report, wait);
     }
     Check(repeats == 4, "a held level is refreshed every 50 ms instead of on every frame");
     queue.Push(first);
     queue.Push(edtrace::kXboxRumbleStop);
-    Check(queue.Take(350, report, wait) && report == edtrace::kXboxRumbleStop, "a held level still stops immediately");
+    Check(queue.Take(710, report, wait) && report == edtrace::kXboxRumbleStop, "a held level still stops immediately");
+    queue.Push(edtrace::kXboxRumbleStop);
+    Check(!queue.Take(900, report, wait), "a delivered stop is not repeated");
+    queue.Clear();
+    queue.Push(edtrace::kXboxRumbleStop);
+    Check(queue.Take(901, report, wait) && report == edtrace::kXboxRumbleStop, "a stop is sent again when delivery is unknown");
+
     queue.Push(first);
-    queue.Take(360, report, wait);
+    Check(queue.Take(1000, report, wait) && report == first, "a pulse starts before focus is lost");
     queue.Push(second);
-    Check(queue.Take(370, report, wait) && report == second, "a changed level is not delayed by the refresh interval");
+    queue.Flush();
+    queue.Push(edtrace::kXboxRumbleStop);
+    Check(queue.Take(1010, report, wait) && report == edtrace::kXboxRumbleStop, "losing focus drops an unsent pulse");
+    queue.Flush();
+    queue.Push(edtrace::kXboxRumbleStop);
+    Check(!queue.Take(1200, report, wait), "a stop is not repeated on every unfocused frame");
+  }
+
+  // The kernel's Nintendo driver sends one update per 60 to 75 ms over Bluetooth and queues the rest.
+  {
+    edtrace::XboxRumbleQueue queue{75};
+    edtrace::XboxRumbleReport report{};
+    std::uint32_t wait = 0;
+    std::uint64_t link_free = 0, worst = 0;
+    for (std::uint64_t now = 0; now < 15000; now += 20) {
+      queue.Push({3,15,0,0,static_cast<unsigned char>(30 + now / 20 * 7 % 23),20,20,0,0});
+      if (!queue.Take(now, report, wait)) continue;
+      link_free = std::max(link_free, now) + 75;
+      worst = std::max(worst, link_free - now);
+    }
+    Check(worst <= 2 * 75, "a slower link stays within two updates of the game");
+    queue.Clear();
+    queue.Push({3,15,0,0,30,20,20,0,0});
+    Check(queue.Take(20000, report, wait), "the first level after a reconnect is immediate");
+    queue.Push({3,15,0,0,33,20,20,0,0});
+    Check(!queue.Take(20040, report, wait) && wait == 35, "a reconnect keeps the slower link's spacing");
+  }
+
+  // An Elite Series 2 acknowledges a report about every 27 ms over Bluetooth.
+  // Reports sent faster wait in the host's queue and play after the game stops.
+  for (const unsigned frame_ms : {4u, 16u, 20u}) {
+    for (const bool gunfire : {false, true}) {
+      constexpr unsigned kLinkMs = 27, kStop = 15000;
+      edtrace::XboxRumbleQueue queue;
+      edtrace::XboxRumbleReport report{};
+      std::uint32_t wait = 0;
+      std::uint64_t link_free = 0, worst = 0, silent = 0;
+      unsigned pulses = 0, felt = 0;
+      bool on = false;
+      for (std::uint64_t now = 0; now < kStop + 1000; now += frame_ms) {
+        edtrace::XboxRumbleReport next = edtrace::kXboxRumbleStop;
+        if (now < kStop) {
+          // Engine rumble changes on every frame. Gunfire adds a 20 ms trigger pulse every 100 ms.
+          next = {3,15,0,0,static_cast<unsigned char>(30 + now / frame_ms * 7 % 23),20,20,0,0};
+          if (gunfire && now % 100 < 20) next[3] = 60;
+        }
+        pulses += next[3] && !on;
+        on = next[3] != 0;
+        queue.Push(next);
+        const bool was_on = report[3] != 0;
+        if (!queue.Take(now, report, wait)) continue;
+        felt += report[3] && !was_on;
+        link_free = std::max(link_free, now) + kLinkMs;
+        worst = std::max(worst, link_free - now);
+        if (report == edtrace::kXboxRumbleStop) silent = link_free;
+      }
+      Check(worst <= 3 * kLinkMs, "the controller stays within three reports of the game");
+      Check(silent > kStop && silent - kStop <= 100, "a long effect stops within 100 ms");
+      if (gunfire) Check(felt == pulses, "every shot is felt during engine rumble");
+    }
   }
 
   {

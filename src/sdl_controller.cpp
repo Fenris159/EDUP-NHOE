@@ -240,6 +240,24 @@ void Enumerate(std::string_view wanted, Visit visit) {
   }
 }
 
+// Milliseconds a Bluetooth pad needs per update, or 0 when the driver itself waits for the pad.
+unsigned LinkMs(int index) {
+  const auto path = DevicePath(index);
+  const auto name = fs::path(path).filename();
+  if (path.rfind("/dev/input/", 0) == 0) {
+    if (SysfsNumber(fs::path("/sys/class/input") / name / "device/id/bustype") != 5) return 0;
+    // hid-nintendo spaces Bluetooth updates at least 60 ms apart and queues up to eight.
+    if (Sdl().DeviceVendor(index) == 0x057e) return 75;
+  } else if (path.rfind("/dev/hidraw", 0) == 0) {
+    std::ifstream properties(fs::path("/sys/class/hidraw") / name / "device/uevent");
+    std::string line;
+    while (std::getline(properties, line) && line.rfind("HID_ID=", 0) != 0) {}
+    if (line.rfind("HID_ID=0005:", 0) != 0) return 0;
+  } else if (!path.empty()) return 0;
+  // SDL before 2.24 cannot report the path. Pacing a wired pad is harmless.
+  return XboxRumbleQueue::kLinkMs;
+}
+
 Uint16 Level(float value) {
   return static_cast<Uint16>(HapticUnit(value) * 65535.f);
 }
@@ -301,12 +319,17 @@ struct SdlOutput::Handle {
   std::unique_ptr<LinuxXboxHid> hid;
   SDL_JoystickID instance;
   unsigned motors;
+  unsigned link_ms = 0;
+  XboxRumbleQueue queue{link_ms};
   bool vibrating = false;
 };
 SdlOutput::~SdlOutput() { Close(); }
 void SdlOutput::Close() {
   if (!device_) return;
-  if (!device_->hid) Apply({}, 0);
+  if (!device_->hid) {
+    device_->queue.Clear();
+    Apply({}, 0);
+  }
   delete device_;
   device_ = nullptr;
   ++device_epoch_;
@@ -325,7 +348,7 @@ unsigned SdlOutput::Select(std::string_view id) {
     auto hid = std::make_unique<LinuxXboxHid>();
     if (hid->Open(id)) {
       Close();
-      device_ = new Handle{Pad(nullptr, nullptr), std::move(hid), -1, 15, false};
+      device_ = new Handle{Pad(nullptr, nullptr), std::move(hid), -1, 15};
       ++device_epoch_;
       return 15;
     }
@@ -354,7 +377,7 @@ unsigned SdlOutput::Select(std::string_view id) {
   if (!match) return 0;
   const auto motors = Motors(match.get());
   if (!(motors & 3u)) return 0;
-  device_ = new Handle{std::move(match), nullptr, instance, motors, false};
+  device_ = new Handle{std::move(match), nullptr, instance, motors, LinkMs(index)};
   ++device_epoch_;
   return motors;
 }
@@ -366,6 +389,22 @@ bool SdlOutput::Apply(HapticFrame frame, unsigned milliseconds) {
     hid_retry_at_ = Now() + 5000;
     return false;
   }
+  bool ok = true;
+  if (!device_->link_ms) ok = Rumble(frame, milliseconds);
+  else {
+    auto report = XboxRumble(frame, milliseconds);
+    device_->queue.Push(report);
+    std::uint32_t wait = 0;
+    if (device_->queue.Take(Now(), report, wait))
+      ok = Rumble({report[4] / 100.f, report[5] / 100.f, report[2] / 100.f, report[3] / 100.f},
+                  report[6] ? report[6] * 10u + device_->link_ms : 0u);
+    if (!ok) device_->queue.Clear();
+  }
+  // SDL holds back levels and stops that follow too closely, then sends them from here.
+  Sdl().Update();
+  return ok;
+}
+bool SdlOutput::Rumble(HapticFrame frame, unsigned milliseconds) {
   auto* pad = device_->pad.get();
   const bool had_triggers = (device_->motors & 12u) != 0;
   const float initial_low = had_triggers ? frame.low : std::max(frame.low,HapticTriggerFallback(frame.left));

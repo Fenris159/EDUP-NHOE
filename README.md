@@ -4,7 +4,7 @@
 
 **[Download the latest release](https://github.com/Fenris159/EDUP-NHOE/releases/latest)** · [Supported devices](#supported-devices) · [Installation](#installation) · [Seat and shaker setup](#set-up-seats-and-bass-shakers) · [Release notes](RELEASE.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/Fenris159/EDUP-NHOE/issues/new/choose) · [Discord](https://discord.gg/YaqbMTE7z)
 
-**New in [0.21.2](RELEASE.md)** — Xbox Bluetooth controllers get all four motors on Linux without a hand-written udev rule. Sticks, seats and shakers follow the controller more closely, and updates carry your settings into the latest `nhoe.ini`.
+**New in [0.21.3](RELEASE.md)** — Bluetooth rumble on Linux stops when the action does. Long strafes, atmospheric flight and sustained gunfire no longer leave the controller vibrating late. Faint trackpad cues on the 2026 Steam Controller are fixed on Windows and Linux.
 
 **Upgrading from an installer older than 0.19.6?** [Download the new installer](https://github.com/Fenris159/EDUP-NHOE/releases/latest) manually once, then use **Installation → Update mod**. Older clients can leave the installer itself behind.
 

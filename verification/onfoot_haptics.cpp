@@ -1,6 +1,8 @@
 #include "edtrace/onfoot_haptics.hpp"
 #include "edtrace/odyssey_haptics_catalog.hpp"
 #include "edtrace/spatial_cache.hpp"
+#include "edtrace/xbox_rumble_queue.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1607,6 +1609,39 @@ int main() {
           "failed or NPC HyperdriveJump/FuelTankFull posts never stop the player's active FuelScoop");
     Post(reg, srv, odyssey::kEvFuelTankFull, 63400, 1);
     Frame(reg.Sample(63650), {}, "valid player FuelTankFull stops active FuelScoop cleanly");
+  }
+  // Each Scorpion shot fades over 60 ms, so rapid fire changes the level on almost every 20 ms update.
+  // A Bluetooth controller takes about 27 ms per report and must not fall behind a long burst.
+  for (const std::uint64_t interval : {66u, 80u, 100u, 125u}) {
+    auto engine = std::make_unique<OnFootHaptics>(); engine->SetActive(true);
+    Registered(*engine,7); Parameter(*engine,7,1497268741,1);
+    Switch(*engine,7,odyssey::kSwFirstPerson,odyssey::kSwThird);
+    constexpr std::uint64_t kLink = 27, kStop = 16000;
+    XboxRumbleQueue queue; XboxRumbleReport report{};
+    std::uint32_t wait = 0;
+    std::uint64_t shot = 1000, last_shot = 0, link_free = 0, worst = 0, silent = 0;
+    unsigned shots = 0, delivered = 0;
+    bool waiting = false;
+    for (std::uint64_t now = 1000; now < kStop+1000; now += 20) {
+      for (; shot <= now && shot < kStop; shot += interval) {
+        Post(*engine,7,476288594,shot);
+        last_shot = shot; waiting = true; ++shots;
+      }
+      const auto frame = engine->Sample(now);
+      const auto level = [](float value) { return static_cast<unsigned char>(HapticUnit(value)*100.f+.5f); };
+      XboxRumbleReport next{3,15,level(frame.left),level(frame.right),level(frame.low),level(frame.high),12,0,0};
+      if (!HapticNonzero(frame)) next = kXboxRumbleStop;
+      queue.Push(next);
+      if (!queue.Take(now,report,wait)) continue;
+      link_free = std::max(link_free,now)+kLink;
+      worst = std::max(worst,link_free-now);
+      if (waiting && report[3] >= 15) { ++delivered; waiting = false; }
+      if (report == kXboxRumbleStop) silent = link_free;
+    }
+    Check(engine->Stats().accepted == shots,"every mounted Scorpion shot creates a pulse");
+    Check(delivered == shots,"every Scorpion shot reaches a Bluetooth controller during sustained fire");
+    Check(worst <= 2*kLink,"sustained Scorpion fire never queues more than two Bluetooth reports");
+    Check(silent > last_shot && silent-last_shot <= 150,"the controller goes quiet right after the last Scorpion shot");
   }
   std::puts("PASS on-foot actor gates, terrain surfaces, spatial proximity, attachedToPlayer/docked guards, FP/HUD & global RTPC fixes, tools, combat, vitals, caustic, Titan, DSS/FSS/scoop/supercharge/codex/limpet/SRV(Scarab+Scorpion+thrusters+scoop+shields+Rhino-rig)/ship-shield-impacts/hull-size/interdiction, trigger handedness & channel mixing");
 }

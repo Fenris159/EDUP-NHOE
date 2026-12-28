@@ -15,13 +15,19 @@ SDL_GameController* selected = reinterpret_cast<SDL_GameController*>(2);
 extern "C" {
 int SDL_InitSubSystem(Uint32) { return 0; }
 void SDL_QuitSubSystem(Uint32) {}
-void SDL_GameControllerUpdate() {}
+void SDL_GameControllerUpdate() {
+  if (auto* path = std::getenv("EDUP_TEST_UPDATES")) if (auto* log = std::fopen(path, "a")) {
+    std::fputc('.', log);
+    std::fclose(log);
+  }
+}
 void SDL_LockJoysticks() {}
 void SDL_UnlockJoysticks() {}
 int SDL_NumJoysticks() { return FiltersRemain() ? 0 : 2; }
 SDL_bool SDL_IsGameController(int) { return SDL_TRUE; }
 SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int index) { return index + 1; }
-const char* SDL_JoystickPathForIndex(int) { return nullptr; }
+// Without a path the helper cannot rule out Bluetooth, so it paces the pad.
+const char* SDL_JoystickPathForIndex(int) { return std::getenv("EDUP_TEST_PATH"); }
 Uint16 SDL_JoystickGetDeviceVendor(int index) { return index ? 0x1234 : 0x1235; }
 Uint16 SDL_JoystickGetDeviceProduct(int) { return 0x5678; }
 SDL_GameController* SDL_GameControllerOpen(int index) {

@@ -42,6 +42,14 @@ struct Endpoint {
   bool pads = false;
   bool receiver() const { return product == 0x1304 || product == 0x1305; }
 #ifdef _WIN32
+  bool unpaced() const { return false; }
+#else
+  // Bluetooth writes return at once and wait unseen in the host's queue. Other links wait for the device.
+  bool unpaced() const { return product == 0x1303; }
+#endif
+  // Valve's firmware ends a rumble 500 ms after its report, or 100 ms in releases before 28 May 2026.
+  std::chrono::milliseconds refresh() const { return unpaced() ? 40ms : 20ms; }
+#ifdef _WIN32
   USHORT feature_length = 0, output_length = 0;
   HANDLE file = INVALID_HANDLE_VALUE;
   ~Endpoint() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
@@ -95,28 +103,98 @@ struct Endpoint {
   }
 };
 
+// One rumble report takes the 2026 controller about 30 ms over Bluetooth on macOS (SDL #16662).
+// Its firmware asks for a faster link than that, so Linux may do better.
+constexpr auto kBluetoothReport = 30ms;
+
+// The trackpads play 250 us samples and drop any remainder, so one sample is the weakest tap.
+// Fainter levels space those taps out in step with the firmware's 8 ms blocks. Below 3% is silence.
+struct PadWave {
+  unsigned on = 0, period = 4000;
+  explicit PadWave(float level) {
+    const unsigned wanted = 1 + static_cast<unsigned>(level * 1499);
+    if (wanted < 47) return;
+    on = std::max(wanted,250u);
+    if (wanted < 188) period = wanted < 94 ? 16000 : 8000;
+  }
+};
+
 struct MotorWriter {
   bool vibrating = false;
-  template<class Device> bool Send(Device& device, HapticFrame frame) {
+  float grip_level = 0;
+  Clock::time_point grips_at{};
+  struct Pad {
+    Clock::time_point until{};
+    float level = 0;
+  } pads[2];
+  unsigned turn = 0;
+  Clock::time_point link_free{};
+  // At most one report is still on its way to a Bluetooth controller.
+  Clock::time_point ready() const { return link_free - kBluetoothReport; }
+
+  // Milliseconds of trackpad pulse to send, 0 to stop one, or -1 to send nothing.
+  int BluetoothPulse(Pad& pad, float level, bool both, bool quiet, Clock::time_point now) {
+    const auto left = pad.until - now;
+    const bool hit = level > pad.level + std::min(.15f,pad.level);
+    // Grip refreshes use most of the link. Let short pulses end by themselves.
+    const bool fell = left > 40ms && (!level || level < pad.level * .6f);
+    if (!level) pad.level = 0;
+    if (!fell && !hit && (!level || left > 0ms)) return -1;
+    if (!quiet && ready() > now) return -1;
+    // Short hits keep shots apart. Longer pulses hold a steady level with fewer reports.
+    const int length = !level ? 0 : hit ? 80 : both ? 320 : 160;
+    pad = {now + std::chrono::milliseconds(length), level};
+    return length;
+  }
+
+  template<class Device> bool Send(Device& device, HapticFrame frame, Clock::time_point now) {
+    const auto write = [&](const Report& report) {
+      if (device.unpaced()) link_free = std::max(link_free, now) + kBluetoothReport;
+      return device.write(report);
+    };
     Report rumble{0x80};
     Word(rumble,4,static_cast<unsigned>(HapticUnit(frame.low)*65535.f));
     Word(rumble,7,static_cast<unsigned>(HapticUnit(frame.high)*65535.f));
     const bool grips = rumble[4] || rumble[5] || rumble[7] || rumble[8];
-    if ((grips || vibrating) && !device.write(rumble)) return false;
-    vibrating = grips;
+    const float strength = std::max(HapticUnit(frame.low),HapticUnit(frame.high));
+    const auto write_grips = [&] {
+      vibrating = grips;
+      grip_level = strength;
+      grips_at = now;
+      return write(rumble);
+    };
+    // The motors keep running between reports, so a steady refresh can let a waiting trackpad go first.
+    const bool yield = device.unpaced() && device.pads && grips && vibrating &&
+                       strength <= grip_level + .15f && now < grips_at + 60ms;
+    if ((grips || vibrating) && !yield && !write_grips()) return false;
     if (!device.pads) return true;
-    for (unsigned side = 0; side < 2; ++side) {
-      const auto level = HapticUnit(side ? frame.right : frame.left);
-      if (!level) continue;
-      // Pulse side is reversed on 0x81. Five 4ms periods cover one refresh.
+    bool pulsed = false;
+    // Five repeats is the fewest that plays as a pulse. Fewer can become a click effect.
+    const auto direct_pulse = [&](Pad& pad, const PadWave& wave) {
+      if (!wave.on && pad.until <= now + 20ms) return -1;
+      const int length = wave.on ? static_cast<int>(wave.period / 200) : 0;
+      pad.until = now + std::chrono::milliseconds(length);
+      return length;
+    };
+    const bool both = PadWave(HapticUnit(frame.left)).on && PadWave(HapticUnit(frame.right)).on;
+    for (const unsigned side : {turn, turn ^ 1}) {
+      const float level = HapticUnit(side ? frame.right : frame.left);
+      const PadWave wave(level);
+      const int length = device.unpaced() ? BluetoothPulse(pads[side],wave.on ? level : 0,both,!HapticNonzero(frame),now)
+                                          : direct_pulse(pads[side],wave);
+      if (length < 0) continue;
+      // Pulse side is reversed on 0x81. A zero pulse stops the pad.
       Report pulse{0x81,static_cast<unsigned char>(side ^ 1)};
-      const unsigned on = 1 + static_cast<unsigned>(level * 1499);
-      Word(pulse,2,on);
-      Word(pulse,4,4000-on);
-      Word(pulse,6,5);
-      if (!device.write(pulse)) return false;
+      if (length) {
+        Word(pulse,2,wave.on);
+        Word(pulse,4,wave.period-wave.on);
+        Word(pulse,6,length*1000/wave.period);
+      }
+      if (!write(pulse)) return false;
+      pulsed = true;
+      if (device.unpaced()) turn = side ^ 1;
     }
-    return true;
+    return !yield || pulsed || write_grips();
   }
 };
 
@@ -389,10 +467,10 @@ unsigned TestSteamController(std::string_view id, int motor, float gain) {
   bool ok=true;
   const auto end = Clock::now() + std::chrono::milliseconds(motor < 0 ? 300 : kMotorPulseMs);
   while (Clock::now() < end && ok) {
-    ok=writer.Send(*device,{level(0),level(1),level(2),level(3)});
-    std::this_thread::sleep_for(25ms);
+    ok=writer.Send(*device,{level(0),level(1),level(2),level(3)},Clock::now());
+    std::this_thread::sleep_for(device->refresh()+5ms);
   }
-  return writer.Send(*device,{}) && ok ? mask : 0;
+  return writer.Send(*device,{},Clock::now()) && ok ? mask : 0;
 }
 
 struct SteamControllerOutput::Worker {
@@ -434,16 +512,17 @@ struct SteamControllerOutput::Worker {
         auto now=Clock::now();
         if (now<hold_until) { const auto deadline=hold_until; wake.wait_until(lock,deadline); continue; }
         const bool fresh=now<expires && HapticNonzero(latest);
-        if (((active || pending_frame) && !fresh) || (fresh && (!active || now>=next))) {
+        const bool due=((active || pending_frame) && !fresh) || (fresh && (!active || now>=next));
+        if (due && now>=writer.ready()) {
           pending_frame=false;
           if (now>=expires) peaks={};
           receiver_check=now+10s;
           const auto frame=peaks.Take(fresh ? latest : HapticFrame{},std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
           active=HapticNonzero(frame);
           if (active && !fresh) hold_until=now+8ms;
-          next=now+20ms;
+          next=now+device->refresh();
           lock.unlock();
-          const bool ok=writer.Send(*device,frame);
+          const bool ok=writer.Send(*device,frame,now);
           lock.lock();
           if (!ok) { error=4; break; }
           continue;
@@ -458,12 +537,12 @@ struct SteamControllerOutput::Worker {
           probe=Clock::now()+500ms;
           continue;
         }
-        wake.wait_until(lock,active ? std::min({next,expires,probe}) : probe);
+        wake.wait_until(lock,due ? writer.ready() : active ? std::min({next,expires,probe}) : probe);
       }
       mask=0;
       ++epoch;
       lock.unlock();
-      writer.Send(*device,{});
+      writer.Send(*device,{},Clock::now());
       device.reset();
       lock.lock();
       if (!quit) wake.wait_for(lock,500ms,[&]{return quit;});

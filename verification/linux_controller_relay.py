@@ -72,6 +72,36 @@ def exercise(binary, sdl, startup_delay, stall):
                     helper.kill()
 
 
+def busy(binary, sdl, path):
+    """Change the level on every reply, then stop, and return the updates the pad received."""
+    with TemporaryDirectory(dir=Path.cwd()) as scratch, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as game:
+        motors, updates = Path(scratch) / "motors", Path(scratch) / "updates"
+        game.bind(("127.0.0.1", 0))
+        game.settimeout(2)
+        environment = dict(os.environ, LD_PRELOAD=sdl, EDUP_TEST_MOTORS=str(motors), EDUP_TEST_UPDATES=str(updates))
+        environment.pop("EDUP_TEST_PATH", None)
+        if path:
+            environment["EDUP_TEST_PATH"] = path
+        with subprocess.Popen([binary, "--controller-output", TARGET, str(game.getsockname()[1]), TOKEN.hex()],
+                              env=environment) as helper:
+            try:
+                started, replies = time.monotonic(), 0
+                while (elapsed := time.monotonic() - started) < 2.3:
+                    packet, peer = game.recvfrom(128)
+                    if packet[5] != 1:
+                        continue
+                    replies += elapsed < 2
+                    # Small steps are ordinary level changes. Larger rises count as new hits.
+                    level = (.40, .45, .50, .45)[replies % 4] if elapsed < 2 else 0
+                    game.sendto(reply(struct.unpack_from("<Q", packet, 24)[0], level), peer)
+                pulses = motors.read_text().splitlines()
+                assert pulses[-1] == "2 0 0", "the pad was still running 300 ms after the last effect"
+                assert updates.stat().st_size > replies, "SDL was not serviced often enough to send a held stop"
+                return len(pulses), replies
+            finally:
+                helper.kill()
+
+
 def terminate(binary, sdl, signum):
     with TemporaryDirectory(dir=Path.cwd()) as scratch, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as game:
         motors = Path(scratch) / "motors"
@@ -98,5 +128,9 @@ def terminate(binary, sdl, signum):
 if __name__ == "__main__":
     exercise(*sys.argv[1:], startup_delay=.35, stall=0)
     exercise(*sys.argv[1:], startup_delay=0, stall=.18)
+    sent, replies = busy(*sys.argv[1:], path=None)
+    assert 40 < sent <= 2000 // 32 + 4, f"a Bluetooth pad received {sent} updates in two seconds"
+    sent, replies = busy(*sys.argv[1:], path="1-2:1.0")
+    assert sent >= replies * .9, f"a wired pad received only {sent} of {replies} updates"
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         terminate(*sys.argv[1:], signum)

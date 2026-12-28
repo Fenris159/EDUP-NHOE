@@ -290,7 +290,7 @@ bool GameInputCompatHidSubmit(float low, float high, float left, float right, bo
   bool accepted = false;
   AcquireSRWLockExclusive(&state_lock);
   if (running.load(std::memory_order_acquire) && ready.load(std::memory_order_acquire) && !stop_requested.load(std::memory_order_acquire)) {
-    if (flush) reports.Clear();
+    if (flush) reports.Flush();
     reports.Push(report);
     ++stats.queued; stats.invalid_channels += invalid; accepted = true;
   }
